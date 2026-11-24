@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { useDAWStore, Track } from '../../store/dawStore';
+import { useDAWStore, Track, InstrumentType } from '../../store/dawStore';
 import { Volume2, VolumeX, Headphones, Music, Mic, Trash2, Edit2 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
+import { Dropdown } from '../ui/Dropdown';
 
 export let currentDragTrackSourceIndex: number | null = null;
 export function setTrackDragSource(val: any) { currentDragTrackSourceIndex = val; }
@@ -76,10 +77,21 @@ function TrackHeaderComponent({ track, index, onDeletePrompt, dragTargetIndex, s
             <div className="absolute top-0 left-0 right-0 h-1 bg-emerald-500 z-50 pointer-events-none" />
         )}
         <div className="flex items-center gap-2 mb-2">
-            <div 
-               className="w-3 h-3 rounded-full flex-shrink-0" 
-               style={{ backgroundColor: track.color }} 
-            />
+            <label
+               className="w-3 h-3 rounded-full flex-shrink-0 cursor-pointer ring-1 ring-black/20 dark:ring-white/20 hover:scale-125 transition-transform"
+               style={{ backgroundColor: track.color }}
+               title="Track color"
+               onMouseEnter={() => setCanDrag(false)}
+               onMouseLeave={() => setCanDrag(true)}
+            >
+               <input
+                  type="color"
+                  aria-label="Track color"
+                  value={track.color}
+                  onChange={(e) => updateTrack(track.id, { color: e.target.value })}
+                  className="opacity-0 w-0 h-0 absolute"
+               />
+            </label>
             {isEditing ? (
                 <input 
                     autoFocus
@@ -105,7 +117,32 @@ function TrackHeaderComponent({ track, index, onDeletePrompt, dragTargetIndex, s
                     {track.name || `Track ${index + 1}`}
                 </span>
             )}
-            {track.type === 'midi' ? <Music size={14} className="text-neutral-400" /> : <Mic size={14} className="text-neutral-400" />}
+            {track.type === 'midi' ? (
+              <div
+                onMouseEnter={() => setCanDrag(false)}
+                onMouseLeave={() => setCanDrag(true)}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <Dropdown
+                  options={[
+                    { value: 'synth', label: 'Synth' },
+                    { value: 'piano', label: 'Piano' },
+                    { value: 'bass', label: 'Bass' },
+                    { value: 'drum', label: 'Drums' }
+                  ]}
+                  value={track.instrument ?? 'synth'}
+                  onChange={(val) => updateTrack(track.id, { instrument: val as InstrumentType, env: undefined })}
+                  align="right"
+                  triggerClassName="flex items-center gap-0.5 text-[10px] text-neutral-500 dark:text-neutral-400 hover:text-emerald-500 transition-colors cursor-pointer"
+                  trigger={
+                    <span className="flex items-center gap-0.5 capitalize">
+                      <Music size={12} />
+                      {track.instrument ?? 'synth'}
+                    </span>
+                  }
+                />
+              </div>
+            ) : <Mic size={14} className="text-neutral-400" />}
         </div>
         
         <div className="flex items-center gap-2 justify-between">

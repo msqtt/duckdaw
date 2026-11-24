@@ -10,6 +10,7 @@ import { ArrangeView } from './components/DAW/ArrangeView';
 import { PianoRoll } from './components/DAW/PianoRoll';
 import { Mixer } from './components/DAW/Mixer';
 import { ExportModal } from './components/DAW/ExportModal';
+import { ConfirmModal } from './components/ui/ConfirmModal';
 import { dawStore, useDAWStore } from './store/dawStore';
 import { engine } from './lib/audioEngine';
 import { MidiCapture, connectMidiInputs } from './lib/midiInput';
@@ -27,6 +28,7 @@ import toast, { Toaster } from 'react-hot-toast';
 export default function DAWApp() {
   const { tracks, clips, activeArrangementId, togglePlay, stop, bottomPanel, bpm, timeSignature, isLooping, metronomeOn, metronomeSound, metronomeVolume, metronomeSubdivisions, masterVolume, loopStart, loopEnd, isRecording, isMicRecording, isDirty } = useDAWStore();
   const [init, setInit] = useState(false);
+  const [recoveryAvailable, setRecoveryAvailable] = useState(false);
   const micRecordingStartBeat = useRef(0);
   const micRecordingTrackId = useRef<string | null>(null);
   const midiCapture = useRef(new MidiCapture());
@@ -53,15 +55,23 @@ export default function DAWApp() {
       
       const state = useDAWStore.getState();
 
+      if (e.code === 'Escape') {
+        // Let open dialogs handle their own Escape first.
+        if (document.querySelector('[role="dialog"]')) return;
+        if (state.bottomPanel) state.setBottomPanel(null);
+        else { state.selectClip(null); state.selectNote(null); }
+        return;
+      }
+
       if ((e.ctrlKey || e.metaKey) && e.code === 'KeyZ') {
         e.preventDefault();
-        if (e.shiftKey) dawStore.temporal.getState().redo();
-        else dawStore.temporal.getState().undo();
+        if (e.shiftKey) state.redo();
+        else state.undo();
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.code === 'KeyY') {
         e.preventDefault();
-        dawStore.temporal.getState().redo();
+        state.redo();
         return;
       }
 
@@ -102,12 +112,15 @@ export default function DAWApp() {
           }
           if (state.selectedNoteIds.length > 0 && state.bottomPanel === 'piano-roll') {
               const currentClip = state.clips.find(c => c.id === state.selectedClipIds[0]);
-              if (currentClip) {
-                  state.selectedNoteIds.forEach(noteId => {
-                      const note = currentClip.notes?.find(n => n.id === noteId);
-                      if (note) {
-                          state.addNote(currentClip.id, { ...note, id: Math.random().toString(36).substr(2, 9), start: note.start + note.duration });
-                      }
+              const selectedNotes = currentClip?.notes?.filter(n => state.selectedNoteIds.includes(n.id)) ?? [];
+              if (currentClip && selectedNotes.length > 0) {
+                  // Duplicate the whole selection right after its end, keeping relative offsets.
+                  const minStart = Math.min(...selectedNotes.map(n => n.start));
+                  const maxEnd = Math.max(...selectedNotes.map(n => n.start + n.duration));
+                  const shift = maxEnd - minStart;
+                  selectedNotes.forEach(note => {
+                      const start = Math.max(0, Math.min(note.start + shift, currentClip.duration - note.duration));
+                      state.addNote(currentClip.id, { ...note, id: Math.random().toString(36).substr(2, 9), start });
                   });
               }
           }
@@ -143,11 +156,15 @@ export default function DAWApp() {
               const playheadBeat = Tone.Transport.ticks / Tone.Transport.PPQ;
               state.pasteClips(playheadBeat);
           } else if (state.bottomPanel === 'piano-roll' && state.clipboardNotes.length > 0) {
-              // Paste notes
+              // Paste notes anchored at the playhead, preserving relative offsets.
               const currentClip = state.clips.find(c => c.id === state.selectedClipIds[0]);
               if (currentClip) {
+                  const playheadBeat = Tone.Transport.ticks / Tone.Transport.PPQ;
+                  const anchor = Math.max(0, playheadBeat - currentClip.start);
+                  const minStart = Math.min(...state.clipboardNotes.map(n => n.start));
                   state.clipboardNotes.forEach(note => {
-                      state.addNote(currentClip.id, { ...note, id: Math.random().toString(36).substr(2, 9), start: note.start + note.duration });
+                      const start = Math.max(0, Math.min(anchor + note.start - minStart, currentClip.duration - note.duration));
+                      state.addNote(currentClip.id, { ...note, id: Math.random().toString(36).substr(2, 9), start });
                   });
               }
           }
@@ -187,16 +204,8 @@ export default function DAWApp() {
 
   useEffect(() => {
     let active = true;
-    getRecoverySnapshot().then(async (snapshot) => {
-      if (!active || !snapshot) return;
-      const shouldRestore = window.confirm('A newer DuckDAW recovery snapshot is available. Restore it now?');
-      if (shouldRestore) {
-        await restoreRecoverySnapshot();
-        if (active) toast.success('Recovered autosaved project');
-        return;
-      }
-      const shouldDiscard = window.confirm('Discard the recovery snapshot? Choose Cancel to keep it for later.');
-      if (shouldDiscard) await clearRecoverySnapshot();
+    getRecoverySnapshot().then((snapshot) => {
+      if (active && snapshot) setRecoveryAvailable(true);
     }).catch((error) => {
       if (active) toast.error(`Recovery check failed: ${error instanceof Error ? error.message : String(error)}`);
     });
@@ -389,6 +398,37 @@ export default function DAWApp() {
         {bottomPanel === 'mixer' && <Mixer />}
       </div>
       <ExportModal />
+      <ConfirmModal
+        isOpen={recoveryAvailable}
+        onClose={() => setRecoveryAvailable(false)}
+        title="Recovery snapshot available"
+        message={
+          <div className="space-y-2">
+            <p>A newer autosaved project from a previous session was found. Restore it now?</p>
+            <button
+              className="text-xs text-red-500 hover:underline"
+              onClick={async () => {
+                await clearRecoverySnapshot();
+                setRecoveryAvailable(false);
+                toast.success('Recovery snapshot discarded');
+              }}
+            >
+              Discard snapshot instead
+            </button>
+          </div>
+        }
+        confirmText="Restore"
+        cancelText="Keep for later"
+        isDestructive={false}
+        onConfirm={async () => {
+          try {
+            await restoreRecoverySnapshot();
+            toast.success('Recovered autosaved project');
+          } catch (error) {
+            toast.error(`Recovery failed: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        }}
+      />
       <Toaster position="bottom-right" toastOptions={{ className: 'dark:bg-neutral-800 dark:text-neutral-100', style: { borderRadius: '8px', background: '#333', color: '#fff' } }} />
     </div>
   );

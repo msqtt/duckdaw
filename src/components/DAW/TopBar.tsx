@@ -5,6 +5,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { useDAWStore, useTemporalStore } from '../../store/dawStore';
 import { engine } from '../../lib/audioEngine';
 import { SettingsModal } from './SettingsModal';
+import { ConfirmModal } from '../ui/ConfirmModal';
 import { Dropdown } from '../ui/Dropdown';
 import { MasterVisualizer } from './MasterVisualizer';
 import { createNewProject, deleteTemplate, saveProject, openProject, getRecentProjects, openRecentProject, RecentProject, saveAsTemplate, getTemplates, openTemplate, ProjectTemplate } from '../../lib/projectStorage';
@@ -21,7 +22,7 @@ export function TopBar() {
     getTemplates().then(setTemplates).catch(error => toast.error(`Failed to load templates: ${error instanceof Error ? error.message : String(error)}`));
   }, []);
 
-  const { projectName, tracks, selectedTrackId, isDirty, isPlaying, isRecording, isMicRecording, toggleMicRecording, togglePlay, stop, toggleRecording, bpm, setBpm, timeSignature, setTimeSignature, snapToGrid, setSnapToGrid, bottomPanel, setBottomPanel, theme, toggleTheme, setExportModalOpen, isLooping, toggleLoop, metronomeOn, toggleMetronome, arrangements, activeArrangementId, setArrangement, addArrangement, deleteArrangement } = useDAWStore(useShallow(state => ({
+  const { projectName, tracks, selectedTrackId, isDirty, isPlaying, isRecording, isMicRecording, toggleMicRecording, togglePlay, stop, toggleRecording, bpm, setBpm, timeSignature, setTimeSignature, snapToGrid, setSnapToGrid, snapGridSize, setSnapGridSize, bottomPanel, setBottomPanel, theme, toggleTheme, setExportModalOpen, isLooping, toggleLoop, metronomeOn, toggleMetronome, metronomeSound, setMetronomeSound, metronomeVolume, setMetronomeVolume, metronomeSubdivisions, setMetronomeSubdivisions, arrangements, activeArrangementId, setArrangement, addArrangement, deleteArrangement, undo: undoAction, redo: redoAction } = useDAWStore(useShallow(state => ({
       projectName: state.projectName,
       tracks: state.tracks,
       selectedTrackId: state.selectedTrackId,
@@ -39,6 +40,8 @@ export function TopBar() {
       setTimeSignature: state.setTimeSignature,
       snapToGrid: state.snapToGrid,
       setSnapToGrid: state.setSnapToGrid,
+      snapGridSize: state.snapGridSize,
+      setSnapGridSize: state.setSnapGridSize,
       bottomPanel: state.bottomPanel,
       setBottomPanel: state.setBottomPanel,
       theme: state.theme,
@@ -48,20 +51,29 @@ export function TopBar() {
       toggleLoop: state.toggleLoop,
       metronomeOn: state.metronomeOn,
       toggleMetronome: state.toggleMetronome,
+      metronomeSound: state.metronomeSound,
+      setMetronomeSound: state.setMetronomeSound,
+      metronomeVolume: state.metronomeVolume,
+      setMetronomeVolume: state.setMetronomeVolume,
+      metronomeSubdivisions: state.metronomeSubdivisions,
+      setMetronomeSubdivisions: state.setMetronomeSubdivisions,
       arrangements: state.arrangements,
       activeArrangementId: state.activeArrangementId,
       setArrangement: state.setArrangement,
       addArrangement: state.addArrangement,
-      deleteArrangement: state.deleteArrangement
+      deleteArrangement: state.deleteArrangement,
+      undo: state.undo,
+      redo: state.redo
   })));
 
   const selectedTrack = tracks.find(track => track.id === selectedTrackId);
   const canRecordMidi = selectedTrack?.type === 'midi';
   const canRecordMic = selectedTrack?.type === 'audio';
-  const { undo, redo, pastStates, futureStates } = useTemporalStore((state) => state);
+  const { pastStates, futureStates } = useTemporalStore((state) => state);
   
   const [showSettings, setShowSettings] = useState(false);
   const [showMetronomeMenu, setShowMetronomeMenu] = useState(false);
+  const [confirmDeleteArrangement, setConfirmDeleteArrangement] = useState(false);
   const metronomeRef = React.useRef<HTMLDivElement>(null);
   
   useEffect(() => {
@@ -74,26 +86,18 @@ export function TopBar() {
     return () => document.removeEventListener('mousedown', handleOutside);
   }, []);
 
-  const [currentTime, setCurrentTime] = useState('0:00:000');
+  const [currentTime, setCurrentTime] = useState('0:00.000');
   const [bpmInput, setBpmInput] = useState(bpm.toString());
 
   useEffect(() => {
     let animationFrameId: number;
     const updateTime = () => {
-      if (Tone.context.state === 'running') {
-        const time = Tone.Transport.position as string | number;
-        if (typeof time === 'string') {
-          const parts = time.split(':');
-          if (parts.length >= 3) {
-             setCurrentTime(`${parts[0]}:${parts[1]}:${Math.floor(parseFloat(parts[2])).toString().padStart(3, '0')}`);
-          }
-        } else if (typeof time === 'number') {
-           const mins = Math.floor(time / 60);
-           const secs = Math.floor(time % 60);
-           const ms = Math.floor((time % 1) * 1000);
-           setCurrentTime(`${mins}:${secs.toString().padStart(2, '0')}:${ms.toString().padStart(3, '0')}`);
-        }
-      }
+      // Real elapsed time, not the sixteenth-note fraction of the transport position.
+      const time = Tone.Transport.seconds;
+      const mins = Math.floor(time / 60);
+      const secs = Math.floor(time % 60);
+      const ms = Math.floor((time % 1) * 1000);
+      setCurrentTime(`${mins}:${secs.toString().padStart(2, '0')}.${ms.toString().padStart(3, '0')}`);
       animationFrameId = requestAnimationFrame(updateTime);
     };
     updateTime();
@@ -122,6 +126,10 @@ export function TopBar() {
   };
 
   const handleMicRecord = async () => {
+    if (!isMicRecording && Tone.context.state !== 'running') {
+      // The recorder taps the shared AudioContext; a suspended context records silence.
+      await engine.initialize();
+    }
     toggleMicRecording();
   };
 
@@ -150,9 +158,9 @@ export function TopBar() {
   ];
 
   return (
-    <div className="h-14 bg-neutral-100 dark:bg-neutral-900 border-b border-neutral-300 dark:border-neutral-800 flex items-center justify-between px-4 text-neutral-700 dark:text-neutral-300 select-none">
-      <div className="flex items-center gap-6">
-        <div className="flex items-center gap-4">
+    <div className="h-14 bg-neutral-100 dark:bg-neutral-900 border-b border-neutral-300 dark:border-neutral-800 flex items-center justify-between px-3 text-neutral-700 dark:text-neutral-300 select-none">
+      <div className="flex items-center gap-3 min-w-0">
+        <div className="flex items-center gap-2 min-w-0">
           <Dropdown
             align="left"
             options={[
@@ -254,7 +262,7 @@ export function TopBar() {
             }}
             trigger={
               <div className="flex items-center gap-1 hover:opacity-80 py-1 transition-opacity">
-                <h1 className="text-xl font-bold text-neutral-900 dark:text-white tracking-widest flex items-center gap-2 m-0 p-0">
+                <h1 className="text-lg font-bold text-neutral-900 dark:text-white tracking-widest flex items-center gap-2 m-0 p-0 whitespace-nowrap">
                   🦆 Duck<span className="text-emerald-600 dark:text-emerald-500">DAW</span>
                 </h1>
                 <ChevronDown size={14} className="ml-1 opacity-50" />
@@ -262,7 +270,7 @@ export function TopBar() {
             }
           />
           <div className="h-4 w-px bg-neutral-300 dark:bg-neutral-700 mx-2" />
-          <div className="text-sm font-medium text-neutral-600 dark:text-neutral-400 cursor-default">
+          <div className="text-sm font-medium text-neutral-600 dark:text-neutral-400 cursor-default truncate max-w-32" title={projectName}>
             {projectName}
             {isDirty && <span className="text-emerald-500 ml-1 font-bold">*</span>}
           </div>
@@ -272,23 +280,21 @@ export function TopBar() {
             options={[
               ...arrangements.map(a => ({ value: a.id, label: a.name })),
               { value: 'divider', label: '---' },
-              { value: 'new', label: 'New Arrangement...' },
+              { value: 'new', label: 'New Arrangement (empty)...' },
+              { value: 'duplicate', label: 'Duplicate Current Arrangement...' },
               ...(arrangements.length > 1 ? [{ value: 'delete_current', label: 'Delete Current Arrangement' }] : [])
             ]}
             value={activeArrangementId || undefined}
             onChange={(val) => {
               if (val === 'divider') return;
               if (val === 'delete_current') {
-                if (activeArrangementId && window.confirm('Delete the current arrangement and all of its clips?')) {
-                  deleteArrangement(activeArrangementId);
-                }
+                setConfirmDeleteArrangement(true);
                 return;
               }
-              if (val === 'new') {
-                const name = window.prompt("Arrangement name:", "Arrangement " + (arrangements.length + 1));
+              if (val === 'new' || val === 'duplicate') {
+                const name = window.prompt('Arrangement name:', 'Arrangement ' + (arrangements.length + 1));
                 if (name) {
-                  const copyCurrent = window.confirm('Copy clips from the current arrangement? Choose Cancel for an empty arrangement.');
-                  addArrangement(name, copyCurrent);
+                  addArrangement(name, val === 'duplicate');
                 }
               } else {
                 setArrangement(val);
@@ -296,7 +302,7 @@ export function TopBar() {
             }}
             trigger={
               <div className="flex items-center gap-1 hover:bg-neutral-200 dark:hover:bg-neutral-800 px-2 py-1 rounded transition-colors text-xs font-semibold cursor-pointer">
-                <span>{arrangements.find(a => a.id === activeArrangementId)?.name || 'Scene'}</span>
+                <span className="truncate max-w-28">{arrangements.find(a => a.id === activeArrangementId)?.name || 'Scene'}</span>
                 <ChevronDown size={12} className="opacity-70" />
               </div>
             }
@@ -307,7 +313,7 @@ export function TopBar() {
         <div className="flex items-center gap-1 bg-neutral-200 dark:bg-neutral-800 rounded-md p-1">
           <button 
             className="p-2 hover:bg-neutral-300 dark:hover:bg-neutral-700 rounded transition-colors disabled:opacity-30 disabled:hover:bg-transparent"
-            onClick={() => undo()}
+            onClick={() => undoAction()}
             disabled={pastStates.length === 0}
             title="Undo"
             aria-label="Undo"
@@ -316,7 +322,7 @@ export function TopBar() {
           </button>
           <button 
             className="p-2 hover:bg-neutral-300 dark:hover:bg-neutral-700 rounded transition-colors disabled:opacity-30 disabled:hover:bg-transparent"
-            onClick={() => redo()}
+            onClick={() => redoAction()}
             disabled={futureStates.length === 0}
             title="Redo"
             aria-label="Redo"
@@ -404,8 +410,8 @@ export function TopBar() {
                         { value: 'woodblock', label: 'Woodblock' },
                         { value: 'electronic', label: 'Electronic' }
                       ]}
-                      value={useDAWStore.getState().metronomeSound}
-                      onChange={(val) => useDAWStore.getState().setMetronomeSound(val as any)}
+                      value={metronomeSound}
+                      onChange={(val) => setMetronomeSound(val as any)}
                       triggerClassName="flex items-center gap-1 bg-neutral-100 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded px-2 py-1 outline-none text-xs hover:border-emerald-500 transition-colors cursor-pointer"
                       align="right"
                     />
@@ -418,8 +424,8 @@ export function TopBar() {
                         { value: 2, label: 'Eighth (2x)' },
                         { value: 4, label: 'Sixteenth (4x)' }
                       ]}
-                      value={useDAWStore.getState().metronomeSubdivisions}
-                      onChange={(val) => useDAWStore.getState().setMetronomeSubdivisions(parseInt(val as string))}
+                      value={metronomeSubdivisions}
+                      onChange={(val) => setMetronomeSubdivisions(parseInt(val as string))}
                       triggerClassName="flex items-center gap-1 bg-neutral-100 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded px-2 py-1 outline-none text-xs hover:border-emerald-500 transition-colors cursor-pointer"
                       align="right"
                     />
@@ -427,13 +433,13 @@ export function TopBar() {
                   <div className="space-y-2">
                     <div className="flex items-center justify-between text-xs font-semibold uppercase text-neutral-500">
                        <span>Volume</span>
-                       <span>{Math.round(useDAWStore.getState().metronomeVolume * 100)}%</span>
+                       <span>{Math.round(metronomeVolume * 100)}%</span>
                     </div>
                     <input 
                       type="range" 
                       min="0" max="1" step="0.01" 
-                      value={useDAWStore.getState().metronomeVolume}
-                      onChange={(e) => useDAWStore.getState().setMetronomeVolume(parseFloat(e.target.value))}
+                      value={metronomeVolume}
+                      onChange={(e) => setMetronomeVolume(parseFloat(e.target.value))}
                       className="w-full h-1 bg-neutral-200 dark:bg-neutral-700 rounded-lg appearance-none cursor-pointer accent-emerald-500 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:h-2.5 [&::-webkit-slider-thumb]:w-2.5 [&::-webkit-slider-thumb]:bg-emerald-500 [&::-webkit-slider-thumb]:rounded-full [&::-moz-range-thumb]:appearance-none [&::-moz-range-thumb]:h-2.5 [&::-moz-range-thumb]:w-2.5 [&::-moz-range-thumb]:bg-emerald-500 [&::-moz-range-thumb]:rounded-full"
                     />
                   </div>
@@ -443,7 +449,7 @@ export function TopBar() {
           </div>
         </div>
 
-        <div className="flex items-center gap-4 bg-neutral-200 dark:bg-neutral-800 rounded-md px-3 py-1.5 h-10">
+        <div className="flex items-center gap-2 bg-neutral-200 dark:bg-neutral-800 rounded-md px-2 py-1.5 h-10 flex-shrink-0">
           <div className="flex items-center gap-2">
             <span className="text-xs uppercase text-neutral-500 font-bold">BPM</span>
             <input 
@@ -496,8 +502,8 @@ export function TopBar() {
              </button>
              <Dropdown
                options={gridSnapOptions}
-               value={useDAWStore.getState().snapGridSize}
-               onChange={(val) => useDAWStore.getState().setSnapGridSize(parseFloat(val))}
+               value={snapGridSize}
+               onChange={(val) => setSnapGridSize(parseFloat(val))}
                triggerClassName="bg-transparent font-mono text-neutral-900 dark:text-white text-xs cursor-pointer hover:text-emerald-500 transition-colors focus:outline-none flex items-center gap-1"
              />
           </div>
@@ -508,9 +514,11 @@ export function TopBar() {
         </div>
       </div>
 
-      <div className="flex items-center gap-3">
-        {/* Visualizer */}
-        <MasterVisualizer />
+      <div className="flex items-center gap-2 flex-shrink-0">
+        {/* Visualizer (only on very wide screens to keep the bar fitting) */}
+        <div className="hidden min-[1800px]:block">
+          <MasterVisualizer />
+        </div>
 
         {/* Panel Toggles */}
         <div className="flex items-center bg-neutral-200 dark:bg-neutral-800 rounded-md p-1 mr-2">
@@ -533,8 +541,9 @@ export function TopBar() {
         </div>
 
         <button 
-            className="flex items-center gap-2 px-3 py-1.5 bg-neutral-200 dark:bg-neutral-800 hover:bg-neutral-300 dark:hover:bg-neutral-700 rounded text-sm transition-colors text-neutral-700 dark:text-neutral-300"
+            className="flex items-center gap-2 px-2 py-1.5 bg-neutral-200 dark:bg-neutral-800 hover:bg-neutral-300 dark:hover:bg-neutral-700 rounded text-sm transition-colors text-neutral-700 dark:text-neutral-300"
             onClick={handleExport}
+            aria-label="Export"
         >
           <Download size={16} />
           <span>Export</span>
@@ -542,11 +551,22 @@ export function TopBar() {
         <button 
           className="p-2 bg-neutral-200 dark:bg-neutral-800 hover:bg-neutral-300 dark:hover:bg-neutral-700 rounded transition-colors"
           onClick={() => setShowSettings(true)}
+          aria-label="Settings"
+          title="Settings"
         >
           <Settings2 size={20} />
         </button>
       </div>
       {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
+      <ConfirmModal
+        isOpen={confirmDeleteArrangement}
+        onClose={() => setConfirmDeleteArrangement(false)}
+        title="Delete Arrangement"
+        message="Delete the current arrangement and all of its clips? You can undo this with Ctrl+Z."
+        onConfirm={() => {
+          if (activeArrangementId) deleteArrangement(activeArrangementId);
+        }}
+      />
     </div>
   );
 }

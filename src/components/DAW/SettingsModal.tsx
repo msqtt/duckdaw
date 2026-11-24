@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { dawStore, useDAWStore } from '../../store/dawStore';
 import { Github, FileDown, FileUp, Moon, Sun, X } from 'lucide-react';
 import { Dropdown } from '../ui/Dropdown';
-import { createDuckDawPackage, loadDuckDawPackage, saveToFileSystemAsDownload, confirmDiscardChanges, validatePersistedProjectState } from '../../lib/projectStorage';
+import { createDuckDawPackage, loadDuckDawPackage, saveProject, clearSavedFileHandle, confirmDiscardChanges, validatePersistedProjectState } from '../../lib/projectStorage';
 import toast from 'react-hot-toast';
 
 
@@ -22,10 +22,19 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   const [githubRepo, setGithubRepo] = useState(localStorage.getItem('github_repo') || '');
   const [githubPath, setGithubPath] = useState(localStorage.getItem('github_path') || 'webdaw_project.duckdaw');
 
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
+
   const handleExportLocal = async () => {
     try {
-      const blob = await createDuckDawPackage();
-      await saveToFileSystemAsDownload(blob, 'project.duckdaw');
+      const result = await saveProject(false);
+      if (result === 'saved') toast.success('Project saved');
+      else if (result === 'downloaded') toast.success('Project downloaded');
     } catch(error) {
       toast.error(`Failed to export project: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -46,6 +55,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         useDAWStore.getState().setDirty(true);
       }
       dawStore.temporal.getState().clear();
+      await clearSavedFileHandle();
       toast.success('Project loaded successfully');
       onClose();
     } catch(error) {
@@ -149,7 +159,9 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
            // Legacy load
            const content = atob(base64Content);
            const data = JSON.parse(content);
+           validatePersistedProjectState(data);
            loadProject(data);
+           useDAWStore.getState().setDirty(true);
         } else {
            // DuckDAW load
            const binaryString = atob(base64Content);
@@ -164,6 +176,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         }
 
         dawStore.temporal.getState().clear();
+        await clearSavedFileHandle();
         toast.success('Project loaded from GitHub successfully');
         onClose();
       } else {

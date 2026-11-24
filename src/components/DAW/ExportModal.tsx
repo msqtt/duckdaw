@@ -9,6 +9,9 @@ import { createTrackMixSettings } from '../../lib/mixSettings';
 
 import { FFmpeg } from '@ffmpeg/ffmpeg';
 import { fetchFile } from '@ffmpeg/util';
+// Bundled worker URL: ffmpeg's default new URL("./worker.js", import.meta.url)
+// breaks under Vite pre-bundling and Rollup asset emission.
+import ffmpegClassWorkerURL from '@ffmpeg/ffmpeg/worker?worker&url';
 
 let ffmpeg: FFmpeg | null = null;
 
@@ -66,7 +69,7 @@ function audioBufferToWav(buffer: AudioBuffer) {
 
 export function ExportModal() {
   const titleId = React.useId();
-  const { exportModalOpen, setExportModalOpen, clips, tracks, bpm, masterVolume, loopStart, loopEnd, activeArrangementId } = useDAWStore();
+  const { exportModalOpen, setExportModalOpen, clips, tracks, bpm, masterVolume, loopStart, loopEnd, activeArrangementId, projectName } = useDAWStore();
   const activeClips = clips.filter(clip => clip.arrangementId === activeArrangementId);
   
   const [format, setFormat] = useState('wav');
@@ -75,7 +78,20 @@ export function ExportModal() {
   
   const [status, setStatus] = useState<'idle' | 'rendering' | 'encoding' | 'done'>('idle');
   const [progress, setProgress] = useState(0);
-  
+
+  useEffect(() => {
+    if (!exportModalOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && (status === 'idle' || status === 'done')) {
+        setExportModalOpen(false);
+        setStatus('idle');
+        setProgress(0);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [exportModalOpen, status, setExportModalOpen]);
+
   if (!exportModalOpen) return null;
 
   // Calculate project details
@@ -85,15 +101,6 @@ export function ExportModal() {
   const handleExport = async () => {
     setStatus('rendering');
     setProgress(0);
-    
-    // Simulate rendering progress since Tone.Offline doesn't easily report intermediate progress
-    const updateProgress = () => {
-        setProgress(p => {
-            if (p >= 50) return p;
-            return p + 5;
-        });
-    };
-    const interval = setInterval(updateProgress, 100);
 
     try {
         const plan = createExportPlan({
@@ -108,9 +115,11 @@ export function ExportModal() {
           clip.start < plan.endBeat && clip.start + clip.duration > plan.startBeat
         );
 
-        const renderedToneBuffer = await Tone.Offline(async () => {
-             Tone.Transport.bpm.value = bpm;
-             Tone.Destination.volume.value = masterVolume === 0 ? -Infinity : 20 * Math.log10(masterVolume);
+        // Tone.Destination / Tone.Transport are singletons bound to the live
+        // context; inside Offline we must use the offline context's own nodes.
+        const renderedToneBuffer = await Tone.Offline(async ({ transport, destination }) => {
+             transport.bpm.value = bpm;
+             destination.volume.value = masterVolume === 0 ? -Infinity : 20 * Math.log10(masterVolume);
              Tone.getContext().lookAhead = 0;
 
              const synths = new Map();
@@ -127,9 +136,10 @@ export function ExportModal() {
                  
                  const reverb = new Tone.Reverb(2);
                  const delay = new Tone.FeedbackDelay("8n", 0.3);
+                 await reverb.ready;
                  reverb.wet.value = mix.reverbWet;
                  delay.wet.value = mix.delayWet;
-                 channel.chain(delay, reverb, Tone.Destination);
+                 channel.chain(delay, reverb, destination);
                  
                  channels.set(track.id, channel);
 
@@ -178,10 +188,12 @@ export function ExportModal() {
                      if (!synth) continue;
                      
                      clip.notes.forEach(note => {
+                         if (note.start >= clip.duration) return;
                          const absoluteNoteStartBeat = clip.start + note.start;
                          if (absoluteNoteStartBeat < plan.startBeat || absoluteNoteStartBeat >= plan.endBeat) return;
                          const noteStartTimeSeconds = (absoluteNoteStartBeat - plan.startBeat) * beatTime;
-                         const durationSeconds = Math.min(note.duration, plan.endBeat - absoluteNoteStartBeat) * beatTime;
+                         const clampedNoteDur = Math.min(note.duration, clip.duration - note.start);
+                         const durationSeconds = Math.min(clampedNoteDur, plan.endBeat - absoluteNoteStartBeat) * beatTime;
                          synth.triggerAttackRelease(note.note, durationSeconds, noteStartTimeSeconds, note.velocity);
                      });
                  } else if (clip.type === 'audio' && clip.bufferUrl) {
@@ -197,11 +209,9 @@ export function ExportModal() {
                  }
              }
              
-             Tone.Transport.start(0);
+             transport.start(0);
         }, plan.durationSeconds, 2, plan.sampleRate);
 
-        clearInterval(interval);
-        setProgress(50);
         setStatus('encoding');
 
         const audioBuffer = renderedToneBuffer.get();
@@ -209,14 +219,28 @@ export function ExportModal() {
 
         if (format !== 'wav') {
             if (!ffmpeg) {
-                ffmpeg = new FFmpeg();
-                ffmpeg.on('progress', ({ progress: p }) => {
-                    setProgress(50 + Math.round(p * 50));
+                const instance = new FFmpeg();
+                instance.on('progress', ({ progress: p }) => {
+                    setProgress(Math.min(100, Math.round(p * 100)));
                 });
-                await ffmpeg.load({
-                    coreURL: 'https://unpkg.com/@ffmpeg/core@0.12.6/dist/umd/ffmpeg-core.js',
-                    wasmURL: 'https://unpkg.com/@ffmpeg/core@0.12.6/dist/umd/ffmpeg-core.wasm',
-                });
+                try {
+                    // The core is fetched from a CDN; surface network failures
+                    // instead of hanging on "encoding 0%" forever.
+                    await Promise.race([
+                        instance.load({
+                            classWorkerURL: ffmpegClassWorkerURL,
+                            // ESM build: the class worker is a module worker, so the
+                            // UMD core (no default export) fails to import.
+                            coreURL: 'https://unpkg.com/@ffmpeg/core@0.12.6/dist/esm/ffmpeg-core.js',
+                            wasmURL: 'https://unpkg.com/@ffmpeg/core@0.12.6/dist/esm/ffmpeg-core.wasm',
+                        }),
+                        new Promise((_, reject) => setTimeout(() => reject(new Error('FFmpeg core load timed out. MP3/OGG export needs network access; use WAV instead.')), 60_000)),
+                    ]);
+                } catch (error) {
+                    instance.terminate();
+                    throw error;
+                }
+                ffmpeg = instance;
             }
 
             const inputName = 'input.wav';
@@ -236,20 +260,29 @@ export function ExportModal() {
         const url = URL.createObjectURL(finalBlob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `project_export_${Date.now()}.${format}`;
+        const safeName = (projectName || 'project').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '_') || 'project';
+        a.download = `${safeName}.${format}`;
         a.click();
         URL.revokeObjectURL(url);
         
         setStatus('done');
     } catch (error) {
-        clearInterval(interval);
         setStatus('idle');
         toast.error(`Export failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   };
 
   return (
-    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4 selection:bg-emerald-500/30">
+    <div
+      className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4 selection:bg-emerald-500/30"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && (status === 'idle' || status === 'done')) {
+          setExportModalOpen(false);
+          setStatus('idle');
+          setProgress(0);
+        }
+      }}
+    >
       <div role="dialog" aria-modal="true" aria-labelledby={titleId} className="bg-neutral-50 dark:bg-neutral-900 w-full max-w-xl rounded-xl shadow-2xl border border-neutral-200 dark:border-neutral-800 overflow-hidden flex flex-col">
         {/* Header */}
         <div className="h-14 flex items-center justify-between px-6 border-b border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-950">
@@ -370,12 +403,12 @@ export function ExportModal() {
                                 {status === 'done' && <CheckCircle2 size={16} />}
                                 {status}
                             </span>
-                            <span className="font-mono text-neutral-500">{progress}%</span>
+                            <span className="font-mono text-neutral-500">{status === 'rendering' ? '' : `${progress}%`}</span>
                         </div>
                         <div className="h-2 bg-neutral-200 dark:bg-neutral-800 rounded-full overflow-hidden">
-                            <div 
-                                className="h-full bg-emerald-500 transition-all duration-300 ease-out" 
-                                style={{ width: `${progress}%` }} 
+                            <div
+                                className={`h-full bg-emerald-500 ${status === 'rendering' ? 'w-full animate-pulse' : 'transition-all duration-300 ease-out'}`}
+                                style={status === 'rendering' ? undefined : { width: `${progress}%` }}
                             />
                         </div>
                         {status === 'done' && (

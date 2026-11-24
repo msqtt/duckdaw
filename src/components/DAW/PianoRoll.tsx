@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import * as Tone from 'tone';
 import { dawStore, useDAWStore, Clip, Note } from '../../store/dawStore';
+import { engine } from '../../lib/audioEngine';
 
 const NOTES = ['B', 'A#', 'A', 'G#', 'G', 'F#', 'F', 'E', 'D#', 'D', 'C#', 'C'];
 const OCTAVES = [6, 5, 4, 3, 2, 1]; // From top to bottom
@@ -47,6 +48,7 @@ export function PianoRoll() {
   const [clip, setClip] = useState<Clip | null>(null);
   const [clipTrackColor, setClipTrackColor] = useState<string>('#E2E8F0');
   const scrollRef = useRef<HTMLDivElement>(null);
+  const velScrollRef = useRef<HTMLDivElement>(null);
   const [synthPreview, setSynthPreview] = useState<any>(null);
   
   const [marquee, setMarquee] = useState<{ xA: number, yA: number, xB: number, yB: number } | null>(null);
@@ -67,6 +69,8 @@ export function PianoRoll() {
 
   useEffect(() => {
      const handleKeyDown = (e: KeyboardEvent) => {
+         const target = e.target as HTMLElement;
+         if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target.isContentEditable) return;
          if (e.key === 'q' || e.key === 'Q') {
              if (clip && selectedNoteIds.length > 0 && snapToGrid) {
                  quantizeSelectedNotes(clip.id);
@@ -84,25 +88,26 @@ export function PianoRoll() {
   }, []);
 
   useEffect(() => {
-    const c = clips.find(c => selectedClipIds.includes(c.id));
-    setClip(c || null);
+    // Match the shortcuts' target: the first selected clip, not array order.
+    const c = clips.find(c => c.id === selectedClipIds[0]) ?? null;
+    setClip(c);
     if (c) {
         const t = tracks.find(track => track.id === c.trackId);
         if (t) setClipTrackColor(t.color);
     }
-    
-    // Find matching track and get its synth from Tone.js for preview
-    // Note: In a real app we'd expose the synth instance directly or send messages
-    // but for now we create a generic preview synth if needed.
-  }, [selectedClipIds, clips]);
+  }, [selectedClipIds, clips, tracks]);
 
+  const previewTrack = clip ? tracks.find(track => track.id === clip.trackId) : undefined;
   useEffect(() => {
-    // Setup a basic preview synth
-    const synth = new Tone.PolySynth(Tone.Synth).toDestination();
+    // Preview through the track's actual instrument so edits sound like playback.
+    const synth = previewTrack?.type === 'midi'
+      ? engine.createSynth(previewTrack)
+      : new Tone.PolySynth(Tone.Synth);
+    synth.toDestination();
     synth.volume.value = -12;
     setSynthPreview(synth);
     return () => { synth.dispose(); };
-  }, []);
+  }, [previewTrack?.instrument, previewTrack?.env, previewTrack?.type]);
 
   const handleKeyClick = (noteName: string) => {
      if (synthPreview) {
@@ -195,13 +200,13 @@ export function PianoRoll() {
         const beat = Math.floor(left / BEAT_WIDTH / SNAP) * SNAP;
         const keyIndex = Math.floor(top / ROW_HEIGHT);
         
-        if (keyIndex >= 0 && keyIndex < KEYS.length) {
+        if (keyIndex >= 0 && keyIndex < KEYS.length && beat < clip.duration) {
           const noteName = KEYS[keyIndex].note;
           const newNote: Note = {
               id: Math.random().toString(36).substr(2, 9),
               note: noteName,
               start: beat,
-              duration: lastNoteDuration,
+              duration: Math.min(lastNoteDuration, clip.duration - beat),
               velocity: 0.8
           };
           addNote(clip.id, newNote);
@@ -315,6 +320,7 @@ export function PianoRoll() {
             onScroll={(e) => {
                 // Force rerender to sync piano keys scroll
                 e.currentTarget.parentElement?.firstElementChild?.setAttribute('style', `margin-top: -${e.currentTarget.scrollTop}px`);
+                if (velScrollRef.current) velScrollRef.current.scrollLeft = e.currentTarget.scrollLeft;
             }}
             onPointerDown={handleGridPointerDown}
             onPointerMove={handleGridPointerMove}
@@ -350,7 +356,7 @@ export function PianoRoll() {
                 backgroundImage: `url('data:image/svg+xml;utf8,${gridSVG}')`,
                 backgroundSize: `${PIXELS_PER_BEAT * 4}px ${ROW_HEIGHT}px`,
                 height: KEYS.length * ROW_HEIGHT,
-                width: Math.max(clip.duration * BEAT_WIDTH, 1200)
+                width: clip.duration * BEAT_WIDTH
             }}
             // onClick removed since handled by pointer up
           >
@@ -387,40 +393,62 @@ export function PianoRoll() {
                             e.currentTarget.setPointerCapture(e.pointerId);
                             const startX = e.clientX;
                             const startY = e.clientY;
-                            const initialStart = note.start;
-                            const initialNote = note.note;
-                            const initialKeyIndex = keyIndex;
+                            // Drag the whole selection when the grabbed note is part of it.
+                            const state = useDAWStore.getState();
+                            const movingIds = state.selectedNoteIds.includes(note.id) && state.selectedNoteIds.length > 1
+                                ? state.selectedNoteIds
+                                : [note.id];
+                            const initialNotes = (clip.notes ?? [])
+                                .filter(n => movingIds.includes(n.id))
+                                .map(n => ({ id: n.id, start: n.start, duration: n.duration, note: n.note, keyIndex: KEYS.findIndex(k => k.note === n.note) }))
+                                .filter(n => n.keyIndex !== -1);
                             dawStore.temporal.getState().pause();
-                            
+
                             const onMove = (moveEvent: PointerEvent) => {
                                 const diffX = moveEvent.clientX - startX;
                                 const diffY = moveEvent.clientY - startY;
-                                
+
                                 const SNAP = useDAWStore.getState().snapToGrid ? useDAWStore.getState().snapGridSize : 0.015625;
-                                const diffBeats = Math.round((diffX / BEAT_WIDTH) / SNAP) * SNAP;
-                                const diffKeys = Math.round(diffY / ROW_HEIGHT);
-                                
-                                const newStart = Math.max(0, initialStart + diffBeats);
-                                const newKeyIndex = Math.max(0, Math.min(KEYS.length - 1, initialKeyIndex + diffKeys));
-                                
-                                updateNote(clip.id, note.id, { 
-                                    start: newStart, 
-                                    note: KEYS[newKeyIndex].note 
-                                });
+                                let diffBeats = Math.round((diffX / BEAT_WIDTH) / SNAP) * SNAP;
+                                let diffKeys = Math.round(diffY / ROW_HEIGHT);
+
+                                // Clamp the shared delta so every moving note stays inside the clip and keyboard.
+                                for (const n of initialNotes) {
+                                    diffBeats = Math.max(diffBeats, -n.start);
+                                    diffBeats = Math.min(diffBeats, clip.duration - n.duration - n.start);
+                                    diffKeys = Math.max(diffKeys, -n.keyIndex);
+                                    diffKeys = Math.min(diffKeys, KEYS.length - 1 - n.keyIndex);
+                                }
+
+                                for (const n of initialNotes) {
+                                    updateNote(clip.id, n.id, {
+                                        start: n.start + diffBeats,
+                                        note: KEYS[n.keyIndex + diffKeys].note
+                                    });
+                                }
                             };
-                            
-                            const onUp = () => {
+
+                            const finish = () => {
                                 window.removeEventListener('pointermove', onMove);
-                                window.removeEventListener('pointerup', onUp);
+                                window.removeEventListener('pointerup', finish);
+                                window.removeEventListener('pointercancel', finish);
                                 const currentClip = useDAWStore.getState().clips.find(candidate => candidate.id === clip.id);
-                                const finalNote = currentClip?.notes.find(candidate => candidate.id === note.id);
-                                updateNote(clip.id, note.id, { start: initialStart, note: initialNote });
+                                const finals = initialNotes.map(n => ({
+                                    id: n.id,
+                                    ...(currentClip?.notes.find(candidate => candidate.id === n.id) ?? { start: n.start, note: n.note }),
+                                }));
+                                for (const n of initialNotes) {
+                                    updateNote(clip.id, n.id, { start: n.start, note: n.note });
+                                }
                                 dawStore.temporal.getState().resume();
-                                if (finalNote) updateNote(clip.id, note.id, { start: finalNote.start, note: finalNote.note });
+                                for (const f of finals) {
+                                    updateNote(clip.id, f.id, { start: f.start, note: f.note });
+                                }
                             };
-                            
+
                             window.addEventListener('pointermove', onMove);
-                            window.addEventListener('pointerup', onUp);
+                            window.addEventListener('pointerup', finish);
+                            window.addEventListener('pointercancel', finish);
                         }}
                      >
                         <div 
@@ -430,32 +458,32 @@ export function PianoRoll() {
                                 e.currentTarget.setPointerCapture(e.pointerId);
                                 const startX = e.clientX;
                                 const initialDuration = note.duration;
+                                const noteStart = note.start;
                                 dawStore.temporal.getState().pause();
-                                
+
                                 const onMove = (moveEvent: PointerEvent) => {
                                     const diffX = moveEvent.clientX - startX;
                                     const SNAP = useDAWStore.getState().snapToGrid ? useDAWStore.getState().snapGridSize : 0.015625;
                                     const diffBeats = Math.round((diffX / BEAT_WIDTH) / SNAP) * SNAP;
-                                    const newDuration = Math.max(SNAP, initialDuration + diffBeats);
+                                    const newDuration = Math.max(SNAP, Math.min(initialDuration + diffBeats, clip.duration - noteStart));
                                     updateNote(clip.id, note.id, { duration: newDuration });
                                 };
-                                
-                                const onUp = (upEvent: PointerEvent) => {
+
+                                const finish = (upEvent: PointerEvent) => {
                                     window.removeEventListener('pointermove', onMove);
-                                    window.removeEventListener('pointerup', onUp);
+                                    window.removeEventListener('pointerup', finish);
+                                    window.removeEventListener('pointercancel', finish);
                                     const currentClip = useDAWStore.getState().clips.find(candidate => candidate.id === clip.id);
                                     const finalDuration = currentClip?.notes.find(candidate => candidate.id === note.id)?.duration ?? initialDuration;
                                     updateNote(clip.id, note.id, { duration: initialDuration });
                                     dawStore.temporal.getState().resume();
                                     updateNote(clip.id, note.id, { duration: finalDuration });
-                                    const diffX = upEvent.clientX - startX;
-                                    const SNAP = useDAWStore.getState().snapToGrid ? useDAWStore.getState().snapGridSize : 0.015625;
-                                    const diffBeats = Math.round((diffX / BEAT_WIDTH) / SNAP) * SNAP;
-                                    setLastNoteDuration(Math.max(SNAP, initialDuration + diffBeats));
+                                    setLastNoteDuration(finalDuration);
                                 };
-                                
+
                                 window.addEventListener('pointermove', onMove);
-                                window.addEventListener('pointerup', onUp);
+                                window.addEventListener('pointerup', finish);
+                                window.addEventListener('pointercancel', finish);
                             }}
                         />
                      </div>
@@ -469,7 +497,72 @@ export function PianoRoll() {
           </div>
         </div>
       </div>
-      
+
+      {/* Velocity lane */}
+      <div className="h-16 shrink-0 flex border-t border-neutral-300 dark:border-neutral-800 bg-neutral-100 dark:bg-neutral-900">
+        <div className="w-16 sm:w-24 shrink-0 flex items-center justify-end pr-1 text-[10px] font-bold text-neutral-500 border-r border-neutral-300 dark:border-neutral-800">
+          VEL
+        </div>
+        <div ref={velScrollRef} className="flex-1 overflow-hidden relative">
+          <div className="relative h-full" style={{ width: clip.duration * BEAT_WIDTH }}>
+            {clip.notes?.map(note => {
+              const isSelected = selectedNoteIds.includes(note.id);
+              return (
+                <div
+                  key={note.id}
+                  role="slider"
+                  aria-label={`Velocity for ${note.note}`}
+                  aria-valuenow={Math.round(note.velocity * 127)}
+                  aria-valuemin={1}
+                  aria-valuemax={127}
+                  tabIndex={0}
+                  className={`absolute bottom-0 cursor-ns-resize rounded-t-sm transition-colors ${isSelected ? 'bg-emerald-500' : 'bg-neutral-400 dark:bg-neutral-600 hover:bg-emerald-400'}`}
+                  style={{
+                    left: note.start * BEAT_WIDTH,
+                    width: Math.max(3, note.duration * BEAT_WIDTH - 1),
+                    height: Math.max(2, note.velocity * 56)
+                  }}
+                  title={`Velocity ${Math.round(note.velocity * 127)} — drag to edit`}
+                  onKeyDown={(e) => {
+                    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      const delta = e.key === 'ArrowUp' ? 0.05 : -0.05;
+                      updateNote(clip.id, note.id, { velocity: Math.max(0.05, Math.min(1, note.velocity + delta)) });
+                    }
+                  }}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    selectNote(note.id, e.shiftKey);
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    const startY = e.clientY;
+                    const initialVelocity = note.velocity;
+                    dawStore.temporal.getState().pause();
+
+                    const onMove = (moveEvent: PointerEvent) => {
+                      const dv = (startY - moveEvent.clientY) / 56;
+                      updateNote(clip.id, note.id, { velocity: Math.max(0.05, Math.min(1, initialVelocity + dv)) });
+                    };
+                    const finish = () => {
+                      window.removeEventListener('pointermove', onMove);
+                      window.removeEventListener('pointerup', finish);
+                      window.removeEventListener('pointercancel', finish);
+                      const currentClip = useDAWStore.getState().clips.find(candidate => candidate.id === clip.id);
+                      const finalVelocity = currentClip?.notes.find(candidate => candidate.id === note.id)?.velocity ?? initialVelocity;
+                      updateNote(clip.id, note.id, { velocity: initialVelocity });
+                      dawStore.temporal.getState().resume();
+                      updateNote(clip.id, note.id, { velocity: finalVelocity });
+                    };
+                    window.addEventListener('pointermove', onMove);
+                    window.addEventListener('pointerup', finish);
+                    window.addEventListener('pointercancel', finish);
+                  }}
+                />
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
       {/* Context Menu */}
       {contextMenu && (
           <div 
@@ -516,11 +609,15 @@ export function PianoRoll() {
                       <button 
                           className="w-full text-left px-4 py-1.5 hover:bg-emerald-500 hover:text-white"
                           onClick={() => {
+                              if (contextMenu.beat! >= clip.duration) {
+                                  setContextMenu(null);
+                                  return;
+                              }
                               const newNote: Note = {
                                   id: Math.random().toString(36).substr(2, 9),
                                   note: contextMenu.noteId!, // Note name was passed here temporarily
                                   start: contextMenu.beat!,
-                                  duration: lastNoteDuration,
+                                  duration: Math.min(lastNoteDuration, clip.duration - contextMenu.beat!),
                                   velocity: 0.8
                               };
                               addNote(clip.id, newNote);

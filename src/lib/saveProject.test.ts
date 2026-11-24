@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const memory = vi.hoisted(() => new Map<string, unknown>());
 const setDirty = vi.hoisted(() => vi.fn());
+const projectData = vi.hoisted(() => ({ value: { projectName: 'Save Test', tracks: [] as unknown[], clips: [] as unknown[] } }));
 
 vi.mock('idb-keyval', () => ({
   get: vi.fn(async (key: string) => memory.get(key)),
@@ -31,6 +32,7 @@ vi.mock('../store/dawStore', () => ({
       tracks: [],
       clips: [],
       setDirty,
+      getProjectData: () => projectData.value,
     }),
   },
 }));
@@ -52,6 +54,7 @@ describe('saveProject result semantics', () => {
   beforeEach(() => {
     memory.clear();
     setDirty.mockReset();
+    projectData.value = { projectName: 'Save Test', tracks: [], clips: [] };
   });
 
   it('returns skipped for background save without an existing handle', async () => {
@@ -95,5 +98,16 @@ describe('saveProject result semantics', () => {
     await expect(saveProject()).resolves.toBe('downloaded');
     expect(click).toHaveBeenCalledOnce();
     expect(setDirty).toHaveBeenCalledWith(false);
+  });
+
+  it('keeps the project dirty when edits happen while saving', async () => {
+    const handle = createHandle();
+    handle.writable.write = vi.fn(async () => {
+      projectData.value = { ...projectData.value, projectName: 'Edited during save' };
+    });
+    vi.stubGlobal('window', { showSaveFilePicker: vi.fn(async () => handle) });
+
+    await expect(saveProject()).resolves.toBe('saved');
+    expect(setDirty).not.toHaveBeenCalled();
   });
 });

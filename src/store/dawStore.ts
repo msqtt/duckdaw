@@ -132,7 +132,7 @@ export interface DAWState extends PersistedProjectState {
   setExportModalOpen: (open: boolean) => void;
   loadProject: (data: Partial<PersistedProjectState>) => void;
   getProjectData: () => PersistedProjectState;
-  addTrack: (type: TrackType) => void;
+  addTrack: (type: TrackType, instrument?: InstrumentType) => void;
   deleteTrack: (id: string) => void;
   reorderTrack: (id: string, index: number) => void;
   addClip: (trackId: string, start: number, bufferUrl?: string, duration?: number, mimeType?: string) => void;
@@ -153,6 +153,8 @@ export interface DAWState extends PersistedProjectState {
   toggleRecording: () => void;
   commitMidiRecording: (trackId: string, start: number, duration: number, notes: Note[]) => void;
   toggleMicRecording: () => void;
+  undo: () => void;
+  redo: () => void;
 
   // Markers & Arrangements
   addMarker: (position: number, name?: string) => void;
@@ -433,7 +435,8 @@ export const dawStore = createStore<DAWState>()(
       },
       togglePlay: () => set((state) => ({ isPlaying: !state.isPlaying })),
       stop: () => set({ isPlaying: false, isRecording: false, isMicRecording: false }),
-      addTrack: (type) => set((state) => {
+      addTrack: (type, instrument) => set((state) => {
+        const resolvedInstrument = type === 'midi' ? (instrument ?? 'synth') : undefined;
         const newTrack: Track = {
           id: generateId(),
           name: `${type === 'midi' ? 'Inst' : 'Audio'} ${state.tracks.length + 1}`,
@@ -442,17 +445,18 @@ export const dawStore = createStore<DAWState>()(
           pan: 0,
           isMuted: false,
           isSolo: false,
-          instrument: type === 'midi' ? 'synth' : undefined,
+          instrument: resolvedInstrument,
           color: getRandomColor(),
           reverb: 0,
           delay: 0,
-          env: type === 'midi' ? { attack: 0.01, decay: 0.2, sustain: 0.5, release: 0.5 } : undefined
+          env: resolvedInstrument === 'synth' ? { attack: 0.01, decay: 0.2, sustain: 0.5, release: 0.5 } : undefined
         };
         return { tracks: [...state.tracks, newTrack], selectedTrackId: newTrack.id, isDirty: true };
       }),
       deleteTrack: (id) => set((state) => {
+          // Blob URLs are NOT revoked here: undo can restore the deleted clips.
+          // They are reclaimed on project load/new, which clears undo history.
           const clips = state.clips.filter(clip => clip.trackId !== id);
-          revokeUnusedBlobUrls(state.clips, [...clips, ...state.clipboardClips]);
           return {
             tracks: state.tracks.filter(track => track.id !== id),
             clips,
@@ -462,10 +466,14 @@ export const dawStore = createStore<DAWState>()(
           };
       }),
       reorderTrack: (id, index) => set((state) => {
-        const track = state.tracks.find(t => t.id === id);
-        if (!track) return state;
+        const fromIndex = state.tracks.findIndex(t => t.id === id);
+        if (fromIndex === -1) return state;
+        const track = state.tracks[fromIndex];
         const newTracks = state.tracks.filter(t => t.id !== id);
-        newTracks.splice(index, 0, track);
+        // index is an insertion slot in the ORIGINAL array; removing the source
+        // shifts every later slot left by one.
+        const insertAt = Math.max(0, Math.min(newTracks.length, fromIndex < index ? index - 1 : index));
+        newTracks.splice(insertAt, 0, track);
         return { tracks: newTracks, isDirty: true };
       }),
       addClip: (trackId, start, bufferUrl, duration, mimeType) => set((state) => {
@@ -500,8 +508,8 @@ export const dawStore = createStore<DAWState>()(
         return { clips: [...state.clips, newClip], selectedClipIds: [newClip.id], isDirty: true };
       }),
       deleteClip: (clipId) => set((state) => {
+          // Keep Blob URLs alive so undo can restore audio clips (see deleteTrack).
           const clips = state.clips.filter(clip => clip.id !== clipId);
-          revokeUnusedBlobUrls(state.clips, [...clips, ...state.clipboardClips]);
           return {
             clips,
             selectedClipIds: state.selectedClipIds.filter(id => id !== clipId),
@@ -571,8 +579,12 @@ export const dawStore = createStore<DAWState>()(
           const targetTrack = state.tracks.find(track => track.id === updates.trackId);
           if (!targetTrack || targetTrack.type !== clip.type) return state;
         }
+        const clamped = { ...updates };
+        // Negative starts serialize fine but are rejected on reload — clamp at the source.
+        if (clamped.start != null) clamped.start = Math.max(0, clamped.start);
+        if (clamped.duration != null) clamped.duration = Math.max(0.015625, clamped.duration);
         return {
-          clips: state.clips.map(candidate => candidate.id === id ? { ...candidate, ...updates } : candidate),
+          clips: state.clips.map(candidate => candidate.id === id ? { ...candidate, ...clamped } : candidate),
           isDirty: true
         };
       }),
@@ -625,7 +637,7 @@ export const dawStore = createStore<DAWState>()(
         }),
         isDirty: true
       })),
-      toggleRecording: () => set((state) => ({ isRecording: !state.isRecording, isPlaying: !state.isRecording ? true : state.isPlaying })),
+      toggleRecording: () => set((state) => ({ isRecording: !state.isRecording })),
       commitMidiRecording: (trackId, start, duration, notes) => set((state) => {
         const track = state.tracks.find(candidate => candidate.id === trackId);
         if (!track || track.type !== 'midi' || notes.length === 0) return state;
@@ -646,7 +658,19 @@ export const dawStore = createStore<DAWState>()(
           isDirty: true,
         };
       }),
-      toggleMicRecording: () => set((state) => ({ isMicRecording: !state.isMicRecording, isPlaying: !state.isMicRecording ? true : state.isPlaying })),
+      toggleMicRecording: () => set((state) => ({ isMicRecording: !state.isMicRecording })),
+      undo: () => {
+        const temporalState = dawStore.temporal.getState();
+        if (temporalState.pastStates.length === 0) return;
+        temporalState.undo();
+        set({ isDirty: true });
+      },
+      redo: () => {
+        const temporalState = dawStore.temporal.getState();
+        if (temporalState.futureStates.length === 0) return;
+        temporalState.redo();
+        set({ isDirty: true });
+      },
       
       addMarker: (position, name = 'Marker') => set((state) => ({
         markers: [...state.markers, { id: generateId(), name, position, color: getRandomColor() }],
@@ -688,7 +712,6 @@ export const dawStore = createStore<DAWState>()(
           ? arrangements[0].id
           : state.activeArrangementId;
         const clips = state.clips.filter(clip => clip.arrangementId !== id);
-        revokeUnusedBlobUrls(state.clips, [...clips, ...state.clipboardClips]);
         return {
           arrangements,
           clips,
@@ -720,6 +743,13 @@ export const dawStore = createStore<DAWState>()(
         arrangements: state.arrangements,
         activeArrangementId: state.activeArrangementId,
       }),
+      // Without this, every set (selection, playback, dirty flag) creates a
+      // phantom undo entry even though partialized data is unchanged.
+      equality: (a, b) => {
+        const keys = Object.keys(a);
+        return keys.length === Object.keys(b).length
+          && keys.every(key => (a as Record<string, unknown>)[key] === (b as Record<string, unknown>)[key]);
+      },
     }
   )
 );

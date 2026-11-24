@@ -4,7 +4,7 @@ import React, { useRef, useState, useEffect } from 'react';
 import * as Tone from 'tone';
 import { Dropdown } from '../ui/Dropdown';
 import toast from 'react-hot-toast';
-import { beatsToTransportPosition } from '../../lib/time';
+import { beatsToTransportPosition, beatsPerBar } from '../../lib/time';
 import { ConfirmModal } from '../ui/ConfirmModal';
 
 const SNAP_TO_BEAT = 1; // 1 beat
@@ -44,15 +44,17 @@ export function ArrangeView() {
   })));
   const PIXELS_PER_BEAT = zoom;
   const activeClips = clips.filter(clip => clip.arrangementId === activeArrangementId);
-  const SNAP = snapToGrid ? snapGridSize : 0.015625; 
+  const SNAP = snapToGrid ? snapGridSize : 0.015625;
   const VISUAL_SNAP = snapGridSize;
   const totalBeats = 1000; // Large timeline
-  
+  const BEATS_PER_BAR = beatsPerBar(timeSignature);
+  const RULER_HEIGHT = 32; // h-8
+
   // Dynamic SVG Generator for Grid
   const gridSVG = encodeURIComponent(`
-    <svg width="${PIXELS_PER_BEAT * 4}" height="24" xmlns="http://www.w3.org/2000/svg">
+    <svg width="${PIXELS_PER_BEAT * BEATS_PER_BAR}" height="24" xmlns="http://www.w3.org/2000/svg">
       <path d="M0 0v24" stroke="rgba(128,128,128,0.3)" fill="none"/>
-      ${Array.from({ length: Math.round(4 / VISUAL_SNAP) - 1 }).map((_, i) => {
+      ${Array.from({ length: Math.max(0, Math.round(BEATS_PER_BAR / VISUAL_SNAP) - 1) }).map((_, i) => {
         const x = (i + 1) * VISUAL_SNAP * PIXELS_PER_BEAT;
         const isBeat = (i + 1) * VISUAL_SNAP % 1 < 0.001 || (i + 1) * VISUAL_SNAP % 1 > 0.999;
         return `<path d="M${x} 0v24" stroke="rgba(128,128,128,${isBeat ? '0.15' : '0.05'})" stroke-dasharray="${isBeat ? '' : '1,3'}" fill="none"/>`;
@@ -78,12 +80,43 @@ export function ArrangeView() {
     return () => window.removeEventListener('dragend', handleDragEndGlobal);
   }, []);
 
+  const importAudioFile = async (file: File, trackId: string, beat: number) => {
+      const bufferUrl = URL.createObjectURL(file);
+      const ctx = new AudioContext();
+      try {
+          const arrayBuffer = await file.arrayBuffer();
+          const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
+          const durationBeats = (audioBuffer.duration / 60) * useDAWStore.getState().bpm;
+          useDAWStore.getState().addClip(trackId, beat, bufferUrl, durationBeats, file.type);
+          const newState = useDAWStore.getState();
+          const newClipId = newState.selectedClipIds[newState.selectedClipIds.length - 1];
+          if (newClipId) {
+              updateClip(newClipId, { name: file.name });
+          }
+      } catch (error) {
+          URL.revokeObjectURL(bufferUrl);
+          toast.error(`Audio decode failed: ${error instanceof Error ? error.message : String(error)}`);
+      } finally {
+          void ctx.close();
+      }
+  };
+
+  const audioImportInputRef = useRef<HTMLInputElement>(null);
+  const pendingAudioImport = useRef<{ trackId: string, beat: number } | null>(null);
+
   const handleTrackLaneDoubleClick = (trackId: string, e: React.MouseEvent<HTMLDivElement>) => {
       // Don't trigger if we clicked a clip
       if ((e.target as HTMLElement).closest('.cursor-grab')) return;
       const rect = e.currentTarget.getBoundingClientRect();
       const clickX = e.clientX - rect.left;
-      const beat = Math.floor(clickX / PIXELS_PER_BEAT);
+      const beat = Math.max(0, Math.round((clickX / PIXELS_PER_BEAT) / SNAP) * SNAP);
+      const track = tracks.find(t => t.id === trackId);
+      if (track?.type === 'audio') {
+          // An empty audio clip would be silent — offer file import instead.
+          pendingAudioImport.current = { trackId, beat };
+          audioImportInputRef.current?.click();
+          return;
+      }
       addClip(trackId, beat);
   };
 
@@ -130,8 +163,9 @@ export function ArrangeView() {
       
       const left = Math.min(marquee.xA, marquee.xB);
       const right = Math.max(marquee.xA, marquee.xB);
-      const top = Math.min(marquee.yA, marquee.yB);
-      const bottom = Math.max(marquee.yA, marquee.yB);
+      // Marquee coordinates include the sticky ruler; lanes start below it.
+      const top = Math.min(marquee.yA, marquee.yB) - RULER_HEIGHT;
+      const bottom = Math.max(marquee.yA, marquee.yB) - RULER_HEIGHT;
       
       const TRACK_HEIGHT = 96; // h-24 = 6rem = 96px
       
@@ -196,35 +230,15 @@ export function ArrangeView() {
 
       if (file && file.type.startsWith('audio/')) {
           const beat = Math.max(0, Math.round((dropX / PIXELS_PER_BEAT) / SNAP) * SNAP);
-          const bufferUrl = URL.createObjectURL(file);
-          // Wait to decode audio data to get duration
-          const ctx = new AudioContext();
-          try {
-              const arrayBuffer = await file.arrayBuffer();
-              const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
-              const durationSecs = audioBuffer.duration;
-              const durationBeats = (durationSecs / 60) * useDAWStore.getState().bpm;
-              
-              // We need an audio track to drop this into.
-              let targetTrack = tracks.find(t => t.id === trackId);
-              if (targetTrack?.type !== 'audio') {
-                 useDAWStore.getState().addTrack('audio');
-                 const state = useDAWStore.getState();
-                 targetTrack = state.tracks[state.tracks.length - 1]; // Assume last track
-              }
-              if (targetTrack) {
-                 useDAWStore.getState().addClip(targetTrack.id, beat, bufferUrl, durationBeats, file.type);
-                 const newState = useDAWStore.getState();
-                 const newClipId = newState.selectedClipIds[newState.selectedClipIds.length - 1];
-                 if (newClipId) {
-                     updateClip(newClipId, { name: file.name });
-                 }
-              }
-          } catch(error) {
-              URL.revokeObjectURL(bufferUrl);
-              toast.error(`Audio decode failed: ${error instanceof Error ? error.message : String(error)}`);
-          } finally {
-              void ctx.close();
+          // We need an audio track to drop this into.
+          let targetTrack = tracks.find(t => t.id === trackId);
+          if (targetTrack?.type !== 'audio') {
+             useDAWStore.getState().addTrack('audio');
+             const state = useDAWStore.getState();
+             targetTrack = state.tracks[state.tracks.length - 1]; // Assume last track
+          }
+          if (targetTrack) {
+             await importAudioFile(file, targetTrack.id, beat);
           }
           return;
       }
@@ -289,7 +303,7 @@ export function ArrangeView() {
          isOpen={deleteConfirm !== null}
          onClose={() => setDeleteConfirm(null)}
          title={deleteConfirm?.type === 'track' ? "Delete Track" : "Delete Clip"}
-         message={`Are you sure you want to delete this ${deleteConfirm?.type}? This action cannot be undone.`}
+         message={`Are you sure you want to delete this ${deleteConfirm?.type}? You can undo this with Ctrl+Z.`}
          onConfirm={() => {
              if (deleteConfirm?.type === 'track') deleteTrack(deleteConfirm.id);
              else if (deleteConfirm?.type === 'clip') deleteClip(deleteConfirm.id);
@@ -430,11 +444,13 @@ export function ArrangeView() {
               e.stopPropagation();
           }}
           onPointerDown={(e) => {
+              e.stopPropagation();
               const rect = e.currentTarget.getBoundingClientRect();
               const startX = e.clientX - rect.left;
               const startBeat = Math.max(0, startX / PIXELS_PER_BEAT);
-              
+
               let isDragging = false;
+              let loopEnabled = isLooping;
 
               const onMove = (moveEvent: PointerEvent) => {
                   isDragging = true;
@@ -445,7 +461,10 @@ export function ArrangeView() {
                   const snappedMin = Math.round(minB / SNAP) * SNAP;
                   const snappedMax = Math.max(snappedMin + SNAP, Math.round(maxB / SNAP) * SNAP);
                   setLoopRegion(snappedMin, snappedMax);
-                  if (!isLooping) toggleLoop();
+                  if (!loopEnabled) {
+                      toggleLoop();
+                      loopEnabled = true;
+                  }
               };
 
               const onUp = (upEvent: PointerEvent) => {
@@ -547,11 +566,11 @@ export function ArrangeView() {
                 />
              </div>
           )}
-          {Array.from({ length: totalBeats / 4 }).map((_, i) => (
-            <div 
-              key={i} 
-              className="pl-1 border-l border-neutral-300 dark:border-neutral-800"
-              style={{ width: `${4 * PIXELS_PER_BEAT}px` }}
+          {Array.from({ length: Math.ceil(totalBeats / BEATS_PER_BAR) }).map((_, i) => (
+            <div
+              key={i}
+              className="pl-1 border-l border-neutral-300 dark:border-neutral-800 flex-shrink-0"
+              style={{ width: `${BEATS_PER_BAR * PIXELS_PER_BEAT}px` }}
             >
               {i + 1}
             </div>
@@ -630,7 +649,7 @@ export function ArrangeView() {
             <div 
                 key={t.id} 
                 className="h-24 border-b border-neutral-300 dark:border-neutral-800 relative bg-repeat"
-                style={{ backgroundImage: `url('data:image/svg+xml;utf8,${gridSVG}')`, backgroundSize: `${PIXELS_PER_BEAT * 4}px 96px` }}
+                style={{ backgroundImage: `url('data:image/svg+xml;utf8,${gridSVG}')`, backgroundSize: `${PIXELS_PER_BEAT * BEATS_PER_BAR}px 96px` }}
                 onDoubleClick={(e) => handleTrackLaneDoubleClick(t.id, e)}
                 onDragOver={(e) => handleDragOverTrack(t.id, e)}
                 onDragLeave={handleDragLeaveTrack}
@@ -762,25 +781,7 @@ export function ArrangeView() {
                                     onChange={async (e) => {
                                         const file = e.target.files?.[0];
                                         if (file) {
-                                            const url = URL.createObjectURL(file);
-                                            const ctx = new AudioContext();
-                                            try {
-                                                const arrayBuffer = await file.arrayBuffer();
-                                                const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
-                                                const durationSecs = audioBuffer.duration;
-                                                const durationBeats = (durationSecs / 60) * useDAWStore.getState().bpm;
-                                                addClip(contextMenu.trackId!, contextMenu.beat!, url, durationBeats, file.type);
-                                                const newState = useDAWStore.getState();
-                                                const newClipId = newState.selectedClipIds[newState.selectedClipIds.length - 1];
-                                                if (newClipId) {
-                                                    updateClip(newClipId, { name: file.name });
-                                                }
-                                            } catch (error) {
-                                                URL.revokeObjectURL(url);
-                                                toast.error(`Audio decode failed: ${error instanceof Error ? error.message : String(error)}`);
-                                            } finally {
-                                                void ctx.close();
-                                            }
+                                            await importAudioFile(file, contextMenu.trackId!, contextMenu.beat!);
                                             setContextMenu(null);
                                         }
                                     }}
@@ -791,6 +792,23 @@ export function ArrangeView() {
                 ) : null}
             </div>
         )}
+
+        {/* Hidden input for double-click audio import on audio lanes */}
+        <input
+            ref={audioImportInputRef}
+            type="file"
+            accept="audio/*"
+            className="hidden"
+            onChange={async (e) => {
+                const file = e.target.files?.[0];
+                const pending = pendingAudioImport.current;
+                pendingAudioImport.current = null;
+                e.target.value = '';
+                if (file && pending) {
+                    await importAudioFile(file, pending.trackId, pending.beat);
+                }
+            }}
+        />
 
         {/* Zoom Controls */}
         <div className="fixed bottom-6 right-6 flex items-center gap-2 bg-white/95 dark:bg-neutral-800/95 p-2 rounded-full shadow-lg border border-neutral-200 dark:border-neutral-700 z-50 text-neutral-800 dark:text-white backdrop-blur-sm transition-colors">

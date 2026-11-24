@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import * as Tone from 'tone';
 import { Trash2 } from 'lucide-react';
-import { useDAWStore, Clip } from '../../store/dawStore';
+import { dawStore, useDAWStore, Clip } from '../../store/dawStore';
 import { AudioWaveform } from './AudioWaveform';
 import { useShallow } from 'zustand/react/shallow';
 
@@ -59,9 +59,11 @@ function ClipItemComponent({ clip, trackColor, onContextMenu, onDeletePrompt }: 
       onContextMenu={onContextMenu}
       onDoubleClick={(e) => {
           e.stopPropagation();
-          useDAWStore.getState().setBottomPanel('piano-roll');
+          if (clip.type === 'midi') {
+              useDAWStore.getState().setBottomPanel('piano-roll');
+          }
       }}
-      className={`absolute h-20 top-2 rounded-md border-2 overflow-hidden cursor-grab active:cursor-grabbing ${isSelected ? 'border-white z-10 shadow-lg' : 'border-transparent shadow-sm'}`}
+      className={`group absolute h-20 top-2 rounded-md border-2 overflow-hidden cursor-grab active:cursor-grabbing ${isSelected ? 'border-white z-10 shadow-lg' : 'border-transparent shadow-sm'}`}
       style={{
         left: `${clip.start * PIXELS_PER_BEAT}px`,
         width: `${clip.duration * PIXELS_PER_BEAT}px`,
@@ -102,6 +104,7 @@ function ClipItemComponent({ clip, trackColor, onContextMenu, onDeletePrompt }: 
             )}
             {!isEditing && (
                 <button 
+                    aria-label="Delete clip"
                     onClick={(e) => { 
                         e.stopPropagation(); 
                         if (onDeletePrompt) onDeletePrompt('clip', clip.id);
@@ -155,24 +158,34 @@ function ClipItemComponent({ clip, trackColor, onContextMenu, onDeletePrompt }: 
                 const startX = e.clientX;
                 const startBeat = clip.start;
                 const startDur = clip.duration;
-                
+                dawStore.temporal.getState().pause();
+
                 const onMove = (moveEvent: PointerEvent) => {
                     const diffPx = moveEvent.clientX - startX;
                     const diffBeats = diffPx / PIXELS_PER_BEAT;
                     const snappedDiff = Math.round(diffBeats / SNAP) * SNAP;
-                    
-                    if (startDur - snappedDiff > 0) {
-                       updateClip(clip.id, { start: startBeat + snappedDiff, duration: startDur - snappedDiff });
+
+                    // Keep the clip end fixed and never cross beat 0.
+                    const newStart = Math.max(0, startBeat + snappedDiff);
+                    const newDur = startBeat + startDur - newStart;
+                    if (newDur > 0) {
+                       updateClip(clip.id, { start: newStart, duration: newDur });
                     }
                 };
-                
-                const onUp = (upEvent: PointerEvent) => {
+
+                const finish = () => {
                     window.removeEventListener('pointermove', onMove);
-                    window.removeEventListener('pointerup', onUp);
+                    window.removeEventListener('pointerup', finish);
+                    window.removeEventListener('pointercancel', finish);
+                    const finalClip = dawStore.getState().clips.find(candidate => candidate.id === clip.id);
+                    updateClip(clip.id, { start: startBeat, duration: startDur });
+                    dawStore.temporal.getState().resume();
+                    if (finalClip) updateClip(clip.id, { start: finalClip.start, duration: finalClip.duration });
                 };
-                
+
                 window.addEventListener('pointermove', onMove);
-                window.addEventListener('pointerup', onUp);
+                window.addEventListener('pointerup', finish);
+                window.addEventListener('pointercancel', finish);
             }}
         />
         )}
@@ -185,7 +198,8 @@ function ClipItemComponent({ clip, trackColor, onContextMenu, onDeletePrompt }: 
                 e.currentTarget.setPointerCapture(e.pointerId);
                 const startX = e.clientX;
                 const startDur = clip.duration;
-                
+                dawStore.temporal.getState().pause();
+
                 const onMove = (moveEvent: PointerEvent) => {
                     const diffPx = moveEvent.clientX - startX;
                     const diffBeats = diffPx / PIXELS_PER_BEAT;
@@ -195,14 +209,20 @@ function ClipItemComponent({ clip, trackColor, onContextMenu, onDeletePrompt }: 
                     }
                     updateClip(clip.id, { duration: newDur });
                 };
-                
-                const onUp = (upEvent: PointerEvent) => {
+
+                const finish = () => {
                     window.removeEventListener('pointermove', onMove);
-                    window.removeEventListener('pointerup', onUp);
+                    window.removeEventListener('pointerup', finish);
+                    window.removeEventListener('pointercancel', finish);
+                    const finalDur = dawStore.getState().clips.find(candidate => candidate.id === clip.id)?.duration ?? startDur;
+                    updateClip(clip.id, { duration: startDur });
+                    dawStore.temporal.getState().resume();
+                    updateClip(clip.id, { duration: finalDur });
                 };
-                
+
                 window.addEventListener('pointermove', onMove);
-                window.addEventListener('pointerup', onUp);
+                window.addEventListener('pointerup', finish);
+                window.addEventListener('pointercancel', finish);
             }}
         />
     </div>

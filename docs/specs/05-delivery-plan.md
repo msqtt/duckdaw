@@ -73,6 +73,8 @@
 | T-MIX-01 | 共享混音参数、节点 dispose | FR-MIX-02, FR-EXP-01 | `mixSettings.test.ts`, `audioEngine.test.ts` |
 | T-EXPORT-01 | sample rate、full/selection、空工程 | FR-EXP-01 | `exportPlan.test.ts` |
 | T-UI-01 | Grid/Marker/GitHub/Theme/Toast/A11y 静态契约 | FR-TRN-03/06, FR-PROJ-08, FR-UI-02/03 | `complianceContracts.test.ts` |
+| T-REG-01 | undo/redo dirty、空栈、UI-only 不入栈、Blob 撤销恢复、负 start/时长钳制、轨道插入位、音色默认 env、录音不预设播放 | FR-UI-01, FR-CLIP-02, FR-TRK-01 | `bugfixRegression.test.ts` |
+| T-SAVE-02 | 保存期间发生编辑时保持 dirty | FR-PROJ-02 | `saveProject.test.ts` |
 
 ## 5. Definition of Done
 
@@ -85,7 +87,22 @@
 6. 功能规格、审计矩阵和测试追踪无过期现状；
 7. 独立审查提出的候选缺口逐项回查源码，真实缺口修复，误报以精确代码证据关闭。
 
-## 6. 后续规划（不属于当前 33 条验收）
+## 6. 本轮缺陷修复与交互优化（2026-11-24）
+
+审计发现规格矩阵之外的真实缺陷，已修复并以单测 + 真实 Chrome（Playwright）E2E 验证：
+
+1. **导出完全失效**：`Tone.Offline` 回调内误用绑定主上下文的全局 `Tone.Destination`/`Tone.Transport`，导致跨上下文 connect 抛错且事件调度到主 Transport。改用回调参数 `destination`/`transport`；E2E 验证导出 WAV 含真实音频（RMS≈0.14）。
+2. **撤销栈污染**：zundo 未配置 `equality`，任何 set（选择、播放、dirty）都产生空撤销步，且 undo 包装的 `set({isDirty})` 会清空 redo 栈。新增 partialized 浅比较 equality。
+3. **导出进度假显示**：离线渲染阶段改为不确定态动画，编码阶段仅显示 ffmpeg 真实进度。
+4. **保存竞态**：`saveProject` 仅在打包快照后工程未再变化时清 dirty/恢复快照。
+5. **文件句柄串扰**：Settings 本地导入、GitHub 加载、恢复快照均清除 `FILE_HANDLE_KEY`，避免 Ctrl+S 写回旧文件；GitHub legacy JSON 补 `validatePersistedProjectState`。
+6. **AudioContext 泄漏**：波形解码改用单一共享上下文；无音频/解码失败显示诚实占位波形而非假正弦。
+7. **交互补齐**：音色选择与轨道颜色 UI、力度编辑 lane（拖拽/键盘）、多音符拖动、clip 左/右 resize 撤销事务与 pointercancel 恢复、非 4/4 标尺/网格、loop 拖动防抖、marquee 偏移修正、audio 轨双击导入音频、粘贴/复制音符保持相对偏移并锚定播放头、Esc 关闭面板/取消选择、恢复快照改用 ConfirmModal、顶栏 1366px 不溢出、真实 Transport 时间显示、录音自动启动 Transport、麦克风录音前启动 AudioContext。
+8. **MP3/OGG 导出失效**：Vite 预打包使 ffmpeg 的 `new URL("./worker.js", import.meta.url)` 失效（worker 加载失败且 `load()` 永久挂起）。修复：`optimizeDeps.exclude` + 通过 `@ffmpeg/ffmpeg/worker?worker&url` 传入打包后的 `classWorkerURL`；module worker 无法 import UMD core，改用 ESM core；`load()` 增加 60s 超时与失败 terminate，错误以 toast 呈现。dev 与 production build 均 E2E 验证 MP3/WAV 导出成功。
+
+E2E 脚本位于仓库外 `../duckdaw-e2e/`（full.cjs / export.cjs），20 项交互检查与导出音频校验全部通过；`npm test` 69/69、`npm run lint`、`npm run build` 通过。
+
+## 7. 后续规划（不属于当前 33 条验收）
 - 标准 MIDI 文件导入导出；
 - OAuth/PKCE 托管部署与 GitHub 冲突历史；
 - Automation、Tempo Track UI、总线/编组/发送；

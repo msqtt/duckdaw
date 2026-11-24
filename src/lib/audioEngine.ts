@@ -1,5 +1,5 @@
 import * as Tone from 'tone';
-import { Clip, Track } from '../store/dawStore';
+import { Clip, Track, InstrumentType } from '../store/dawStore';
 import { beatsToTransportPosition, type TimeSignature } from './time';
 import { MicRecorder } from './recorder';
 import { createTrackMixSettings } from './mixSettings';
@@ -10,6 +10,8 @@ class AudioEngine {
   channels: Map<string, Tone.Channel>;
   meters: Map<string, Tone.Meter>;
   partMap: Map<string, Tone.Part>;
+  clipSignatures: Map<string, string>;
+  instrumentMap: Map<string, InstrumentType | undefined>;
   reverbs: Map<string, Tone.Reverb>;
   delays: Map<string, Tone.FeedbackDelay>;
   metronome: Tone.MembraneSynth | null = null;
@@ -25,6 +27,8 @@ class AudioEngine {
     this.channels = new Map();
     this.meters = new Map();
     this.partMap = new Map();
+    this.clipSignatures = new Map();
+    this.instrumentMap = new Map();
     this.reverbs = new Map();
     this.delays = new Map();
     this.micRecorder = new MicRecorder();
@@ -172,6 +176,7 @@ class AudioEngine {
       this.meters.delete(trackId);
       this.reverbs.delete(trackId);
       this.delays.delete(trackId);
+      this.instrumentMap.delete(trackId);
     }
 
     tracks.forEach(track => {
@@ -199,43 +204,26 @@ class AudioEngine {
       const delay = this.delays.get(track.id);
       if (delay) delay.wet.value = mix.delayWet;
       
-      if (track.type === 'midi' && !this.synths.has(track.id)) {
-        let synth;
-        switch(track.instrument) {
-          case 'piano':
-             synth = new Tone.PolySynth(Tone.Synth, {
-                oscillator: { type: 'triangle' },
-                envelope: track.env || { attack: 0.02, decay: 1, sustain: 0.4, release: 1 }
-             });
-             break;
-          case 'bass':
-             synth = new Tone.PolySynth(Tone.Synth, {
-                oscillator: { type: 'sawtooth' },
-                envelope: track.env || { attack: 0.05, decay: 0.3, sustain: 0.2, release: 1 }
-             });
-             break;
-          case 'drum':
-             synth = new Tone.PolySynth(Tone.MembraneSynth);
-             break;
-          case 'synth':
-          default:
-             synth = new Tone.PolySynth(Tone.Synth, {
-                 oscillator: { type: 'square' },
-                 envelope: track.env || { attack: 0.01, decay: 0.2, sustain: 0.5, release: 0.5 }
-             });
-             break;
+      if (track.type === 'midi') {
+        const existing = this.synths.get(track.id);
+        const instrumentChanged = existing && this.instrumentMap.get(track.id) !== track.instrument;
+        if (instrumentChanged) {
+          existing.dispose();
+          this.synths.delete(track.id);
         }
-        
-        synth.connect(this.channels.get(track.id)!);
-        this.synths.set(track.id, synth);
-      } else if (track.type === 'midi' && this.synths.has(track.id)) {
-          // Update env if it's a polysynth using Tone.Synth
+        if (!this.synths.has(track.id)) {
+          const synth = this.createSynth(track);
+          synth.connect(this.channels.get(track.id)!);
+          this.synths.set(track.id, synth);
+          this.instrumentMap.set(track.id, track.instrument);
+        } else if (track.env) {
           const synth = this.synths.get(track.id);
-          if (track.env && synth && (synth as any).set) {
-              try {
-                (synth as Tone.PolySynth).set({ envelope: track.env });
-              } catch(e) {}
+          if (synth && (synth as any).set) {
+            try {
+              (synth as Tone.PolySynth).set({ envelope: track.env });
+            } catch(e) {}
           }
+        }
       }
       
       const channel = this.channels.get(track.id)!;
@@ -246,19 +234,61 @@ class AudioEngine {
     });
   }
 
+  createSynth(track: Track): Tone.PolySynth {
+    switch (track.instrument) {
+      case 'piano':
+        return new Tone.PolySynth(Tone.Synth, {
+          oscillator: { type: 'triangle' },
+          envelope: track.env || { attack: 0.02, decay: 1, sustain: 0.4, release: 1 }
+        });
+      case 'bass':
+        return new Tone.PolySynth(Tone.Synth, {
+          oscillator: { type: 'sawtooth' },
+          envelope: track.env || { attack: 0.05, decay: 0.3, sustain: 0.2, release: 1 }
+        });
+      case 'drum':
+        return new Tone.PolySynth(Tone.MembraneSynth);
+      case 'synth':
+      default:
+        return new Tone.PolySynth(Tone.Synth, {
+          oscillator: { type: 'square' },
+          envelope: track.env || { attack: 0.01, decay: 0.2, sustain: 0.5, release: 0.5 }
+        });
+    }
+  }
+
   syncClips(clips: Clip[]) {
-    this.partMap.forEach(part => part.dispose());
-    this.partMap.clear();
-    
-    this.audioPlayers.forEach(p => p.dispose());
-    this.audioPlayers.clear();
+    const activeIds = new Set(clips.map(clip => clip.id));
+    for (const [id, part] of this.partMap) {
+      if (!activeIds.has(id)) {
+        part.dispose();
+        this.partMap.delete(id);
+        this.clipSignatures.delete(id);
+      }
+    }
+    for (const [id, player] of this.audioPlayers) {
+      if (!activeIds.has(id)) {
+        player.dispose();
+        this.audioPlayers.delete(id);
+        this.clipSignatures.delete(id);
+      }
+    }
 
     clips.forEach(clip => {
+      // Only rebuild clips whose musical content changed, so unrelated edits
+      // don't restart audio mid-playback.
+      const signature = JSON.stringify([clip.start, clip.duration, clip.trackId, clip.type, clip.bufferUrl, clip.notes, this.timeSignature]);
+      if (this.clipSignatures.get(clip.id) === signature) return;
+
+      this.partMap.get(clip.id)?.dispose();
+      this.partMap.delete(clip.id);
+      this.audioPlayers.get(clip.id)?.dispose();
+      this.audioPlayers.delete(clip.id);
+
       const startTime = beatsToTransportPosition(clip.start, this.timeSignature);
 
       if (clip.type === 'midi' && clip.notes) {
-        const synth = this.synths.get(clip.trackId);
-        if (!synth) return;
+        if (!this.synths.has(clip.trackId)) return;
 
         const events = clip.notes
           .filter(n => n.start < clip.duration)
@@ -272,24 +302,29 @@ class AudioEngine {
             };
           });
 
+        const trackId = clip.trackId;
         const part = new Tone.Part((time, value) => {
-          synth.triggerAttackRelease(value.note, value.duration, time, value.velocity);
+          // Look up lazily so instrument swaps don't leave parts firing into a disposed synth.
+          this.synths.get(trackId)?.triggerAttackRelease(value.note, value.duration, time, value.velocity);
         }, events);
-        
+
         part.start(startTime);
         this.partMap.set(clip.id, part);
+        this.clipSignatures.set(clip.id, signature);
       } else if (clip.type === 'audio' && clip.bufferUrl) {
           const channel = this.channels.get(clip.trackId);
           if (!channel) return;
-          
+
           try {
              const player = new Tone.Player({
                  url: clip.bufferUrl,
                  onload: () => {
+                    if (player.disposed || this.audioPlayers.get(clip.id) !== player) return;
                     player.sync().start(startTime, 0, `0:${clip.duration}:0`);
                  }
              }).connect(channel);
              this.audioPlayers.set(clip.id, player);
+             this.clipSignatures.set(clip.id, signature);
           } catch(e) { }
       }
     });

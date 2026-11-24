@@ -494,6 +494,7 @@ export async function restoreRecoverySnapshot(): Promise<boolean> {
   const pkg = await loadDuckDawPackage(new Blob([snapshot.packageData], { type: 'application/zip' }));
   useDAWStore.getState().loadProject(pkg.project);
   useDAWStore.getState().setDirty(true);
+  await idb.del(FILE_HANDLE_KEY);
   return true;
 }
 
@@ -569,12 +570,19 @@ async function addToRecentProjects(name: string, handle: any) {
   await idb.set(RECENT_PROJECTS_KEY, recents);
 }
 
+export async function clearSavedFileHandle(): Promise<void> {
+  await idb.del(FILE_HANDLE_KEY);
+}
+
 export type SaveProjectResult = 'saved' | 'downloaded' | 'skipped' | 'cancelled';
 
 export async function saveProject(forceDialog = false, isAutoSave = false): Promise<SaveProjectResult> {
   const store = useDAWStore.getState();
+  // Edits made while packaging/writing must not be marked as saved.
+  const snapshot = JSON.stringify(store.getProjectData());
+  const unchangedSinceSnapshot = () => JSON.stringify(useDAWStore.getState().getProjectData()) === snapshot;
   let handle: FileSystemFileHandle | undefined = await idb.get(FILE_HANDLE_KEY);
-  
+
   if (forceDialog || !handle) {
     if (isAutoSave) return 'skipped';
 
@@ -582,8 +590,10 @@ export async function saveProject(forceDialog = false, isAutoSave = false): Prom
        // Fallback to blob download
        const blob = await createDuckDawPackage();
        await saveToFileSystemAsDownload(blob, store.projectName);
-       store.setDirty(false);
-       await clearRecoverySnapshot();
+       if (unchangedSinceSnapshot()) {
+         store.setDirty(false);
+         await clearRecoverySnapshot();
+       }
        return 'downloaded';
     }
     
@@ -614,8 +624,10 @@ export async function saveProject(forceDialog = false, isAutoSave = false): Prom
     const writable = await (handle as any).createWritable();
     await writable.write(blob);
     await writable.close();
-    store.setDirty(false);
-    await clearRecoverySnapshot();
+    if (unchangedSinceSnapshot()) {
+      store.setDirty(false);
+      await clearRecoverySnapshot();
+    }
     await addToRecentProjects(store.projectName, handle);
     return 'saved';
   }
