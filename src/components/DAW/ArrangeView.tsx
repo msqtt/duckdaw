@@ -4,8 +4,9 @@ import React, { useRef, useState, useEffect } from 'react';
 import * as Tone from 'tone';
 import { Dropdown } from '../ui/Dropdown';
 import toast from 'react-hot-toast';
-import { beatsToTransportPosition, beatsPerBar } from '../../lib/time';
+import { beatsToTransportPosition, beatsPerBar, transportPositionToBeats } from '../../lib/time';
 import { ConfirmModal } from '../ui/ConfirmModal';
+import { PromptModal } from '../ui/PromptModal';
 
 const SNAP_TO_BEAT = 1; // 1 beat
 
@@ -121,6 +122,7 @@ export function ArrangeView() {
   };
 
   const [contextMenu, setContextMenu] = useState<{ x: number, y: number, trackId?: string, beat?: number, clipId?: string, markerId?: string } | null>(null);
+  const [renameMarkerId, setRenameMarkerId] = useState<string | null>(null);
 
   const contextMenuRef = useRef<HTMLDivElement>(null);
   
@@ -271,9 +273,9 @@ export function ArrangeView() {
       const line = document.getElementById('playhead-line');
       const handle = document.getElementById('playhead-handle');
       
-      const px = (Tone.context.state === 'running') 
+      const px = (Tone.context.state === 'running')
         ? (Tone.Transport.ticks / Tone.Transport.PPQ) * PIXELS_PER_BEAT
-        : (Tone.Transport.position ? parseFloat(Tone.Transport.position.toString().split(':')[1] || "0") * PIXELS_PER_BEAT : 0);
+        : transportPositionToBeats(Tone.Transport.position.toString(), useDAWStore.getState().timeSignature) * PIXELS_PER_BEAT;
 
       if (line) line.style.left = `${px}px`;
       if (handle) handle.style.left = `${px}px`;
@@ -299,7 +301,7 @@ export function ArrangeView() {
 
   return (
     <>
-      <ConfirmModal 
+      <ConfirmModal
          isOpen={deleteConfirm !== null}
          onClose={() => setDeleteConfirm(null)}
          title={deleteConfirm?.type === 'track' ? "Delete Track" : "Delete Clip"}
@@ -308,6 +310,17 @@ export function ArrangeView() {
              if (deleteConfirm?.type === 'track') deleteTrack(deleteConfirm.id);
              else if (deleteConfirm?.type === 'clip') deleteClip(deleteConfirm.id);
          }}
+      />
+      <PromptModal
+        isOpen={renameMarkerId !== null}
+        onClose={() => setRenameMarkerId(null)}
+        title="Rename Marker"
+        initialValue={markers.find(marker => marker.id === renameMarkerId)?.name ?? ''}
+        placeholder="Marker name"
+        confirmText="Rename"
+        onSubmit={(name) => {
+          if (renameMarkerId) updateMarker(renameMarkerId, { name });
+        }}
       />
       <div className="flex flex-1 overflow-hidden bg-neutral-50 dark:bg-neutral-900 relative">
       {/* Track Headers Sidebar */}
@@ -584,8 +597,7 @@ export function ArrangeView() {
                style={{ left: `${marker.position * PIXELS_PER_BEAT - 6}px` }}
                onDoubleClick={(event) => {
                  event.stopPropagation();
-                 const name = window.prompt('Marker name:', marker.name);
-                 if (name?.trim()) updateMarker(marker.id, { name: name.trim() });
+                 setRenameMarkerId(marker.id);
                }}
                onContextMenu={(event) => {
                  event.preventDefault();
@@ -705,9 +717,7 @@ export function ArrangeView() {
                             className="w-full text-left px-4 py-1.5 hover:bg-emerald-500 hover:text-white"
                             onPointerDown={(event) => {
                                 event.stopPropagation();
-                                const marker = markers.find(candidate => candidate.id === contextMenu.markerId);
-                                const name = window.prompt('Marker name:', marker?.name ?? 'Marker');
-                                if (name?.trim()) updateMarker(contextMenu.markerId!, { name: name.trim() });
+                                setRenameMarkerId(contextMenu.markerId!);
                                 setContextMenu(null);
                             }}
                         >

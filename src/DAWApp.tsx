@@ -93,17 +93,15 @@ export default function DAWApp() {
          engine.stop();
          stop();
       } else if (e.code === 'Backspace' || e.code === 'Delete') {
-         // Delete selected clips
-         if (state.selectedClipIds.length > 0) {
-             state.selectedClipIds.forEach(id => state.deleteClip(id));
-         }
-         // Delete selected notes
+         // Note selection takes precedence: editing notes requires the parent
+         // clip to be selected, so deleting clips first would destroy the clip.
          if (state.selectedNoteIds.length > 0 && state.bottomPanel === 'piano-roll') {
-             // Find which clip these notes belong to. Since we only view one clip at a time in piano roll:
              const currentClipId = state.selectedClipIds[0];
              if (currentClipId) {
-                 state.selectedNoteIds.forEach(noteId => state.deleteNote(currentClipId, noteId));
+                 state.deleteNotes(currentClipId, state.selectedNoteIds);
              }
+         } else if (state.selectedClipIds.length > 0) {
+             state.selectedClipIds.forEach(id => state.deleteClip(id));
          }
       } else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyD') {
           e.preventDefault(); // Duplicate

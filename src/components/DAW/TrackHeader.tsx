@@ -128,7 +128,11 @@ function TrackHeaderComponent({ track, index, onDeletePrompt, dragTargetIndex, s
                     { value: 'synth', label: 'Synth' },
                     { value: 'piano', label: 'Piano' },
                     { value: 'bass', label: 'Bass' },
-                    { value: 'drum', label: 'Drums' }
+                    { value: 'drum', label: 'Drums' },
+                    { value: 'supersaw', label: 'Supersaw' },
+                    { value: 'growl', label: 'Growl Bass' },
+                    { value: 'pluck', label: 'Pluck' },
+                    { value: 'pad', label: 'Pad' }
                   ]}
                   value={track.instrument ?? 'synth'}
                   onChange={(val) => updateTrack(track.id, { instrument: val as InstrumentType, env: undefined })}

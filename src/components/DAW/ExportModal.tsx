@@ -6,6 +6,8 @@ import { Dropdown } from '../ui/Dropdown';
 import toast from 'react-hot-toast';
 import { createExportPlan } from '../../lib/exportPlan';
 import { createTrackMixSettings } from '../../lib/mixSettings';
+import { createInstrument } from '../../lib/instruments';
+import { buildMidiBlob } from '../../lib/midiExport';
 
 import { FFmpeg } from '@ffmpeg/ffmpeg';
 import { fetchFile } from '@ffmpeg/util';
@@ -69,7 +71,7 @@ function audioBufferToWav(buffer: AudioBuffer) {
 
 export function ExportModal() {
   const titleId = React.useId();
-  const { exportModalOpen, setExportModalOpen, clips, tracks, bpm, masterVolume, loopStart, loopEnd, activeArrangementId, projectName } = useDAWStore();
+  const { exportModalOpen, setExportModalOpen, clips, tracks, bpm, timeSignature, masterVolume, loopStart, loopEnd, activeArrangementId, projectName } = useDAWStore();
   const activeClips = clips.filter(clip => clip.arrangementId === activeArrangementId);
   
   const [format, setFormat] = useState('wav');
@@ -103,6 +105,23 @@ export function ExportModal() {
     setProgress(0);
 
     try {
+        const downloadBlob = (blob: Blob) => {
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            const safeName = (projectName || 'project').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '_') || 'project';
+            a.download = `${safeName}.${format === 'midi' ? 'mid' : format}`;
+            a.click();
+            URL.revokeObjectURL(url);
+        };
+
+        if (format === 'midi') {
+            downloadBlob(buildMidiBlob({ projectName, bpm, timeSignature, tracks, clips: activeClips, activeArrangementId }));
+            setProgress(100);
+            setStatus('done');
+            return;
+        }
+
         const plan = createExportPlan({
           clips: activeClips,
           bpm,
@@ -122,10 +141,13 @@ export function ExportModal() {
              destination.volume.value = masterVolume === 0 ? -Infinity : 20 * Math.log10(masterVolume);
              Tone.getContext().lookAhead = 0;
 
+             const limiter = new Tone.Limiter(-1);
+             limiter.connect(destination);
+
              const synths = new Map();
              const channels = new Map();
              const players = new Map();
-             
+
              for (const track of tracks) {
                  const mix = createTrackMixSettings(track);
                  const channel = new Tone.Channel();
@@ -133,33 +155,18 @@ export function ExportModal() {
                  channel.pan.value = mix.pan;
                  channel.mute = mix.muted;
                  channel.solo = mix.solo;
-                 
+
                  const reverb = new Tone.Reverb(2);
                  const delay = new Tone.FeedbackDelay("8n", 0.3);
                  await reverb.ready;
                  reverb.wet.value = mix.reverbWet;
                  delay.wet.value = mix.delayWet;
-                 channel.chain(delay, reverb, destination);
-                 
+                 channel.chain(delay, reverb, limiter);
+
                  channels.set(track.id, channel);
 
                  if (track.type === 'midi') {
-                     let synth;
-                     switch(track.instrument) {
-                        case 'piano':
-                            synth = new Tone.PolySynth(Tone.Synth, { oscillator: { type: 'triangle' }, envelope: track.env || { attack: 0.02, decay: 1, sustain: 0.4, release: 1 } });
-                            break;
-                        case 'bass':
-                            synth = new Tone.PolySynth(Tone.Synth, { oscillator: { type: 'sawtooth' }, envelope: track.env || { attack: 0.05, decay: 0.3, sustain: 0.2, release: 1 } });
-                            break;
-                        case 'drum':
-                            synth = new Tone.PolySynth(Tone.MembraneSynth);
-                            break;
-                        case 'synth':
-                        default:
-                            synth = new Tone.PolySynth(Tone.Synth, { oscillator: { type: 'square' }, envelope: track.env || { attack: 0.01, decay: 0.2, sustain: 0.5, release: 0.5 } });
-                            break;
-                     }
+                     const synth = createInstrument(track);
                      synth.connect(channel);
                      synths.set(track.id, synth);
                  }
@@ -204,7 +211,7 @@ export function ExportModal() {
                            clip.duration - offsetBeats,
                            plan.endBeat - Math.max(plan.startBeat, clip.start),
                          );
-                         player.start(startTimeSeconds, offsetBeats * beatTime, availableBeats * beatTime);
+                         player.start(startTimeSeconds, ((clip.offset ?? 0) + offsetBeats) * beatTime, availableBeats * beatTime);
                      }
                  }
              }
@@ -256,15 +263,8 @@ export function ExportModal() {
         } else {
             setProgress(100);
         }
-        
-        const url = URL.createObjectURL(finalBlob);
-        const a = document.createElement('a');
-        a.href = url;
-        const safeName = (projectName || 'project').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '_') || 'project';
-        a.download = `${safeName}.${format}`;
-        a.click();
-        URL.revokeObjectURL(url);
-        
+
+        downloadBlob(finalBlob);
         setStatus('done');
     } catch (error) {
         setStatus('idle');
@@ -309,11 +309,12 @@ export function ExportModal() {
                 <div className="flex flex-col gap-4">
                     <div className="space-y-1.5">
                         <label className="text-xs font-bold text-neutral-500 uppercase">Format</label>
-                        <Dropdown 
+                        <Dropdown
                             options={[
                               { value: 'wav', label: 'WAV (Lossless)' },
                               { value: 'mp3', label: 'MP3 (Compressed)' },
-                              { value: 'ogg', label: 'OGG Vorbis' }
+                              { value: 'ogg', label: 'OGG Vorbis' },
+                              { value: 'midi', label: 'MIDI (Standard MIDI File)' }
                             ]}
                             value={format}
                             onChange={v => setFormat(v as string)}
@@ -334,7 +335,7 @@ export function ExportModal() {
                             ]}
                             value={sampleRate}
                             onChange={v => setSampleRate(v as string)}
-                            disabled={status !== 'idle'}
+                            disabled={status !== 'idle' || format === 'midi'}
                             className="w-full"
                             align="left"
                             triggerClassName="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-md h-10 px-3 flex items-center justify-between text-sm text-neutral-800 dark:text-neutral-200 outline-none hover:border-emerald-500 transition-colors cursor-pointer"
@@ -352,7 +353,7 @@ export function ExportModal() {
                             ]}
                             value={region}
                             onChange={v => setRegion(v as string)}
-                            disabled={status !== 'idle'}
+                            disabled={status !== 'idle' || format === 'midi'}
                             className="w-full"
                             align="left"
                             triggerClassName="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-md h-10 px-3 flex items-center justify-between text-sm text-neutral-800 dark:text-neutral-200 outline-none hover:border-emerald-500 transition-colors cursor-pointer"

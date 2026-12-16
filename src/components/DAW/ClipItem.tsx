@@ -140,15 +140,14 @@ function ClipItemComponent({ clip, trackColor, onContextMenu, onDeletePrompt }: 
         
         {clip.type === 'audio' && (
             <div className="absolute inset-x-0 bottom-2 top-6 flex items-center justify-start opacity-30 pointer-events-none overflow-hidden">
-                 <div style={{ width: clip.originalDuration ? `${(clip.originalDuration / clip.duration) * 100}%` : '100%', height: '100%', left: 0, position: 'absolute' }}>
+                 <div style={{ width: clip.originalDuration ? `${(clip.originalDuration / clip.duration) * 100}%` : '100%', height: '100%', left: `-${((clip.offset ?? 0) / clip.duration) * 100}%`, position: 'absolute' }}>
                      <AudioWaveform url={clip.bufferUrl} />
                  </div>
             </div>
         )}
         
         {/* Resize Handles */}
-        {clip.type !== 'audio' && (
-        <div 
+        <div
             draggable
             onDragStart={(e) => { e.preventDefault(); e.stopPropagation(); }}
             className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-white/50 opacity-0 group-hover:opacity-100 transition-opacity z-20"
@@ -158,6 +157,7 @@ function ClipItemComponent({ clip, trackColor, onContextMenu, onDeletePrompt }: 
                 const startX = e.clientX;
                 const startBeat = clip.start;
                 const startDur = clip.duration;
+                const startOffset = clip.offset ?? 0;
                 dawStore.temporal.getState().pause();
 
                 const onMove = (moveEvent: PointerEvent) => {
@@ -167,7 +167,19 @@ function ClipItemComponent({ clip, trackColor, onContextMenu, onDeletePrompt }: 
 
                     // Keep the clip end fixed and never cross beat 0.
                     const newStart = Math.max(0, startBeat + snappedDiff);
-                    const newDur = startBeat + startDur - newStart;
+                    let newDur = startBeat + startDur - newStart;
+                    const appliedDiff = newStart - startBeat;
+                    if (clip.type === 'audio') {
+                        // Left-trimming audio moves the playback offset into the buffer.
+                        const newOffset = Math.max(0, startOffset + appliedDiff);
+                        const trimmedDiff = newOffset - startOffset;
+                        const adjustedStart = startBeat + trimmedDiff;
+                        newDur = startBeat + startDur - adjustedStart;
+                        if (newDur > 0) {
+                            updateClip(clip.id, { start: adjustedStart, duration: newDur, offset: newOffset });
+                        }
+                        return;
+                    }
                     if (newDur > 0) {
                        updateClip(clip.id, { start: newStart, duration: newDur });
                     }
@@ -178,9 +190,9 @@ function ClipItemComponent({ clip, trackColor, onContextMenu, onDeletePrompt }: 
                     window.removeEventListener('pointerup', finish);
                     window.removeEventListener('pointercancel', finish);
                     const finalClip = dawStore.getState().clips.find(candidate => candidate.id === clip.id);
-                    updateClip(clip.id, { start: startBeat, duration: startDur });
+                    updateClip(clip.id, { start: startBeat, duration: startDur, offset: startOffset });
                     dawStore.temporal.getState().resume();
-                    if (finalClip) updateClip(clip.id, { start: finalClip.start, duration: finalClip.duration });
+                    if (finalClip) updateClip(clip.id, { start: finalClip.start, duration: finalClip.duration, offset: finalClip.offset });
                 };
 
                 window.addEventListener('pointermove', onMove);
@@ -188,7 +200,6 @@ function ClipItemComponent({ clip, trackColor, onContextMenu, onDeletePrompt }: 
                 window.addEventListener('pointercancel', finish);
             }}
         />
-        )}
         <div 
             draggable
             onDragStart={(e) => { e.preventDefault(); e.stopPropagation(); }}
@@ -205,7 +216,7 @@ function ClipItemComponent({ clip, trackColor, onContextMenu, onDeletePrompt }: 
                     const diffBeats = diffPx / PIXELS_PER_BEAT;
                     let newDur = Math.max(SNAP, Math.round((startDur + diffBeats) / SNAP) * SNAP);
                     if (clip.type === 'audio' && clip.originalDuration) {
-                        newDur = Math.min(newDur, clip.originalDuration);
+                        newDur = Math.min(newDur, clip.originalDuration - (clip.offset ?? 0));
                     }
                     updateClip(clip.id, { duration: newDur });
                 };

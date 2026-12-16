@@ -3,7 +3,7 @@ import { useStore } from 'zustand';
 import { temporal } from 'zundo';
 
 export type TrackType = 'midi' | 'audio';
-export type InstrumentType = 'piano' | 'synth' | 'bass' | 'drum';
+export type InstrumentType = 'piano' | 'synth' | 'bass' | 'drum' | 'supersaw' | 'growl' | 'pluck' | 'pad';
 export type ThemeMode = 'dark' | 'light' | 'system';
 export type BottomPanel = 'piano-roll' | 'mixer' | null;
 
@@ -26,6 +26,7 @@ export interface Clip {
   type: TrackType;
   notes: Note[]; // for midi
   bufferUrl?: string; // for audio
+  offset?: number; // for audio: playback offset into the buffer, in beats (left trim)
   mimeType?: string; // original audio MIME for package restoration
   color?: string; // override track color
 }
@@ -46,6 +47,7 @@ export interface Track {
   isMuted: boolean;
   isSolo: boolean;
   instrument?: InstrumentType; // for midi
+  instrumentParams?: Record<string, string | number>; // per-instrument macros (e.g. growl lfoRate/cutoff/drive)
   color: string;
   // new FX and synth props
   reverb: number; // 0-1 send
@@ -149,6 +151,7 @@ export interface DAWState extends PersistedProjectState {
   addNote: (clipId: string, note: Note) => void;
   updateNote: (clipId: string, noteId: string, updates: Partial<Note>) => void;
   deleteNote: (clipId: string, noteId: string) => void;
+  deleteNotes: (clipId: string, noteIds: string[]) => void;
   quantizeSelectedNotes: (clipId: string) => void;
   toggleRecording: () => void;
   commitMidiRecording: (trackId: string, start: number, duration: number, notes: Note[]) => void;
@@ -182,6 +185,12 @@ const revokeUnusedBlobUrls = (previous: Clip[], retained: Clip[]) => {
 };
 
 const generateId = () => Math.random().toString(36).substring(2, 9);
+const clampNote = (note: Note): Note => ({
+  ...note,
+  start: Math.max(0, note.start),
+  duration: Math.max(1 / 64, note.duration),
+  velocity: Math.min(1, Math.max(0, note.velocity)),
+});
 const getRandomColor = () => {
     const colors = ['#ef4444', '#f97316', '#f59e0b', '#84cc16', '#22c55e', '#14b8a6', '#0ea5e9', '#3b82f6', '#6366f1', '#8b5cf6', '#d946ef', '#f43f5e'];
     return colors[Math.floor(Math.random() * colors.length)];
@@ -510,9 +519,11 @@ export const dawStore = createStore<DAWState>()(
       deleteClip: (clipId) => set((state) => {
           // Keep Blob URLs alive so undo can restore audio clips (see deleteTrack).
           const clips = state.clips.filter(clip => clip.id !== clipId);
+          const removedNoteIds = new Set(state.clips.find(clip => clip.id === clipId)?.notes?.map(n => n.id) ?? []);
           return {
             clips,
             selectedClipIds: state.selectedClipIds.filter(id => id !== clipId),
+            selectedNoteIds: state.selectedNoteIds.filter(id => !removedNoteIds.has(id)),
             isDirty: true
           };
       }),
@@ -583,13 +594,14 @@ export const dawStore = createStore<DAWState>()(
         // Negative starts serialize fine but are rejected on reload — clamp at the source.
         if (clamped.start != null) clamped.start = Math.max(0, clamped.start);
         if (clamped.duration != null) clamped.duration = Math.max(0.015625, clamped.duration);
+        if (clamped.offset != null) clamped.offset = Math.max(0, clamped.offset);
         return {
           clips: state.clips.map(candidate => candidate.id === id ? { ...candidate, ...clamped } : candidate),
           isDirty: true
         };
       }),
       addNote: (clipId, note) => set((state) => ({
-        clips: state.clips.map(c => c.id === clipId ? { ...c, notes: [...(c.notes || []), note] } : c),
+        clips: state.clips.map(c => c.id === clipId ? { ...c, notes: [...(c.notes || []), clampNote(note)] } : c),
         isDirty: true
       })),
       updateNote: (clipId, noteId, updates) => set((state) => ({
@@ -597,7 +609,7 @@ export const dawStore = createStore<DAWState>()(
           if (c.id === clipId) {
             return {
               ...c,
-              notes: c.notes?.map(n => n.id === noteId ? { ...n, ...updates } : n)
+              notes: c.notes?.map(n => n.id === noteId ? clampNote({ ...n, ...updates }) : n)
             };
           }
           return c;
@@ -605,8 +617,8 @@ export const dawStore = createStore<DAWState>()(
         isDirty: true
       })),
       quantizeSelectedNotes: (clipId) => set((state) => {
-        const snap = state.snapToGrid ? state.snapGridSize : 0;
-        if (snap === 0 || state.selectedNoteIds.length === 0) return state;
+        const snap = state.snapGridSize;
+        if (snap <= 0 || state.selectedNoteIds.length === 0) return state;
         
         return {
           clips: state.clips.map(c => {
@@ -635,8 +647,17 @@ export const dawStore = createStore<DAWState>()(
           }
           return c;
         }),
+        selectedNoteIds: state.selectedNoteIds.filter(id => id !== noteId),
         isDirty: true
       })),
+      deleteNotes: (clipId, noteIds) => set((state) => {
+        const ids = new Set(noteIds);
+        return {
+          clips: state.clips.map(c => c.id === clipId ? { ...c, notes: c.notes?.filter(n => !ids.has(n.id)) } : c),
+          selectedNoteIds: state.selectedNoteIds.filter(id => !ids.has(id)),
+          isDirty: true
+        };
+      }),
       toggleRecording: () => set((state) => ({ isRecording: !state.isRecording })),
       commitMidiRecording: (trackId, start, duration, notes) => set((state) => {
         const track = state.tracks.find(candidate => candidate.id === trackId);
@@ -742,12 +763,15 @@ export const dawStore = createStore<DAWState>()(
         markers: state.markers,
         arrangements: state.arrangements,
         activeArrangementId: state.activeArrangementId,
+        selectedTrackId: state.selectedTrackId,
+        selectedClipIds: state.selectedClipIds,
+        selectedNoteIds: state.selectedNoteIds,
       }),
-      // Without this, every set (selection, playback, dirty flag) creates a
-      // phantom undo entry even though partialized data is unchanged.
+      // Selection rides along with data changes so undo restores what was
+      // selected, but selection-only changes must not create undo entries.
       equality: (a, b) => {
-        const keys = Object.keys(a);
-        return keys.length === Object.keys(b).length
+        const keys = Object.keys(a).filter(key => key !== 'selectedTrackId' && key !== 'selectedClipIds' && key !== 'selectedNoteIds');
+        return keys.length === Object.keys(b).filter(key => key !== 'selectedTrackId' && key !== 'selectedClipIds' && key !== 'selectedNoteIds').length
           && keys.every(key => (a as Record<string, unknown>)[key] === (b as Record<string, unknown>)[key]);
       },
     }

@@ -67,7 +67,12 @@ export async function connectMidiInputs(
   }).requestMIDIAccess;
   if (!requestMIDIAccess) throw new Error('Web MIDI is not supported by this browser');
 
-  const access = await requestMIDIAccess.call(navigator);
+  // The permission prompt can sit unanswered forever; don't leave the user
+  // stuck in "recording" with no feedback.
+  const access = await Promise.race([
+    requestMIDIAccess.call(navigator),
+    new Promise<never>((_, reject) => setTimeout(() => reject(new Error('MIDI access request timed out — check the browser permission prompt')), 10_000)),
+  ]);
   const inputs = [...access.inputs.values()];
   if (inputs.length === 0) throw new Error('No MIDI input device is available');
   for (const input of inputs) {

@@ -6,6 +6,7 @@ import { useDAWStore, useTemporalStore } from '../../store/dawStore';
 import { engine } from '../../lib/audioEngine';
 import { SettingsModal } from './SettingsModal';
 import { ConfirmModal } from '../ui/ConfirmModal';
+import { PromptModal } from '../ui/PromptModal';
 import { Dropdown } from '../ui/Dropdown';
 import { MasterVisualizer } from './MasterVisualizer';
 import { createNewProject, deleteTemplate, saveProject, openProject, getRecentProjects, openRecentProject, RecentProject, saveAsTemplate, getTemplates, openTemplate, ProjectTemplate } from '../../lib/projectStorage';
@@ -74,6 +75,7 @@ export function TopBar() {
   const [showSettings, setShowSettings] = useState(false);
   const [showMetronomeMenu, setShowMetronomeMenu] = useState(false);
   const [confirmDeleteArrangement, setConfirmDeleteArrangement] = useState(false);
+  const [namePrompt, setNamePrompt] = useState<null | { kind: 'template' } | { kind: 'arrangement'; duplicate: boolean }>(null);
   const metronomeRef = React.useRef<HTMLDivElement>(null);
   
   useEffect(() => {
@@ -158,7 +160,7 @@ export function TopBar() {
   ];
 
   return (
-    <div className="h-14 bg-neutral-100 dark:bg-neutral-900 border-b border-neutral-300 dark:border-neutral-800 flex items-center justify-between px-3 text-neutral-700 dark:text-neutral-300 select-none">
+    <div className="h-14 bg-neutral-100 dark:bg-neutral-900 border-b border-neutral-300 dark:border-neutral-800 flex items-center justify-between px-3 text-neutral-700 dark:text-neutral-300 select-none overflow-x-auto overflow-y-hidden">
       <div className="flex items-center gap-3 min-w-0">
         <div className="flex items-center gap-2 min-w-0">
           <Dropdown
@@ -207,17 +209,7 @@ export function TopBar() {
                 return;
               }
               if (val === 'save_template') {
-                 const name = window.prompt("Template Name:");
-                 if (name) {
-                    try {
-                        await saveAsTemplate(name, "User saved template.");
-                        toast.success("Template saved!");
-                        // Refresh templates
-                        getTemplates().then(setTemplates);
-                    } catch (e: any) {
-                        toast.error(`Failed to save template: ${e.message}`);
-                    }
-                 }
+                 setNamePrompt({ kind: 'template' });
                  return;
               }
               if (typeof val === 'string' && val.startsWith('recent_')) {
@@ -261,7 +253,7 @@ export function TopBar() {
               }
             }}
             trigger={
-              <div className="flex items-center gap-1 hover:opacity-80 py-1 transition-opacity">
+              <div className="flex items-center gap-1 hover:opacity-80 py-1 transition-opacity shrink-0">
                 <h1 className="text-lg font-bold text-neutral-900 dark:text-white tracking-widest flex items-center gap-2 m-0 p-0 whitespace-nowrap">
                   🦆 Duck<span className="text-emerald-600 dark:text-emerald-500">DAW</span>
                 </h1>
@@ -292,10 +284,7 @@ export function TopBar() {
                 return;
               }
               if (val === 'new' || val === 'duplicate') {
-                const name = window.prompt('Arrangement name:', 'Arrangement ' + (arrangements.length + 1));
-                if (name) {
-                  addArrangement(name, val === 'duplicate');
-                }
+                setNamePrompt({ kind: 'arrangement', duplicate: val === 'duplicate' });
               } else {
                 setArrangement(val);
               }
@@ -565,6 +554,27 @@ export function TopBar() {
         message="Delete the current arrangement and all of its clips? You can undo this with Ctrl+Z."
         onConfirm={() => {
           if (activeArrangementId) deleteArrangement(activeArrangementId);
+        }}
+      />
+      <PromptModal
+        isOpen={namePrompt !== null}
+        onClose={() => setNamePrompt(null)}
+        title={namePrompt?.kind === 'template' ? 'Save as Template' : 'Arrangement Name'}
+        initialValue={namePrompt?.kind === 'arrangement' ? `Arrangement ${arrangements.length + 1}` : ''}
+        placeholder={namePrompt?.kind === 'template' ? 'Template name' : 'Arrangement name'}
+        confirmText={namePrompt?.kind === 'template' ? 'Save' : 'Create'}
+        onSubmit={async (name) => {
+          if (namePrompt?.kind === 'template') {
+            try {
+              await saveAsTemplate(name, 'User saved template.');
+              toast.success('Template saved!');
+              getTemplates().then(setTemplates);
+            } catch (e: any) {
+              toast.error(`Failed to save template: ${e.message}`);
+            }
+          } else if (namePrompt?.kind === 'arrangement') {
+            addArrangement(name, namePrompt.duplicate);
+          }
         }}
       />
     </div>

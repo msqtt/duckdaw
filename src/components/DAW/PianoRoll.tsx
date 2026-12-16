@@ -23,7 +23,7 @@ const KEYS = generateKeys();
 import { useShallow } from 'zustand/react/shallow';
 
 export function PianoRoll() {
-  const { clips, tracks, selectedClipIds, updateClip, addNote, deleteNote, updateNote, bottomPanel, setBottomPanel, panelHeight, panelFullScreen, setPanelHeight, setPanelFullScreen, selectedNoteIds, selectNote, lastNoteDuration, setLastNoteDuration, quantizeSelectedNotes, snapGridSize, snapToGrid } = useDAWStore(useShallow(state => ({
+  const { clips, tracks, selectedClipIds, updateClip, addNote, deleteNote, updateNote, bottomPanel, setBottomPanel, panelHeight, panelFullScreen, setPanelHeight, setPanelFullScreen, selectedNoteIds, selectNote, lastNoteDuration, setLastNoteDuration, quantizeSelectedNotes, snapGridSize } = useDAWStore(useShallow(state => ({
       clips: state.clips,
       tracks: state.tracks,
       selectedClipIds: state.selectedClipIds,
@@ -42,8 +42,7 @@ export function PianoRoll() {
       lastNoteDuration: state.lastNoteDuration,
       setLastNoteDuration: state.setLastNoteDuration,
       quantizeSelectedNotes: state.quantizeSelectedNotes,
-      snapGridSize: state.snapGridSize,
-      snapToGrid: state.snapToGrid
+      snapGridSize: state.snapGridSize
   })));
   const [clip, setClip] = useState<Clip | null>(null);
   const [clipTrackColor, setClipTrackColor] = useState<string>('#E2E8F0');
@@ -72,14 +71,14 @@ export function PianoRoll() {
          const target = e.target as HTMLElement;
          if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target.isContentEditable) return;
          if (e.key === 'q' || e.key === 'Q') {
-             if (clip && selectedNoteIds.length > 0 && snapToGrid) {
+             if (clip && selectedNoteIds.length > 0) {
                  quantizeSelectedNotes(clip.id);
              }
          }
      };
      window.addEventListener('keydown', handleKeyDown);
      return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [clip, selectedNoteIds, snapToGrid, quantizeSelectedNotes]);
+  }, [clip, selectedNoteIds, quantizeSelectedNotes]);
 
   useEffect(() => {
      const hideMenu = () => setContextMenu(null);
@@ -107,7 +106,7 @@ export function PianoRoll() {
     synth.volume.value = -12;
     setSynthPreview(synth);
     return () => { synth.dispose(); };
-  }, [previewTrack?.instrument, previewTrack?.env, previewTrack?.type]);
+  }, [previewTrack?.instrument, previewTrack?.env, previewTrack?.type, previewTrack?.instrumentParams]);
 
   const handleKeyClick = (noteName: string) => {
      if (synthPreview) {
@@ -115,13 +114,18 @@ export function PianoRoll() {
      }
   };
 
-  // Center scroll initially on C4
+  // Center the view on the clip's notes (fallback C4) whenever the edited clip
+  // changes. Runs after the grid mounts — at first mount no clip is selected yet.
+  const clipId = clip?.id;
   useEffect(() => {
-    if (scrollRef.current) {
-       const initialY = KEYS.findIndex(k => k.note === 'C4') * ROW_HEIGHT - 100;
-       scrollRef.current.scrollTop = Math.max(0, initialY);
-    }
-  }, []);
+    if (!clipId || !scrollRef.current) return;
+    const notes = useDAWStore.getState().clips.find(c => c.id === clipId)?.notes ?? [];
+    const targetRow = notes.length > 0
+      ? notes.reduce((sum, n) => sum + KEYS.findIndex(k => k.note === n.note), 0) / notes.length
+      : KEYS.findIndex(k => k.note === 'C4');
+    const viewport = scrollRef.current.clientHeight || 300;
+    scrollRef.current.scrollTop = Math.max(0, targetRow * ROW_HEIGHT - viewport / 2);
+  }, [clipId]);
 
   useEffect(() => {
     let animationFrameId: number;
@@ -271,7 +275,7 @@ export function PianoRoll() {
         <div className="flex items-center gap-2">
             <button 
               onClick={() => quantizeSelectedNotes(clip.id)}
-              disabled={selectedNoteIds.length === 0 || !snapToGrid}
+              disabled={selectedNoteIds.length === 0}
               className="text-xs text-neutral-500 hover:text-neutral-900 dark:hover:text-white border border-neutral-400 dark:border-neutral-600 rounded px-2 py-0.5 disabled:opacity-50 transition-colors"
             >
               Quantize (Q)
@@ -593,9 +597,8 @@ export function PianoRoll() {
                       >
                           Duplicate
                       </button>
-                      <button 
+                      <button
                           className="w-full text-left px-4 py-1.5 hover:bg-emerald-500 hover:text-white disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-current"
-                          disabled={!snapToGrid}
                           onClick={() => {
                               quantizeSelectedNotes(clip.id);
                               setContextMenu(null);

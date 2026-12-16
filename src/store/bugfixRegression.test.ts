@@ -115,3 +115,96 @@ describe('bugfix regressions', () => {
     expect(dawStore.getState().isPlaying).toBe(false);
   });
 });
+
+describe('editing regressions', () => {
+  beforeEach(() => {
+    dawStore.getState().loadProject({
+      projectName: 'Editing Project',
+      bpm: 120,
+      tracks: [],
+      clips: [],
+    });
+    dawStore.temporal.getState().clear();
+    dawStore.getState().setDirty(false);
+  });
+
+  const seedClipWithNotes = () => {
+    dawStore.getState().addTrack('midi');
+    const trackId = dawStore.getState().tracks[0].id;
+    dawStore.getState().addClip(trackId, 0, undefined, 8);
+    const clipId = dawStore.getState().clips[0].id;
+    dawStore.getState().addNote(clipId, { id: 'n1', note: 'C4', start: 0, duration: 1, velocity: 0.8 });
+    dawStore.getState().addNote(clipId, { id: 'n2', note: 'E4', start: 1.13, duration: 1, velocity: 0.8 });
+    dawStore.getState().selectClip(clipId);
+    dawStore.temporal.getState().clear();
+    return { trackId, clipId };
+  };
+
+  it('undoing a clip delete restores the clip selection', () => {
+    const { clipId } = seedClipWithNotes();
+    dawStore.getState().deleteClip(clipId);
+    expect(dawStore.getState().selectedClipIds).toEqual([]);
+
+    dawStore.getState().undo();
+    expect(dawStore.getState().clips.map(c => c.id)).toContain(clipId);
+    expect(dawStore.getState().selectedClipIds).toEqual([clipId]);
+  });
+
+  it('selecting clips and notes does not create undo entries', () => {
+    const { clipId } = seedClipWithNotes();
+    const entries = dawStore.temporal.getState().pastStates.length;
+    dawStore.getState().selectClip(clipId);
+    dawStore.getState().selectNote('n1');
+    dawStore.getState().selectNote('n2', true);
+    dawStore.getState().selectTrack(dawStore.getState().tracks[0].id);
+    expect(dawStore.temporal.getState().pastStates.length).toBe(entries);
+  });
+
+  it('quantize works while snap-to-grid is disabled', () => {
+    const { clipId } = seedClipWithNotes();
+    dawStore.getState().setSnapToGrid(false);
+    dawStore.getState().setSnapGridSize(0.25);
+    dawStore.getState().selectNote('n2');
+
+    dawStore.getState().quantizeSelectedNotes(clipId);
+    const note = dawStore.getState().clips[0].notes.find(n => n.id === 'n2');
+    expect(note?.start).toBe(1.25);
+  });
+
+  it('addNote and updateNote clamp start, duration and velocity', () => {
+    const { clipId } = seedClipWithNotes();
+    dawStore.getState().addNote(clipId, { id: 'n3', note: 'G4', start: -2, duration: 0, velocity: 3 });
+    const added = dawStore.getState().clips[0].notes.find(n => n.id === 'n3');
+    expect(added?.start).toBe(0);
+    expect(added?.duration).toBeGreaterThan(0);
+    expect(added?.velocity).toBe(1);
+
+    dawStore.getState().updateNote(clipId, 'n3', { start: -5, velocity: -0.2 });
+    const updated = dawStore.getState().clips[0].notes.find(n => n.id === 'n3');
+    expect(updated?.start).toBe(0);
+    expect(updated?.velocity).toBe(0);
+  });
+
+  it('deleteNotes removes the batch in one undo entry and prunes note selection', () => {
+    const { clipId } = seedClipWithNotes();
+    dawStore.getState().selectNote('n1');
+    dawStore.getState().selectNote('n2', true);
+    const entries = dawStore.temporal.getState().pastStates.length;
+
+    dawStore.getState().deleteNotes(clipId, ['n1', 'n2']);
+    expect(dawStore.getState().clips[0].notes).toHaveLength(0);
+    expect(dawStore.getState().selectedNoteIds).toEqual([]);
+    expect(dawStore.temporal.getState().pastStates.length).toBe(entries + 1);
+
+    dawStore.getState().undo();
+    expect(dawStore.getState().clips[0].notes).toHaveLength(2);
+    expect(dawStore.getState().selectedNoteIds).toEqual(['n1', 'n2']);
+  });
+
+  it('deleteClip prunes note selection belonging to the removed clip', () => {
+    const { clipId } = seedClipWithNotes();
+    dawStore.getState().selectNote('n1');
+    dawStore.getState().deleteClip(clipId);
+    expect(dawStore.getState().selectedNoteIds).toEqual([]);
+  });
+});
