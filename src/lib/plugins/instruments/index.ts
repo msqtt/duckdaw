@@ -3,6 +3,7 @@ import type { EnvConfig } from '../../../store/dawStore';
 import { registerInstrumentPlugin } from '../registry';
 import type { InstrumentPlugin, InstrumentTrack } from '../types';
 import { DrumKit, PolyInstrument } from './core';
+import { dubstepPlugins } from './dubstep';
 
 const env = (track: InstrumentTrack, fallback: EnvConfig) => track.env || fallback;
 
@@ -16,6 +17,11 @@ export const instrumentDefaultEnv: Record<string, EnvConfig> = {
   growl: { attack: 0.01, decay: 0.2, sustain: 0.8, release: 0.15 },
   pluck: { attack: 0.002, decay: 0.25, sustain: 0.1, release: 0.2 },
   pad: { attack: 0.5, decay: 0.5, sustain: 0.7, release: 1.8 },
+  reese: { attack: 0.02, decay: 0.2, sustain: 0.8, release: 0.2 },
+  wobble: { attack: 0.01, decay: 0.2, sustain: 0.9, release: 0.15 },
+  sub: { attack: 0.01, decay: 0.3, sustain: 0.9, release: 0.2 },
+  screech: { attack: 0.005, decay: 0.2, sustain: 0.7, release: 0.12 },
+  fm: { attack: 0.01, decay: 0.2, sustain: 0.8, release: 0.2 },
 };
 
 const piano: InstrumentPlugin = {
@@ -120,6 +126,6 @@ const pad: InstrumentPlugin = {
   },
 };
 
-for (const plugin of [piano, synth, bass, drum, supersaw, growl, pluck, pad]) {
+for (const plugin of [piano, synth, bass, drum, supersaw, growl, pluck, pad, ...dubstepPlugins]) {
   registerInstrumentPlugin(plugin);
 }

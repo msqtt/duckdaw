@@ -3,7 +3,7 @@ import { useStore } from 'zustand';
 import { temporal } from 'zundo';
 
 export type TrackType = 'midi' | 'audio';
-export type InstrumentType = 'piano' | 'synth' | 'bass' | 'drum' | 'supersaw' | 'growl' | 'pluck' | 'pad';
+export type InstrumentType = 'piano' | 'synth' | 'bass' | 'drum' | 'supersaw' | 'growl' | 'pluck' | 'pad' | 'reese' | 'wobble' | 'sub' | 'screech' | 'fm';
 export type ThemeMode = 'dark' | 'light' | 'system';
 export type BottomPanel = 'piano-roll' | 'mixer' | null;
 

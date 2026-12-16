@@ -1,6 +1,6 @@
 import * as Tone from 'tone';
 import type { EnvConfig } from '../../../store/dawStore';
-import type { InstrumentInstance } from '../types';
+import type { InstrumentInstance, PluginContext } from '../types';
 
 // Shared voice primitives for instrument plugins. Built from Tone primitives
 // inside the caller's context so the same code runs live and under Tone.Offline.
@@ -163,4 +163,162 @@ export class DrumKit implements InstrumentInstance {
     this.voices.clear();
     this.output.dispose();
   }
+}
+
+export interface SynthVoiceParams {
+  osc: string;
+  unison: number;
+  spread: number;
+  sub: number;
+  subOct: number;
+  cutoff: number;
+  q: number;
+  fenv: number;
+  fa: number;
+  fd: number;
+  fs: number;
+  fr: number;
+  attack: number;
+  decay: number;
+  sustain: number;
+  release: number;
+  drive: number;
+  crush: number;
+  lfoRate: string;
+  lfoDepth: number;
+  lfoTo: 'filter' | 'amp';
+  glide: number;
+  level: number;
+}
+
+interface SubLayer {
+  poly: Tone.PolySynth;
+  out: Tone.ToneAudioNode;
+  oct: number;
+}
+
+// A dubstep-style voice: a fat MonoSynth stack through drive → tone filter →
+// bitcrush, with an optional parallel sine sub layer and a tempo-synced LFO
+// that wobbles the filter cutoff or tremolos the amplitude.
+export class SynthVoice implements InstrumentInstance {
+  private nodes: Tone.ToneAudioNode[];
+  private out: Tone.Volume;
+
+  constructor(
+    private main: Tone.PolySynth,
+    mainOut: Tone.ToneAudioNode,
+    private sub: SubLayer | null,
+    disposables: Tone.ToneAudioNode[],
+    level: number,
+  ) {
+    this.out = new Tone.Volume(level === 1 ? 0 : 20 * Math.log10(level));
+    mainOut.connect(this.out);
+    if (this.sub) this.sub.out.connect(this.out);
+    this.nodes = [...new Set([this.main, mainOut, ...(this.sub ? [this.sub.poly, this.sub.out] : []), ...disposables, this.out])];
+  }
+
+  get volume() {
+    return this.out.volume;
+  }
+
+  triggerAttackRelease(note: string, duration: number | string, time?: number, velocity?: number) {
+    this.main.triggerAttackRelease(note, duration, time, velocity);
+    if (this.sub) {
+      const subNote = Tone.Frequency(note).transpose(-12 * this.sub.oct).toNote();
+      this.sub.poly.triggerAttackRelease(subNote, duration, time, velocity);
+    }
+  }
+
+  connect(destination: Tone.InputNode) {
+    this.out.connect(destination);
+    return this;
+  }
+
+  toDestination() {
+    this.out.toDestination();
+    return this;
+  }
+
+  setEnvelope(env: EnvConfig) {
+    this.main.set({ envelope: env });
+  }
+
+  dispose() {
+    for (const node of this.nodes) node.dispose();
+  }
+}
+
+export function buildSynthVoice(p: SynthVoiceParams, _ctx: PluginContext): SynthVoice {
+  const fat = p.osc.startsWith('fat');
+  const oscillator = fat
+    ? { type: p.osc, count: Math.max(1, Math.round(p.unison)), spread: p.spread }
+    : { type: p.osc };
+  const main = new Tone.PolySynth(Tone.MonoSynth, {
+    oscillator: oscillator as any,
+    filter: { type: 'lowpass', rolloff: -24, Q: p.q },
+    filterEnvelope: { attack: p.fa, decay: p.fd, sustain: p.fs, release: p.fr, baseFrequency: p.cutoff, octaves: p.fenv },
+    envelope: { attack: p.attack, decay: p.decay, sustain: p.sustain, release: p.release },
+    portamento: p.glide,
+  });
+
+  const disposables: Tone.ToneAudioNode[] = [];
+  let cursor: Tone.ToneAudioNode = main;
+
+  if (p.drive > 0) {
+    const drive = new Tone.Distortion(p.drive);
+    drive.wet.value = 1;
+    cursor.connect(drive);
+    cursor = drive;
+    disposables.push(drive);
+  }
+
+  const filter = new Tone.Filter(p.cutoff, 'lowpass', -24);
+  filter.Q.value = p.q;
+  cursor.connect(filter);
+  cursor = filter;
+  disposables.push(filter);
+
+  if (p.crush >= 1) {
+    const crush = new Tone.BitCrusher(Math.round(p.crush));
+    crush.wet.value = 1;
+    cursor.connect(crush);
+    cursor = crush;
+    disposables.push(crush);
+  }
+
+  if (p.lfoDepth > 0) {
+    if (p.lfoTo === 'amp') {
+      const trem = new Tone.Gain(1 - p.lfoDepth);
+      cursor.connect(trem);
+      cursor = trem;
+      disposables.push(trem);
+      const lfo = new Tone.LFO({ frequency: p.lfoRate, min: 0, max: p.lfoDepth }).start();
+      lfo.connect(trem.gain);
+      disposables.push(lfo);
+    } else {
+      // lfo.connect adds to the param's intrinsic value, so anchor the filter at
+      // the sweep floor and let the LFO span [0, hi-lo] to avoid doubling cutoff.
+      const sweep = p.lfoDepth * 4000;
+      const lo = Math.max(40, p.cutoff - sweep / 2);
+      const hi = p.cutoff + sweep / 2;
+      filter.frequency.value = lo;
+      const lfo = new Tone.LFO({ frequency: p.lfoRate, min: 0, max: hi - lo }).start();
+      lfo.connect(filter.frequency);
+      disposables.push(lfo);
+    }
+  }
+
+  let sub: SubLayer | null = null;
+  if (p.sub > 0) {
+    const poly = new Tone.PolySynth(Tone.Synth, {
+      oscillator: { type: 'sine' },
+      envelope: { attack: p.attack, decay: p.decay, sustain: p.sustain, release: p.release },
+    });
+    const out = new Tone.Volume(20 * Math.log10(p.sub));
+    poly.connect(out);
+    disposables.push(out);
+    sub = { poly, out, oct: Math.max(1, Math.round(p.subOct)) };
+  }
+
+  return new SynthVoice(main, cursor, sub, disposables, p.level);
 }
