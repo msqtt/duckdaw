@@ -26,7 +26,7 @@ import {
 import toast, { Toaster } from 'react-hot-toast';
 
 export default function DAWApp() {
-  const { tracks, clips, activeArrangementId, togglePlay, stop, bottomPanel, bpm, timeSignature, isLooping, metronomeOn, metronomeSound, metronomeVolume, metronomeSubdivisions, masterVolume, loopStart, loopEnd, isRecording, isMicRecording, isDirty } = useDAWStore();
+  const { tracks, clips, buses, masterInserts, activeArrangementId, togglePlay, stop, bottomPanel, bpm, timeSignature, isLooping, metronomeOn, metronomeSound, metronomeVolume, metronomeSubdivisions, masterVolume, loopStart, loopEnd, isRecording, isMicRecording, isDirty } = useDAWStore();
   const [init, setInit] = useState(false);
   const [recoveryAvailable, setRecoveryAvailable] = useState(false);
   const micRecordingStartBeat = useRef(0);
@@ -251,9 +251,9 @@ export default function DAWApp() {
 
   useEffect(() => {
     // Sync state to audio engine
-    engine.syncTracks(tracks);
+    engine.syncMixer(tracks, buses, masterInserts);
     engine.syncClips(clips.filter(clip => clip.arrangementId === activeArrangementId));
-  }, [tracks, clips, activeArrangementId]);
+  }, [tracks, clips, buses, masterInserts, activeArrangementId]);
 
   useEffect(() => {
     engine.setBpm(bpm);

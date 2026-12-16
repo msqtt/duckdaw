@@ -47,6 +47,18 @@ const fullProject: PersistedProjectState = {
     { id: 'alt', name: 'Alternate' },
   ],
   activeArrangementId: 'alt',
+  buses: [{
+    id: 'bus-a',
+    name: 'Drum Bus',
+    volume: 0.7,
+    pan: 0.1,
+    isMuted: false,
+    isSolo: false,
+    color: '#abcdef',
+    insertEffects: [{ id: 'fx-a', pluginId: 'compressor', params: { threshold: -18, ratio: 4 }, bypass: false }],
+    outputBus: 'master',
+  }],
+  masterInserts: [{ id: 'master-fx', pluginId: 'limiter', params: { threshold: -1 }, bypass: false }],
 };
 
 describe('dawStore project replacement', () => {

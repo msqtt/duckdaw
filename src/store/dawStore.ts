@@ -38,6 +38,39 @@ export interface EnvConfig {
   release: number;
 }
 
+export interface EffectInstanceData {
+  id: string;
+  pluginId: string;
+  params: Record<string, number | string | boolean>;
+  bypass: boolean;
+}
+
+export interface Send {
+  id: string;
+  busId: string;
+  level: number; // 0-1
+  preFader: boolean;
+}
+
+export interface Bus {
+  id: string;
+  name: string;
+  volume: number; // 0-1
+  pan: number; // -1 to 1
+  isMuted: boolean;
+  isSolo: boolean;
+  color: string;
+  insertEffects: EffectInstanceData[];
+  outputBus: string; // 'master' or another bus id
+}
+
+export type EffectTarget =
+  | { kind: 'track'; id: string }
+  | { kind: 'bus'; id: string }
+  | { kind: 'master' };
+
+export const MASTER_BUS_ID = 'master';
+
 export interface Track {
   id: string;
   name: string;
@@ -53,6 +86,9 @@ export interface Track {
   reverb: number; // 0-1 send
   delay: number; // 0-1 send
   env?: EnvConfig;
+  insertEffects?: EffectInstanceData[];
+  sends?: Send[];
+  outputBus?: string; // defaults to 'master'
 }
 
 export interface Marker {
@@ -88,6 +124,8 @@ export interface PersistedProjectState {
   masterVolume: number;
   tracks: Track[];
   clips: Clip[];
+  buses: Bus[];
+  masterInserts: EffectInstanceData[];
 }
 
 export interface DAWState extends PersistedProjectState {
@@ -147,6 +185,19 @@ export interface DAWState extends PersistedProjectState {
   pasteClips: (startBeat: number, targetTrackId?: string) => void;
   setLastNoteDuration: (duration: number) => void;
   updateTrack: (id: string, updates: Partial<Track>) => void;
+  // Mixing console: buses, insert effects, sends, routing
+  addBus: (name?: string) => void;
+  updateBus: (id: string, updates: Partial<Bus>) => void;
+  deleteBus: (id: string) => void;
+  addEffect: (target: EffectTarget, pluginId: string) => void;
+  updateEffect: (target: EffectTarget, effectId: string, updates: Partial<EffectInstanceData>) => void;
+  removeEffect: (target: EffectTarget, effectId: string) => void;
+  reorderEffect: (target: EffectTarget, effectId: string, toIndex: number) => void;
+  addSend: (trackId: string, busId: string) => void;
+  updateSend: (trackId: string, sendId: string, updates: Partial<Send>) => void;
+  removeSend: (trackId: string, sendId: string) => void;
+  setTrackOutput: (trackId: string, outputBus: string) => void;
+  setBusOutput: (busId: string, outputBus: string) => void;
   updateClip: (id: string, updates: Partial<Clip>) => void;
   addNote: (clipId: string, note: Note) => void;
   updateNote: (clipId: string, noteId: string, updates: Partial<Note>) => void;
@@ -195,6 +246,22 @@ const getRandomColor = () => {
     const colors = ['#ef4444', '#f97316', '#f59e0b', '#84cc16', '#22c55e', '#14b8a6', '#0ea5e9', '#3b82f6', '#6366f1', '#8b5cf6', '#d946ef', '#f43f5e'];
     return colors[Math.floor(Math.random() * colors.length)];
 };
+
+// Two 100%-wet aux buses back the legacy per-track reverb/delay scalars: the mix
+// graph turns track.reverb/delay into post-fader sends to these buses.
+export const createDefaultBuses = (): Bus[] => [
+  { id: 'bus-reverb', name: 'Reverb', volume: 0.8, pan: 0, isMuted: false, isSolo: false, color: '#8b5cf6',
+    insertEffects: [{ id: 'fx-reverb', pluginId: 'reverb', params: { decay: 2, wet: 1 }, bypass: false }], outputBus: MASTER_BUS_ID },
+  { id: 'bus-delay', name: 'Delay', volume: 0.8, pan: 0, isMuted: false, isSolo: false, color: '#0ea5e9',
+    insertEffects: [{ id: 'fx-delay', pluginId: 'delay', params: { delayTime: '8n', feedback: 0.3, wet: 1 }, bypass: false }], outputBus: MASTER_BUS_ID },
+];
+
+// Apply a transform to the insert-effect list of whichever target owns it.
+function withEffects(state: DAWState, target: EffectTarget, fn: (list: EffectInstanceData[]) => EffectInstanceData[]): Partial<DAWState> {
+  if (target.kind === 'master') return { masterInserts: fn(state.masterInserts) };
+  if (target.kind === 'bus') return { buses: state.buses.map(bus => bus.id === target.id ? { ...bus, insertEffects: fn(bus.insertEffects) } : bus) };
+  return { tracks: state.tracks.map(track => track.id === target.id ? { ...track, insertEffects: fn(track.insertEffects ?? []) } : track) };
+}
 
 export const dawStore = createStore<DAWState>()(
   temporal(
@@ -329,6 +396,8 @@ export const dawStore = createStore<DAWState>()(
           ]
         }
       ],
+      buses: createDefaultBuses(),
+      masterInserts: [],
       selectedTrackId: 'track-1',
       
       setProjectName: (name) => set({ projectName: name, isDirty: true }),
@@ -404,6 +473,8 @@ export const dawStore = createStore<DAWState>()(
           masterVolume: data.masterVolume ?? 0.8,
           tracks: data.tracks ?? [],
           clips,
+          buses: data.buses ?? createDefaultBuses(),
+          masterInserts: data.masterInserts ?? [],
           markers: data.markers ?? [],
           arrangements,
           activeArrangementId,
@@ -437,6 +508,8 @@ export const dawStore = createStore<DAWState>()(
           masterVolume: state.masterVolume,
           tracks: state.tracks,
           clips: state.clips,
+          buses: state.buses,
+          masterInserts: state.masterInserts,
           markers: state.markers,
           arrangements: state.arrangements,
           activeArrangementId: state.activeArrangementId,
@@ -583,6 +656,80 @@ export const dawStore = createStore<DAWState>()(
         tracks: state.tracks.map(t => t.id === id ? { ...t, ...updates } : t),
         isDirty: true
       })),
+      addBus: (name) => set((state) => ({
+        buses: [...state.buses, {
+          id: generateId(), name: name ?? `Bus ${state.buses.length + 1}`,
+          volume: 0.8, pan: 0, isMuted: false, isSolo: false, color: getRandomColor(),
+          insertEffects: [], outputBus: MASTER_BUS_ID,
+        }],
+        isDirty: true,
+      })),
+      updateBus: (id, updates) => set((state) => ({
+        buses: state.buses.map(bus => bus.id === id ? { ...bus, ...updates } : bus),
+        isDirty: true,
+      })),
+      deleteBus: (id) => set((state) => ({
+        buses: state.buses.filter(bus => bus.id !== id).map(bus => bus.outputBus === id ? { ...bus, outputBus: MASTER_BUS_ID } : bus),
+        tracks: state.tracks.map(track => ({
+          ...track,
+          outputBus: track.outputBus === id ? MASTER_BUS_ID : track.outputBus,
+          sends: (track.sends ?? []).filter(send => send.busId !== id),
+        })),
+        isDirty: true,
+      })),
+      addEffect: (target, pluginId) => set((state) => ({
+        ...withEffects(state, target, list => [...list, { id: generateId(), pluginId, params: {}, bypass: false }]),
+        isDirty: true,
+      })),
+      updateEffect: (target, effectId, updates) => set((state) => ({
+        ...withEffects(state, target, list => list.map(effect => effect.id === effectId ? { ...effect, ...updates } : effect)),
+        isDirty: true,
+      })),
+      removeEffect: (target, effectId) => set((state) => ({
+        ...withEffects(state, target, list => list.filter(effect => effect.id !== effectId)),
+        isDirty: true,
+      })),
+      reorderEffect: (target, effectId, toIndex) => set((state) => ({
+        ...withEffects(state, target, list => {
+          const from = list.findIndex(effect => effect.id === effectId);
+          if (from === -1) return list;
+          const next = list.filter(effect => effect.id !== effectId);
+          const insertAt = Math.max(0, Math.min(next.length, from < toIndex ? toIndex - 1 : toIndex));
+          next.splice(insertAt, 0, list[from]);
+          return next;
+        }),
+        isDirty: true,
+      })),
+      addSend: (trackId, busId) => set((state) => ({
+        tracks: state.tracks.map(track => track.id === trackId ? { ...track, sends: [...(track.sends ?? []), { id: generateId(), busId, level: 0.5, preFader: false }] } : track),
+        isDirty: true,
+      })),
+      updateSend: (trackId, sendId, updates) => set((state) => ({
+        tracks: state.tracks.map(track => track.id === trackId ? { ...track, sends: (track.sends ?? []).map(send => send.id === sendId ? { ...send, ...updates } : send) } : track),
+        isDirty: true,
+      })),
+      removeSend: (trackId, sendId) => set((state) => ({
+        tracks: state.tracks.map(track => track.id === trackId ? { ...track, sends: (track.sends ?? []).filter(send => send.id !== sendId) } : track),
+        isDirty: true,
+      })),
+      setTrackOutput: (trackId, outputBus) => set((state) => ({
+        tracks: state.tracks.map(track => track.id === trackId ? { ...track, outputBus } : track),
+        isDirty: true,
+      })),
+      setBusOutput: (busId, outputBus) => set((state) => {
+        if (outputBus !== MASTER_BUS_ID) {
+          const seen = new Set<string>();
+          let cursor = outputBus;
+          while (cursor !== MASTER_BUS_ID && !seen.has(cursor)) {
+            if (cursor === busId) return state;
+            seen.add(cursor);
+            const next = state.buses.find(bus => bus.id === cursor);
+            if (!next) break;
+            cursor = next.outputBus;
+          }
+        }
+        return { buses: state.buses.map(bus => bus.id === busId ? { ...bus, outputBus } : bus), isDirty: true };
+      }),
       updateClip: (id, updates) => set((state) => {
         const clip = state.clips.find(candidate => candidate.id === id);
         if (!clip) return state;
@@ -760,6 +907,8 @@ export const dawStore = createStore<DAWState>()(
         masterVolume: state.masterVolume,
         tracks: state.tracks,
         clips: state.clips,
+        buses: state.buses,
+        masterInserts: state.masterInserts,
         markers: state.markers,
         arrangements: state.arrangements,
         activeArrangementId: state.activeArrangementId,

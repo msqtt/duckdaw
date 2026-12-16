@@ -3,6 +3,7 @@ import * as idb from 'idb-keyval';
 import {
   dawStore,
   useDAWStore,
+  createDefaultBuses,
   type Clip,
   type MetronomeSound,
   type PersistedProjectState,
@@ -435,6 +436,8 @@ export async function loadDuckDawPackage(file: File | Blob): Promise<ProjectPack
     markers: Array.isArray(project.markers) ? project.markers : [],
     arrangements,
     activeArrangementId,
+    buses: Array.isArray(project.buses) ? project.buses : createDefaultBuses(),
+    masterInserts: Array.isArray(project.masterInserts) ? project.masterInserts : [],
   };
 
   return {

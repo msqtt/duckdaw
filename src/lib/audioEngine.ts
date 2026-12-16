@@ -1,49 +1,45 @@
 import * as Tone from 'tone';
-import { Clip, Track } from '../store/dawStore';
+import { Bus, Clip, EffectInstanceData, Track } from '../store/dawStore';
 import { beatsToTransportPosition, type TimeSignature } from './time';
 import { MicRecorder } from './recorder';
-import { createTrackMixSettings } from './mixSettings';
 import { createInstrument, type Instrument } from './instruments';
+import { MixerGraph } from './mixGraph';
 
 class AudioEngine {
   synths: Map<string, Instrument>;
   audioPlayers: Map<string, Tone.Player>;
-  channels: Map<string, Tone.Channel>;
-  meters: Map<string, Tone.Meter>;
   partMap: Map<string, Tone.Part>;
   clipSignatures: Map<string, string>;
   instrumentMap: Map<string, string>;
-  reverbs: Map<string, Tone.Reverb>;
-  delays: Map<string, Tone.FeedbackDelay>;
+  mixer: MixerGraph;
   metronome: Tone.MembraneSynth | null = null;
   cuteSynth: Tone.Synth | null = null;
   metronomeLoop: Tone.Loop | null = null;
-  masterMeter: Tone.Meter | null = null;
-  masterLimiter: Tone.Limiter;
   micRecorder: MicRecorder;
   timeSignature: TimeSignature;
 
   constructor() {
     this.synths = new Map();
     this.audioPlayers = new Map();
-    this.channels = new Map();
-    this.meters = new Map();
     this.partMap = new Map();
     this.clipSignatures = new Map();
     this.instrumentMap = new Map();
-    this.reverbs = new Map();
-    this.delays = new Map();
     this.micRecorder = new MicRecorder();
     this.timeSignature = [4, 4];
 
-    this.masterLimiter = new Tone.Limiter(-1);
-    this.masterLimiter.connect(Tone.Destination);
-    this.masterMeter = new Tone.Meter();
-    Tone.Destination.connect(this.masterMeter);
+    this.mixer = new MixerGraph(Tone.Destination, {
+      sampleRate: Tone.getContext().sampleRate,
+      bpm: Tone.Transport.bpm.value,
+      isOffline: false,
+    });
   }
 
   getMeter(trackId: string): Tone.Meter | undefined {
-      return this.meters.get(trackId);
+      return this.mixer.getMeter(trackId);
+  }
+
+  get masterMeter(): Tone.Meter | null {
+      return this.mixer.masterMeter;
   }
 
   async initialize() {
@@ -163,74 +159,38 @@ class AudioEngine {
   }
 
   setMasterVolume(volume: number) {
-      Tone.Destination.volume.value = volume === 0 ? -Infinity : 20 * Math.log10(volume);
+      this.mixer.setMasterVolume(volume);
   }
-  
-  syncTracks(tracks: Track[]) {
+
+  syncMixer(tracks: Track[], buses: Bus[], masterInserts: EffectInstanceData[]) {
+    this.mixer.sync({ tracks, buses, masterInserts });
+
     const activeTrackIds = new Set(tracks.map(track => track.id));
-    for (const trackId of this.channels.keys()) {
+    for (const trackId of [...this.synths.keys()]) {
       if (activeTrackIds.has(trackId)) continue;
       this.synths.get(trackId)?.dispose();
-      this.channels.get(trackId)?.dispose();
-      this.meters.get(trackId)?.dispose();
-      this.reverbs.get(trackId)?.dispose();
-      this.delays.get(trackId)?.dispose();
       this.synths.delete(trackId);
-      this.channels.delete(trackId);
-      this.meters.delete(trackId);
-      this.reverbs.delete(trackId);
-      this.delays.delete(trackId);
       this.instrumentMap.delete(trackId);
     }
 
     tracks.forEach(track => {
-      const mix = createTrackMixSettings(track);
-      if (!this.channels.has(track.id)) {
-        const channel = new Tone.Channel();
-        const meter = new Tone.Meter();
-        
-        const reverb = new Tone.Reverb(2);
-        const delay = new Tone.FeedbackDelay("8n", 0.3);
-        
-        reverb.wet.value = 0;
-        delay.wet.value = 0;
-        
-        channel.chain(delay, reverb, meter, this.masterLimiter);
-        
-        this.channels.set(track.id, channel);
-        this.meters.set(track.id, meter);
-        this.reverbs.set(track.id, reverb);
-        this.delays.set(track.id, delay);
+      if (track.type !== 'midi') return;
+      const existing = this.synths.get(track.id);
+      const signature = `${track.instrument}:${JSON.stringify(track.instrumentParams ?? null)}`;
+      if (existing && this.instrumentMap.get(track.id) !== signature) {
+        existing.dispose();
+        this.synths.delete(track.id);
       }
-      
-      const reverb = this.reverbs.get(track.id);
-      if (reverb) reverb.wet.value = mix.reverbWet;
-      const delay = this.delays.get(track.id);
-      if (delay) delay.wet.value = mix.delayWet;
-      
-      if (track.type === 'midi') {
-        const existing = this.synths.get(track.id);
-        const signature = `${track.instrument}:${JSON.stringify(track.instrumentParams ?? null)}`;
-        const instrumentChanged = existing && this.instrumentMap.get(track.id) !== signature;
-        if (instrumentChanged) {
-          existing.dispose();
-          this.synths.delete(track.id);
-        }
-        if (!this.synths.has(track.id)) {
-          const synth = createInstrument(track);
-          synth.connect(this.channels.get(track.id)!);
-          this.synths.set(track.id, synth);
-          this.instrumentMap.set(track.id, signature);
-        } else if (track.env) {
-          this.synths.get(track.id)?.setEnvelope?.(track.env);
-        }
+      if (!this.synths.has(track.id)) {
+        const input = this.mixer.getTrackInput(track.id);
+        if (!input) return;
+        const synth = createInstrument(track);
+        synth.connect(input);
+        this.synths.set(track.id, synth);
+        this.instrumentMap.set(track.id, signature);
+      } else if (track.env) {
+        this.synths.get(track.id)?.setEnvelope?.(track.env);
       }
-      
-      const channel = this.channels.get(track.id)!;
-      channel.volume.value = mix.volumeDb;
-      channel.pan.value = mix.pan;
-      channel.mute = mix.muted;
-      channel.solo = mix.solo;
     });
   }
 
@@ -297,8 +257,8 @@ class AudioEngine {
         this.partMap.set(clip.id, part);
         this.clipSignatures.set(clip.id, signature);
       } else if (clip.type === 'audio' && clip.bufferUrl) {
-          const channel = this.channels.get(clip.trackId);
-          if (!channel) return;
+          const input = this.mixer.getTrackInput(clip.trackId);
+          if (!input) return;
 
           try {
              const offsetSeconds = (clip.offset ?? 0) * 60 / Tone.Transport.bpm.value;
@@ -308,7 +268,7 @@ class AudioEngine {
                     if (player.disposed || this.audioPlayers.get(clip.id) !== player) return;
                     player.sync().start(startTime, offsetSeconds, `0:${clip.duration}:0`);
                  }
-             }).connect(channel);
+             }).connect(input);
              this.audioPlayers.set(clip.id, player);
              this.clipSignatures.set(clip.id, signature);
           } catch(e) { }

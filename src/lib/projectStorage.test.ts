@@ -16,6 +16,10 @@ global.URL.createObjectURL = vi.fn().mockReturnValue('blob:mock-url');
 
 // Mock the DAW store
 vi.mock('../store/dawStore', () => ({
+  createDefaultBuses: () => ([
+    { id: 'bus-reverb', name: 'Reverb', volume: 0.8, pan: 0, isMuted: false, isSolo: false, color: '#8b5cf6', insertEffects: [{ id: 'fx-reverb', pluginId: 'reverb', params: { decay: 2, wet: 1 }, bypass: false }], outputBus: 'master' },
+    { id: 'bus-delay', name: 'Delay', volume: 0.8, pan: 0, isMuted: false, isSolo: false, color: '#0ea5e9', insertEffects: [{ id: 'fx-delay', pluginId: 'delay', params: { delayTime: '8n', feedback: 0.3, wet: 1 }, bypass: false }], outputBus: 'master' },
+  ]),
   useDAWStore: {
     getState: () => ({
       projectId: 'project-stable-id',

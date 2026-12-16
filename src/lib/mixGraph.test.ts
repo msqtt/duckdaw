@@ -1,0 +1,149 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const rec = vi.hoisted(() => ({
+  counter: 0,
+  edges: [] as [string, string][],
+  nodes: new Map<string, any>(),
+}));
+
+vi.mock('tone', () => {
+  class Rec {
+    __id: string;
+    __kind: string;
+    disposed = false;
+    constructor(kind: string, opts?: any) {
+      this.__kind = kind;
+      this.__id = `${kind}#${rec.counter++}`;
+      rec.nodes.set(this.__id, this);
+      if (opts?.channelCount !== undefined) (this as any).channelCount = opts.channelCount;
+    }
+    connect(target: any) { rec.edges.push([this.__id, target.__id ?? 'destination']); return this; }
+    disconnect(target?: any) {
+      rec.edges = rec.edges.filter(([a, b]) => !(a === this.__id && (target === undefined || b === (target.__id ?? 'destination'))));
+      return this;
+    }
+    chain(...nodes: any[]) { let cur: any = this; for (const n of nodes) { cur.connect(n); cur = n; } return this; }
+    toDestination() { return this; }
+    dispose() { this.disposed = true; rec.edges = rec.edges.filter(([a, b]) => a !== this.__id && b !== this.__id); }
+  }
+  const p = () => ({ value: 0 });
+  class Channel extends Rec { volume = p(); pan = p(); mute = false; solo = false; constructor(o?: any) { super('Channel', o); } }
+  class Gain extends Rec { gain = { value: 1 }; constructor(o?: any) { super('Gain', o); } }
+  class Meter extends Rec { getValue() { return -100; } constructor() { super('Meter'); } }
+  class Compressor extends Rec { threshold = p(); ratio = p(); attack = p(); release = p(); knee = p(); constructor(o?: any) { super('Compressor', o); } }
+  class Limiter extends Rec { threshold = p(); constructor(o?: any) { super('Limiter', o); } }
+  class Reverb extends Rec { wet = p(); decay = 2; preDelay = 0.01; ready = Promise.resolve(); constructor(o?: any) { super('Reverb', o); } }
+  class FeedbackDelay extends Rec { wet = p(); delayTime = { value: '8n' }; feedback = p(); constructor(o?: any) { super('FeedbackDelay', o); } }
+  class EQ3 extends Rec { low = p(); mid = p(); high = p(); lowFrequency = p(); highFrequency = p(); constructor(o?: any) { super('EQ3', o); } }
+  class Distortion extends Rec { distortion = 0; wet = p(); constructor(o?: any) { super('Distortion', o); } }
+  class BitCrusher extends Rec { bits = p(); wet = p(); constructor(o?: any) { super('BitCrusher', o); } }
+  class Filter extends Rec { frequency = p(); Q = p(); type = 'lowpass'; rolloff = -24; constructor(o?: any) { super('Filter', o); } }
+  class Volume extends Rec { volume = p(); constructor(o?: any) { super('Volume', o); } }
+  return {
+    Channel, Gain, Meter, Compressor, Limiter, Reverb, FeedbackDelay, EQ3, Distortion, BitCrusher, Filter, Volume,
+    Destination: { __id: 'destination', volume: { value: 0 }, connect: vi.fn() },
+    Transport: { bpm: { value: 120 } },
+    getContext: () => ({ sampleRate: 44100 }),
+  };
+});
+
+import { MixerGraph } from './mixGraph';
+import './plugins/builtins';
+import { createDefaultBuses } from '../store/dawStore';
+import type { Bus, Track } from '../store/dawStore';
+import * as Tone from 'tone';
+
+const ctx = { sampleRate: 44100, bpm: 120, isOffline: false };
+const track = (over: Partial<Track> = {}): Track => ({
+  id: 't1', name: 'T', type: 'midi', volume: 0.8, pan: 0, isMuted: false, isSolo: false,
+  color: '#fff', reverb: 0, delay: 0, ...over,
+});
+
+const kindEdges = () => rec.edges.map(([a, b]) => [rec.nodes.get(a)?.__kind ?? a, rec.nodes.get(b)?.__kind ?? b].join('->')).sort();
+const channelOf = (graph: MixerGraph, id: string) => {
+  const meter = graph.getMeter(id)!;
+  const edge = rec.edges.find(([, b]) => b === (meter as any).__id);
+  return rec.nodes.get(edge![0]);
+};
+
+beforeEach(() => {
+  rec.counter = 0;
+  rec.edges = [];
+  rec.nodes.clear();
+});
+
+describe('MixerGraph topology', () => {
+  it('builds stereo channels that opt out of the Tone solo domain and never write mute', () => {
+    const graph = new MixerGraph(Tone.Destination as any, ctx);
+    graph.sync({ tracks: [track({ isMuted: true })], buses: [], masterInserts: [] });
+    const channel = channelOf(graph, 't1');
+    expect(channel.channelCount).toBe(2);
+    expect(channel.solo).toBe(true);
+    expect(channel.mute).toBe(false);
+    expect(channel.volume.value).toBe(-Infinity);
+  });
+
+  it('routes master through a compressor and limiter', () => {
+    const graph = new MixerGraph(Tone.Destination as any, ctx);
+    graph.sync({ tracks: [track()], buses: [], masterInserts: [] });
+    const edges = kindEdges();
+    expect(edges).toContain('Compressor->Limiter');
+    expect(edges).toContain('Limiter->destination');
+  });
+
+  it('keeps the track input node stable across insert changes (no instrument reconnect)', () => {
+    const graph = new MixerGraph(Tone.Destination as any, ctx);
+    graph.sync({ tracks: [track()], buses: [], masterInserts: [] });
+    const inputBefore = graph.getTrackInput('t1');
+    graph.sync({ tracks: [track({ insertEffects: [{ id: 'fx', pluginId: 'distortion', params: { drive: 0.5 }, bypass: false }] })], buses: [], masterInserts: [] });
+    expect(graph.getTrackInput('t1')).toBe(inputBefore);
+    expect(kindEdges()).toContain('Gain->Distortion');
+  });
+
+  it('applies centralized solo: a soloed track silences its sibling', () => {
+    const graph = new MixerGraph(Tone.Destination as any, ctx);
+    graph.sync({ tracks: [track({ id: 'a', isSolo: true }), track({ id: 'b' })], buses: [], masterInserts: [] });
+    expect(channelOf(graph, 'a').volume.value).toBeCloseTo(-1.938, 2);
+    expect(channelOf(graph, 'b').volume.value).toBe(-Infinity);
+  });
+
+  it('materializes legacy reverb as a post-fader send to the aux bus', () => {
+    const graph = new MixerGraph(Tone.Destination as any, ctx);
+    graph.sync({ tracks: [track({ reverb: 0.5 })], buses: createDefaultBuses(), masterInserts: [] });
+    // post-fader tap leaves the channel (not the input) toward a send gain
+    expect(kindEdges()).toContain('Channel->Gain');
+    expect(graph.getBusMeter('bus-reverb')).toBeDefined();
+  });
+});
+
+describe('MixerGraph live/offline parity', () => {
+  const state = {
+    tracks: [track({ id: 'a', volume: 0.7, pan: -0.3, reverb: 0.4, insertEffects: [{ id: 'fx1', pluginId: 'eq3', params: { low: 3 }, bypass: false }] }), track({ id: 'b', volume: 0.5, outputBus: 'bus-reverb' })],
+    buses: createDefaultBuses(),
+    masterInserts: [{ id: 'mfx', pluginId: 'limiter', params: { threshold: -2 }, bypass: false }],
+  };
+
+  const fingerprint = (graph: MixerGraph) => ({
+    edges: kindEdges(),
+    channels: ['a', 'b'].map(id => {
+      const c = channelOf(graph, id);
+      return [id, c.volume.value, c.pan.value, c.channelCount, c.solo, c.mute];
+    }),
+  });
+
+  it('one-shot build equals incremental build for the same final state', () => {
+    const oneShot = new MixerGraph(Tone.Destination as any, ctx);
+    oneShot.sync(state);
+    const oneShotFp = fingerprint(oneShot);
+
+    rec.counter = 0; rec.edges = []; rec.nodes.clear();
+    const incremental = new MixerGraph(Tone.Destination as any, ctx);
+    incremental.sync({ tracks: [state.tracks[0]], buses: [], masterInserts: [] });
+    incremental.sync({ tracks: state.tracks, buses: [], masterInserts: [] });
+    incremental.sync({ tracks: state.tracks, buses: state.buses, masterInserts: [] });
+    incremental.sync(state);
+    const incrementalFp = fingerprint(incremental);
+
+    expect(incrementalFp).toEqual(oneShotFp);
+  });
+});

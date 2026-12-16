@@ -5,7 +5,7 @@ import * as Tone from 'tone';
 import { Dropdown } from '../ui/Dropdown';
 import toast from 'react-hot-toast';
 import { createExportPlan } from '../../lib/exportPlan';
-import { createTrackMixSettings } from '../../lib/mixSettings';
+import { MixerGraph } from '../../lib/mixGraph';
 import { createInstrument } from '../../lib/instruments';
 import { buildMidiBlob } from '../../lib/midiExport';
 
@@ -71,7 +71,7 @@ function audioBufferToWav(buffer: AudioBuffer) {
 
 export function ExportModal() {
   const titleId = React.useId();
-  const { exportModalOpen, setExportModalOpen, clips, tracks, bpm, timeSignature, masterVolume, loopStart, loopEnd, activeArrangementId, projectName } = useDAWStore();
+  const { exportModalOpen, setExportModalOpen, clips, tracks, buses, masterInserts, bpm, timeSignature, masterVolume, loopStart, loopEnd, activeArrangementId, projectName } = useDAWStore();
   const activeClips = clips.filter(clip => clip.arrangementId === activeArrangementId);
   
   const [format, setFormat] = useState('wav');
@@ -136,55 +136,43 @@ export function ExportModal() {
 
         // Tone.Destination / Tone.Transport are singletons bound to the live
         // context; inside Offline we must use the offline context's own nodes.
+        // The same MixerGraph builds the live mix, so topology/params match exactly.
         const renderedToneBuffer = await Tone.Offline(async ({ transport, destination }) => {
              transport.bpm.value = bpm;
-             destination.volume.value = masterVolume === 0 ? -Infinity : 20 * Math.log10(masterVolume);
              Tone.getContext().lookAhead = 0;
 
-             const limiter = new Tone.Limiter(-1);
-             limiter.connect(destination);
+             const mixer = new MixerGraph(destination, { sampleRate: plan.sampleRate, bpm, isOffline: true });
+             mixer.sync({ tracks, buses, masterInserts });
+             mixer.setMasterVolume(masterVolume);
 
              const synths = new Map();
-             const channels = new Map();
              const players = new Map();
 
              for (const track of tracks) {
-                 const mix = createTrackMixSettings(track);
-                 const channel = new Tone.Channel();
-                 channel.volume.value = mix.volumeDb;
-                 channel.pan.value = mix.pan;
-                 channel.mute = mix.muted;
-                 channel.solo = mix.solo;
-
-                 const reverb = new Tone.Reverb(2);
-                 const delay = new Tone.FeedbackDelay("8n", 0.3);
-                 await reverb.ready;
-                 reverb.wet.value = mix.reverbWet;
-                 delay.wet.value = mix.delayWet;
-                 channel.chain(delay, reverb, limiter);
-
-                 channels.set(track.id, channel);
-
-                 if (track.type === 'midi') {
-                     const synth = createInstrument(track);
-                     synth.connect(channel);
-                     synths.set(track.id, synth);
-                 }
+                 if (track.type !== 'midi') continue;
+                 const input = mixer.getTrackInput(track.id);
+                 if (!input) continue;
+                 const synth = createInstrument(track);
+                 synth.connect(input);
+                 synths.set(track.id, synth);
              }
 
              const beatTime = 60 / bpm;
-             
-             // Pre-load audio buffers for audio tracks
+
+             // Pre-load audio buffers for audio tracks (no lazy node creation:
+             // Tone.Offline restores the live context before rendering).
              const audioClips = renderClips.filter(c => c.type === 'audio' && c.bufferUrl);
              for (const clip of audioClips) {
-                 const channel = channels.get(clip.trackId);
-                 if (channel) {
+                 const input = mixer.getTrackInput(clip.trackId);
+                 if (input) {
                      const player = new Tone.Player({ url: clip.bufferUrl! });
                      await player.load(clip.bufferUrl!);
-                     player.connect(channel);
+                     player.connect(input);
                      players.set(clip.id, player);
                  }
              }
+
+             await mixer.ready();
 
              for (const clip of renderClips) {
                  const relativeClipStartBeat = Math.max(0, clip.start - plan.startBeat);

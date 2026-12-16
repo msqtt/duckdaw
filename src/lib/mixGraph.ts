@@ -1,0 +1,349 @@
+import * as Tone from 'tone';
+import type { Bus, EffectInstanceData, Track } from '../store/dawStore';
+import { MASTER_BUS_ID } from '../store/dawStore';
+import { getEffectPlugin } from './plugins/registry';
+import { resolveParams } from './plugins/params';
+import type { EffectInstance, PluginContext } from './plugins/types';
+import { createBusMixSettings, createTrackMixSettings, levelToDb, resolveAudibility, resolveRouting } from './mixSettings';
+
+export interface MixerState {
+  tracks: Track[];
+  buses: Bus[];
+  masterInserts: EffectInstanceData[];
+}
+
+interface InsertChain {
+  input: Tone.Gain;
+  output: Tone.Gain;
+  ready: Promise<void>;
+  structureSig: string;
+  apply: (fx: EffectInstanceData[]) => void;
+  dispose: () => void;
+}
+
+const structureSignature = (fx: EffectInstanceData[]) =>
+  JSON.stringify(fx.map(effect => [effect.id, effect.pluginId, effect.bypass]));
+
+// Sync insert rack: input Gain -> effect chain -> output Gain. Unknown plugins are
+// dropped here (not at validation) so a missing third-party plugin never throws.
+export function buildInsertChain(fx: EffectInstanceData[], ctx: PluginContext): InsertChain {
+  const input = new Tone.Gain(1);
+  const output = new Tone.Gain(1);
+  const instances = new Map<string, EffectInstance>();
+  const readies: Promise<void>[] = [];
+  let cursor: Tone.ToneAudioNode = input;
+
+  for (const effect of fx) {
+    const plugin = getEffectPlugin(effect.pluginId);
+    if (!plugin) continue;
+    const instance = plugin.create(ctx);
+    const resolved = resolveParams(plugin.params, effect.params);
+    for (const [key, value] of Object.entries(resolved)) instance.setParam(key, value);
+    instance.setBypass(effect.bypass);
+    cursor.connect(instance.input as Tone.ToneAudioNode);
+    cursor = instance.output as Tone.ToneAudioNode;
+    instances.set(effect.id, instance);
+    if (instance.ready) readies.push(instance.ready);
+  }
+  cursor.connect(output);
+
+  return {
+    input,
+    output,
+    ready: Promise.all(readies).then(() => undefined),
+    structureSig: structureSignature(fx),
+    apply: (next) => {
+      for (const effect of next) {
+        const instance = instances.get(effect.id);
+        const plugin = getEffectPlugin(effect.pluginId);
+        if (!instance || !plugin) continue;
+        const resolved = resolveParams(plugin.params, effect.params);
+        for (const [key, value] of Object.entries(resolved)) instance.setParam(key, value);
+        instance.setBypass(effect.bypass);
+      }
+    },
+    dispose: () => {
+      for (const instance of instances.values()) instance.dispose();
+      input.dispose();
+      output.dispose();
+    },
+  };
+}
+
+interface SendTap {
+  gain: Tone.Gain;
+  source: Tone.ToneAudioNode;
+  target: Tone.ToneAudioNode;
+  pre: boolean;
+  busId: string;
+}
+
+interface TrackStrip {
+  input: Tone.Gain;
+  channel: Tone.Channel;
+  meter: Tone.Meter;
+  inserts: InsertChain;
+  sends: Map<string, SendTap>;
+  outputId: string;
+  outputNode: Tone.ToneAudioNode | null;
+  sendSig: string;
+}
+
+interface BusStrip {
+  input: Tone.Gain;
+  channel: Tone.Channel;
+  meter: Tone.Meter;
+  inserts: InsertChain;
+  outputId: string;
+  outputNode: Tone.ToneAudioNode | null;
+}
+
+interface MasterStrip {
+  input: Tone.Gain;
+  inserts: InsertChain;
+  compressor: Tone.Compressor;
+  limiter: Tone.Limiter;
+  meter: Tone.Meter;
+}
+
+// One mixing graph shared by the live engine and the offline renderer so topology
+// and parameters are identical (spec §7.2). Builders are synchronous; ready
+// aggregates reverb IR generation for the offline renderer to await before start.
+export class MixerGraph {
+  private tracks = new Map<string, TrackStrip>();
+  private buses = new Map<string, BusStrip>();
+  private master: MasterStrip | null = null;
+  private readonly dest: Tone.ToneAudioNode;
+  private readonly ctx: PluginContext;
+
+  constructor(dest: Tone.ToneAudioNode, ctx: PluginContext) {
+    this.dest = dest;
+    this.ctx = ctx;
+  }
+
+  private inputOf(id: string): Tone.ToneAudioNode {
+    if (id === MASTER_BUS_ID) return this.master!.input;
+    return this.buses.get(id)?.input ?? this.master!.input;
+  }
+
+  private ensureMaster(masterInserts: EffectInstanceData[]) {
+    if (!this.master) {
+      const input = new Tone.Gain(1);
+      const inserts = buildInsertChain(masterInserts, this.ctx);
+      // Glue compressor catches summed-bus peaks the -1dB limiter (3ms attack)
+      // would miss; headroom keeps the master from clipping.
+      const compressor = new Tone.Compressor({ threshold: -18, ratio: 4, attack: 0.003, release: 0.25 });
+      const limiter = new Tone.Limiter(-1);
+      const meter = new Tone.Meter();
+      input.connect(inserts.input);
+      inserts.output.connect(compressor);
+      compressor.connect(limiter);
+      limiter.connect(this.dest);
+      limiter.connect(meter);
+      this.master = { input, inserts, compressor, limiter, meter };
+    } else if (this.master.inserts.structureSig !== structureSignature(masterInserts)) {
+      this.master.inserts.dispose();
+      this.master.input.disconnect();
+      const inserts = buildInsertChain(masterInserts, this.ctx);
+      this.master.input.connect(inserts.input);
+      inserts.output.connect(this.master.compressor);
+      this.master.inserts = inserts;
+    } else {
+      this.master.inserts.apply(masterInserts);
+    }
+  }
+
+  private ensureBus(bus: Bus) {
+    let strip = this.buses.get(bus.id);
+    if (!strip) {
+      const input = new Tone.Gain(1);
+      const channel = new Tone.Channel({ channelCount: 2 });
+      channel.solo = true;
+      const meter = new Tone.Meter();
+      const inserts = buildInsertChain(bus.insertEffects, this.ctx);
+      input.connect(inserts.input);
+      inserts.output.connect(channel);
+      channel.connect(meter);
+      strip = { input, channel, meter, inserts, outputId: '', outputNode: null };
+      this.buses.set(bus.id, strip);
+    } else if (strip.inserts.structureSig !== structureSignature(bus.insertEffects)) {
+      strip.inserts.dispose();
+      strip.input.disconnect();
+      strip.inserts = buildInsertChain(bus.insertEffects, this.ctx);
+      strip.input.connect(strip.inserts.input);
+      strip.inserts.output.connect(strip.channel);
+    } else {
+      strip.inserts.apply(bus.insertEffects);
+    }
+    return strip;
+  }
+
+  private ensureTrack(track: Track) {
+    let strip = this.tracks.get(track.id);
+    const fx = track.insertEffects ?? [];
+    if (!strip) {
+      const input = new Tone.Gain(1);
+      const channel = new Tone.Channel({ channelCount: 2 });
+      channel.solo = true;
+      const meter = new Tone.Meter();
+      const inserts = buildInsertChain(fx, this.ctx);
+      input.connect(inserts.input);
+      inserts.output.connect(channel);
+      channel.connect(meter);
+      strip = { input, channel, meter, inserts, sends: new Map(), outputId: '', outputNode: null, sendSig: '' };
+      this.tracks.set(track.id, strip);
+    } else if (strip.inserts.structureSig !== structureSignature(fx)) {
+      strip.inserts.dispose();
+      strip.input.disconnect();
+      strip.inserts = buildInsertChain(fx, this.ctx);
+      strip.input.connect(strip.inserts.input);
+      strip.inserts.output.connect(strip.channel);
+    } else {
+      strip.inserts.apply(fx);
+    }
+    return strip;
+  }
+
+  private wireOutput(strip: TrackStrip | BusStrip, outputId: string) {
+    if (strip.outputId === outputId) return;
+    const target = this.inputOf(outputId);
+    if (strip.outputNode && !strip.outputNode.disposed) strip.meter.disconnect(strip.outputNode);
+    strip.meter.connect(target);
+    strip.outputId = outputId;
+    strip.outputNode = target;
+  }
+
+  private clearSends(strip: TrackStrip) {
+    for (const tap of strip.sends.values()) {
+      tap.source.disconnect(tap.gain);
+      tap.gain.disconnect(tap.target);
+      tap.gain.dispose();
+    }
+    strip.sends.clear();
+  }
+
+  private reconcileSends(track: Track, strip: TrackStrip, audible: boolean) {
+    const legacy: { id: string; busId: string; level: number; preFader: boolean }[] = [];
+    if ((track.reverb ?? 0) > 0 && this.buses.has('bus-reverb')) legacy.push({ id: '__reverb', busId: 'bus-reverb', level: track.reverb ?? 0, preFader: false });
+    if ((track.delay ?? 0) > 0 && this.buses.has('bus-delay')) legacy.push({ id: '__delay', busId: 'bus-delay', level: track.delay ?? 0, preFader: false });
+    const sends = [...(track.sends ?? []), ...legacy];
+    const sig = JSON.stringify(sends.map(send => [send.id, send.busId, send.level, send.preFader])) + `|${audible}`;
+    if (strip.sendSig === sig) return;
+    this.clearSends(strip);
+    for (const send of sends) {
+      if (!this.buses.has(send.busId)) continue;
+      const gain = new Tone.Gain(1);
+      const source: Tone.OutputNode = send.preFader ? strip.input : strip.channel;
+      const target = this.inputOf(send.busId);
+      // Pre-fader taps bypass the channel, so gate them by audibility ourselves;
+      // post-fader taps inherit the channel's mute/solo/fader.
+      gain.gain.value = send.preFader ? (audible ? levelToDb(send.level) : -Infinity) : levelToDb(send.level);
+      source.connect(gain);
+      gain.connect(target);
+      strip.sends.set(send.id, { gain, source, target, pre: send.preFader, busId: send.busId });
+    }
+    strip.sendSig = sig;
+  }
+
+  sync(state: MixerState) {
+    const { tracks, buses, masterInserts } = state;
+    const routing = resolveRouting(tracks, buses);
+    const audibility = resolveAudibility(tracks, buses);
+    const trackIds = new Set(tracks.map(track => track.id));
+    const busIds = new Set(buses.map(bus => bus.id));
+
+    for (const [id, strip] of this.tracks) {
+      if (trackIds.has(id)) continue;
+      this.clearSends(strip);
+      strip.inserts.dispose();
+      strip.input.dispose();
+      strip.channel.dispose();
+      strip.meter.dispose();
+      this.tracks.delete(id);
+    }
+    for (const [id, strip] of this.buses) {
+      if (busIds.has(id)) continue;
+      strip.inserts.dispose();
+      strip.input.dispose();
+      strip.channel.dispose();
+      strip.meter.dispose();
+      this.buses.delete(id);
+    }
+
+    this.ensureMaster(masterInserts);
+    for (const bus of buses) this.ensureBus(bus);
+    for (const track of tracks) this.ensureTrack(track);
+
+    for (const bus of buses) {
+      const strip = this.buses.get(bus.id)!;
+      const mix = createBusMixSettings(bus);
+      const audible = audibility.get(bus.id) ?? true;
+      strip.channel.volume.value = audible ? mix.volumeDb : -Infinity;
+      strip.channel.pan.value = mix.pan;
+      this.wireOutput(strip, routing.get(bus.id) ?? MASTER_BUS_ID);
+    }
+    for (const track of tracks) {
+      const strip = this.tracks.get(track.id)!;
+      const mix = createTrackMixSettings(track);
+      const audible = audibility.get(track.id) ?? true;
+      strip.channel.volume.value = audible ? mix.volumeDb : -Infinity;
+      strip.channel.pan.value = mix.pan;
+      this.wireOutput(strip, routing.get(track.id) ?? MASTER_BUS_ID);
+      this.reconcileSends(track, strip, audible);
+    }
+  }
+
+  getTrackInput(trackId: string): Tone.InputNode | undefined {
+    return this.tracks.get(trackId)?.input;
+  }
+
+  getMeter(trackId: string): Tone.Meter | undefined {
+    return this.tracks.get(trackId)?.meter;
+  }
+
+  getBusMeter(busId: string): Tone.Meter | undefined {
+    return this.buses.get(busId)?.meter;
+  }
+
+  get masterMeter(): Tone.Meter | null {
+    return this.master?.meter ?? null;
+  }
+
+  setMasterVolume(volume: number) {
+    (this.dest as unknown as { volume: { value: number } }).volume.value = levelToDb(volume);
+  }
+
+  ready(): Promise<void> {
+    const readies: Promise<void>[] = [];
+    if (this.master) readies.push(this.master.inserts.ready);
+    for (const strip of this.tracks.values()) readies.push(strip.inserts.ready);
+    for (const strip of this.buses.values()) readies.push(strip.inserts.ready);
+    return Promise.all(readies).then(() => undefined);
+  }
+
+  dispose() {
+    for (const strip of this.tracks.values()) {
+      this.clearSends(strip);
+      strip.inserts.dispose();
+      strip.input.dispose();
+      strip.channel.dispose();
+      strip.meter.dispose();
+    }
+    for (const strip of this.buses.values()) {
+      strip.inserts.dispose();
+      strip.input.dispose();
+      strip.channel.dispose();
+      strip.meter.dispose();
+    }
+    if (this.master) {
+      this.master.inserts.dispose();
+      this.master.input.dispose();
+      this.master.compressor.dispose();
+      this.master.limiter.dispose();
+      this.master.meter.dispose();
+    }
+    this.tracks.clear();
+    this.buses.clear();
+    this.master = null;
+  }
+}
