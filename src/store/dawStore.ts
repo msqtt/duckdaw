@@ -47,7 +47,7 @@ export interface Track {
   isMuted: boolean;
   isSolo: boolean;
   instrument?: InstrumentType; // for midi
-  instrumentParams?: Record<string, string | number>; // per-instrument macros (e.g. growl lfoRate/cutoff/drive)
+  instrumentParams?: Record<string, string | number | boolean>; // per-instrument plugin params (e.g. growl lfoRate/cutoff/drive)
   color: string;
   // new FX and synth props
   reverb: number; // 0-1 send

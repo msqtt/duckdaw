@@ -1,0 +1,81 @@
+import type * as Tone from 'tone';
+import type { EnvConfig, Track } from '../../store/dawStore';
+
+export type ParamType = 'float' | 'int' | 'enum' | 'bool';
+export type ParamTaper = 'linear' | 'log';
+export type ParamValue = number | string | boolean;
+export type ParamValues = Record<string, ParamValue>;
+
+export interface ParamOption {
+  value: string | number;
+  label: string;
+}
+
+// Declarative parameter description. The registry-driven UI (ParamControl) and
+// the engine both read this, so a third-party plugin gets a parameter editor for
+// free just by describing its params.
+export interface ParamSpec {
+  key: string;
+  label: string;
+  type: ParamType;
+  default: ParamValue;
+  min?: number;
+  max?: number;
+  step?: number;
+  options?: ParamOption[];
+  unit?: string;
+  group?: string;
+  taper?: ParamTaper;
+}
+
+// Passed to every plugin factory so the same code builds identically under the
+// live context and Tone.Offline (spec §7.2 parity).
+export interface PluginContext {
+  sampleRate: number;
+  bpm: number;
+  isOffline: boolean;
+}
+
+export type InstrumentTrack = Pick<Track, 'instrument' | 'env' | 'instrumentParams'>;
+
+// The playable voice contract. Matches the legacy Instrument interface so the
+// live engine and offline renderer keep their call sites unchanged.
+export interface InstrumentInstance {
+  triggerAttackRelease(note: string, duration: number | string, time?: number, velocity?: number): void;
+  connect(destination: Tone.InputNode): this;
+  toDestination(): this;
+  readonly volume: Tone.Param<'decibels'>;
+  dispose(): void;
+  setEnvelope?(env: EnvConfig): void;
+  setParam?(key: string, value: ParamValue): void;
+}
+
+export interface InstrumentPlugin {
+  id: string;
+  name: string;
+  category: string;
+  version: number;
+  params: ParamSpec[];
+  create(track: InstrumentTrack, ctx: PluginContext): InstrumentInstance;
+}
+
+// A mixing effect: a node with a stable input/output pair so it can be chained
+// in an insert rack. bypass must keep reverb/delay tails ringing (disconnect the
+// input, not the output).
+export interface EffectInstance {
+  input: Tone.InputNode;
+  output: Tone.OutputNode;
+  setParam(key: string, value: ParamValue): void;
+  setBypass(on: boolean): void;
+  dispose(): void;
+  ready?: Promise<void>;
+}
+
+export interface EffectPlugin {
+  id: string;
+  name: string;
+  category: string;
+  version: number;
+  params: ParamSpec[];
+  create(ctx: PluginContext): EffectInstance;
+}

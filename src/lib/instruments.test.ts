@@ -20,6 +20,8 @@ vi.mock('tone', () => {
     MembraneSynth,
     Filter: class extends Base { Q = { value: 0 }; },
     Volume: class extends Base { volume = { value: 0 }; },
+    getContext: () => ({ sampleRate: 44100 }),
+    Transport: { bpm: { value: 120 } },
   };
 });
 

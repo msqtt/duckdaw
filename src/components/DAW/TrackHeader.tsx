@@ -1,8 +1,11 @@
 import React, { useState } from 'react';
 import { useDAWStore, Track, InstrumentType } from '../../store/dawStore';
-import { Volume2, VolumeX, Headphones, Music, Mic, Trash2, Edit2 } from 'lucide-react';
+import { Volume2, VolumeX, Headphones, Music, Mic, Trash2, Edit2, SlidersHorizontal } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { Dropdown } from '../ui/Dropdown';
+import { listInstrumentPlugins } from '../../lib/plugins/registry';
+import '../../lib/plugins/builtins';
+import { SynthEditor } from './SynthEditor';
 
 export let currentDragTrackSourceIndex: number | null = null;
 export function setTrackDragSource(val: any) { currentDragTrackSourceIndex = val; }
@@ -21,6 +24,7 @@ function TrackHeaderComponent({ track, index, onDeletePrompt, dragTargetIndex, s
   const [isEditing, setIsEditing] = useState(false);
   const [nameInput, setNameInput] = useState(track.name);
   const [canDrag, setCanDrag] = useState(true);
+  const [synthOpen, setSynthOpen] = useState(false);
 
   return (
     <div 
@@ -124,16 +128,7 @@ function TrackHeaderComponent({ track, index, onDeletePrompt, dragTargetIndex, s
                 onClick={(e) => e.stopPropagation()}
               >
                 <Dropdown
-                  options={[
-                    { value: 'synth', label: 'Synth' },
-                    { value: 'piano', label: 'Piano' },
-                    { value: 'bass', label: 'Bass' },
-                    { value: 'drum', label: 'Drums' },
-                    { value: 'supersaw', label: 'Supersaw' },
-                    { value: 'growl', label: 'Growl Bass' },
-                    { value: 'pluck', label: 'Pluck' },
-                    { value: 'pad', label: 'Pad' }
-                  ]}
+                  options={listInstrumentPlugins().map(plugin => ({ value: plugin.id, label: plugin.name }))}
                   value={track.instrument ?? 'synth'}
                   onChange={(val) => updateTrack(track.id, { instrument: val as InstrumentType, env: undefined })}
                   align="right"
@@ -180,7 +175,16 @@ function TrackHeaderComponent({ track, index, onDeletePrompt, dragTargetIndex, s
                 onTouchStart={() => setCanDrag(false)}
                 onTouchEnd={() => setCanDrag(true)}
             >
-                <button 
+                {track.type === 'midi' && (
+                  <button
+                    className="p-1 text-neutral-500 hover:text-emerald-500 dark:text-neutral-400 dark:hover:text-emerald-400 transition-colors"
+                    onClick={(e) => { e.stopPropagation(); setSynthOpen(true); }}
+                    title="Synth editor"
+                  >
+                    <SlidersHorizontal size={12} />
+                  </button>
+                )}
+                <button
                     className="p-1 text-neutral-500 hover:text-neutral-700 dark:text-neutral-400 dark:hover:text-neutral-200 transition-colors"
                     onClick={(e) => {
                         e.stopPropagation();
@@ -225,6 +229,7 @@ function TrackHeaderComponent({ track, index, onDeletePrompt, dragTargetIndex, s
                 {Math.round(track.volume * 100)}
             </span>
         </div>
+        {synthOpen && <SynthEditor track={track} onClose={() => setSynthOpen(false)} />}
     </div>
   );
 }

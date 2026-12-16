@@ -1,0 +1,166 @@
+import * as Tone from 'tone';
+import type { EnvConfig } from '../../../store/dawStore';
+import type { InstrumentInstance } from '../types';
+
+// Shared voice primitives for instrument plugins. Built from Tone primitives
+// inside the caller's context so the same code runs live and under Tone.Offline.
+export class PolyInstrument implements InstrumentInstance {
+  private nodes: Tone.ToneAudioNode[];
+  private out: Tone.Volume;
+
+  constructor(
+    private poly: Tone.PolySynth,
+    output: Tone.ToneAudioNode = poly,
+    disposables: Tone.ToneAudioNode[] = [],
+    level = 1,
+  ) {
+    this.out = new Tone.Volume(level === 1 ? 0 : 20 * Math.log10(level));
+    output.connect(this.out);
+    this.nodes = [...new Set([poly, output, ...disposables, this.out])];
+  }
+
+  get volume() {
+    return this.out.volume;
+  }
+
+  triggerAttackRelease(note: string, duration: number | string, time?: number, velocity?: number) {
+    this.poly.triggerAttackRelease(note, duration, time, velocity);
+  }
+
+  connect(destination: Tone.InputNode) {
+    this.out.connect(destination);
+    return this;
+  }
+
+  toDestination() {
+    this.out.toDestination();
+    return this;
+  }
+
+  setEnvelope(env: EnvConfig) {
+    this.poly.set({ envelope: env });
+  }
+
+  dispose() {
+    for (const node of this.nodes) node.dispose();
+  }
+}
+
+interface DrumVoice {
+  trigger(duration: number | string, time: number | undefined, velocity: number): void;
+  nodes: Tone.ToneAudioNode[];
+}
+
+// NoiseSynth/MembraneSynth are monophonic Sources: restarting one at the exact
+// same scheduled time throws and aborts the whole transport tick (silencing
+// every other instrument). Micro-offset duplicate hits within a cluster, but
+// reset the baseline on loop wrap / seek-back so repeated bars stay in time.
+export function makeTrigger(fn: (duration: number | string, time: number | undefined, velocity: number) => void) {
+  let last = -Infinity;
+  return (duration: number | string, time: number | undefined, velocity: number) => {
+    let t = time;
+    if (t !== undefined) {
+      if (t <= last && t > last - 0.05) t = last + 0.0005;
+      last = t;
+    }
+    fn(duration, t, velocity);
+  };
+}
+
+// GM-ish drum map: the note selects the voice; each voice sounds at its own
+// canonical pitch (or no pitch for noise-based voices).
+export class DrumKit implements InstrumentInstance {
+  private voices = new Map<string, DrumVoice>();
+  private fallback: DrumVoice;
+  private output = new Tone.Volume(20 * Math.log10(0.9));
+
+  constructor() {
+    const membrane = (note: string, opts: ConstructorParameters<typeof Tone.MembraneSynth>[0], level: number): DrumVoice => {
+      const synth = new Tone.MembraneSynth(opts);
+      const gain = new Tone.Volume(20 * Math.log10(level));
+      synth.chain(gain, this.output);
+      return {
+        nodes: [synth, gain],
+        trigger: makeTrigger((duration, time, velocity) => synth.triggerAttackRelease(note, duration, time, velocity)),
+      };
+    };
+    const noise = (opts: ConstructorParameters<typeof Tone.NoiseSynth>[0], filterType: BiquadFilterType, frequency: number, Q: number, level: number): DrumVoice => {
+      const synth = new Tone.NoiseSynth(opts);
+      const filter = new Tone.Filter(frequency, filterType, -12);
+      filter.Q.value = Q;
+      const gain = new Tone.Volume(20 * Math.log10(level));
+      synth.chain(filter, gain, this.output);
+      return {
+        nodes: [synth, filter, gain],
+        trigger: makeTrigger((duration, time, velocity) => synth.triggerAttackRelease(duration, time, velocity)),
+      };
+    };
+
+    const kick = membrane('C1', {
+      pitchDecay: 0.03,
+      octaves: 5,
+      envelope: { attack: 0.001, decay: 0.32, sustain: 0, release: 0.08 },
+    }, 1.1);
+    const snareNoise = noise({ noise: { type: 'white' }, envelope: { attack: 0.001, decay: 0.14, sustain: 0, release: 0.05 } }, 'bandpass', 1800, 0.9, 0.7);
+    const snareBody = membrane('G2', { pitchDecay: 0.01, octaves: 1.2, envelope: { attack: 0.001, decay: 0.09, sustain: 0, release: 0.03 } }, 0.5);
+    const snare: DrumVoice = {
+      nodes: [...snareNoise.nodes, ...snareBody.nodes],
+      trigger: (duration, time, velocity) => {
+        snareNoise.trigger(duration, time, velocity);
+        snareBody.trigger(duration, time, velocity);
+      },
+    };
+    const clap = noise({ noise: { type: 'pink' }, envelope: { attack: 0.002, decay: 0.22, sustain: 0, release: 0.08 } }, 'bandpass', 1300, 1.6, 0.8);
+    const hatClosed = noise({ noise: { type: 'white' }, envelope: { attack: 0.001, decay: 0.045, sustain: 0, release: 0.02 } }, 'highpass', 7500, 0.7, 0.45);
+    const hatOpen = noise({ noise: { type: 'white' }, envelope: { attack: 0.001, decay: 0.32, sustain: 0, release: 0.1 } }, 'highpass', 6800, 0.7, 0.4);
+    const rim = membrane('C3', { pitchDecay: 0.004, octaves: 0.6, envelope: { attack: 0.001, decay: 0.035, sustain: 0, release: 0.02 } }, 0.6);
+    const tomLow = membrane('F2', { pitchDecay: 0.02, octaves: 1.6, envelope: { attack: 0.001, decay: 0.22, sustain: 0, release: 0.06 } }, 0.8);
+    const tomMid = membrane('A2', { pitchDecay: 0.02, octaves: 1.6, envelope: { attack: 0.001, decay: 0.2, sustain: 0, release: 0.06 } }, 0.8);
+    const tomHigh = membrane('C3', { pitchDecay: 0.02, octaves: 1.6, envelope: { attack: 0.001, decay: 0.18, sustain: 0, release: 0.06 } }, 0.8);
+    const crash = noise({ noise: { type: 'white' }, envelope: { attack: 0.002, decay: 1.1, sustain: 0, release: 0.4 } }, 'highpass', 5200, 0.6, 0.35);
+    const ride = noise({ noise: { type: 'white' }, envelope: { attack: 0.001, decay: 0.45, sustain: 0, release: 0.15 } }, 'bandpass', 6200, 1.2, 0.35);
+
+    this.voices.set('B1', kick);
+    this.voices.set('C2', kick);
+    this.voices.set('C#2', rim);
+    this.voices.set('D2', snare);
+    this.voices.set('D#2', clap);
+    this.voices.set('E2', snare);
+    this.voices.set('F2', tomLow);
+    this.voices.set('F#2', hatClosed);
+    this.voices.set('G2', tomLow);
+    this.voices.set('G#2', hatClosed);
+    this.voices.set('A2', tomMid);
+    this.voices.set('A#2', hatOpen);
+    this.voices.set('B2', tomMid);
+    this.voices.set('C3', tomHigh);
+    this.voices.set('C#3', crash);
+    this.voices.set('D3', tomHigh);
+    this.voices.set('D#3', ride);
+    this.fallback = hatClosed;
+  }
+
+  triggerAttackRelease(note: string, duration: number | string, time?: number, velocity = 0.8) {
+    (this.voices.get(note) ?? this.fallback).trigger(duration, time, velocity);
+  }
+
+  get volume() {
+    return this.output.volume;
+  }
+
+  connect(destination: Tone.InputNode) {
+    this.output.connect(destination);
+    return this;
+  }
+
+  toDestination() {
+    this.output.toDestination();
+    return this;
+  }
+
+  dispose() {
+    for (const voice of this.voices.values()) voice.nodes.forEach(node => node.dispose());
+    this.voices.clear();
+    this.output.dispose();
+  }
+}
