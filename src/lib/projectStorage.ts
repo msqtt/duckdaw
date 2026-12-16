@@ -77,7 +77,7 @@ function assertSafeResourceName(name: unknown): asserts name is string {
   }
 }
 
-export const DUCKDAW_FORMAT_VERSION = '1.1.0';
+export const DUCKDAW_FORMAT_VERSION = '1.2.0';
 
 function extensionForAudioMime(mimeType: unknown): string {
   switch (typeof mimeType === 'string' ? mimeType.split(';')[0].toLowerCase() : '') {
@@ -186,6 +186,83 @@ function validateProjectData(project: any): void {
   if (masterVolume != null && (!Number.isFinite(masterVolume) || masterVolume < 0 || masterVolume > 1)) {
     throw new Error('Invalid DuckDAW master volume');
   }
+
+  validateMixGraph(project);
+}
+
+function validateEffectInstances(effects: unknown, label: string): void {
+  if (effects == null) return;
+  if (!Array.isArray(effects)) throw new Error(`Invalid DuckDAW ${label} inserts`);
+  const ids = new Set<string>();
+  for (const effect of effects) {
+    if (typeof effect?.id !== 'string' || effect.id.length === 0 || ids.has(effect.id)
+      || typeof effect.pluginId !== 'string' || effect.pluginId.length === 0
+      || typeof effect.bypass !== 'boolean'
+      || effect.params == null || typeof effect.params !== 'object' || Array.isArray(effect.params)) {
+      throw new Error(`Invalid DuckDAW ${label} effect instance`);
+    }
+    ids.add(effect.id);
+  }
+}
+
+function validateMixGraph(project: any): void {
+  const buses = Array.isArray(project.buses) ? project.buses : [];
+  const busIds = new Set<string>();
+  for (const bus of buses) {
+    if (typeof bus?.id !== 'string' || bus.id.length === 0 || busIds.has(bus.id) || bus.id === 'master'
+      || !Number.isFinite(bus.volume) || bus.volume < 0 || bus.volume > 1
+      || !Number.isFinite(bus.pan) || bus.pan < -1 || bus.pan > 1
+      || typeof bus.outputBus !== 'string') {
+      throw new Error('Invalid or duplicate DuckDAW bus');
+    }
+    busIds.add(bus.id);
+    validateEffectInstances(bus.insertEffects, 'bus');
+  }
+  for (const bus of buses) {
+    if (bus.outputBus !== 'master' && !busIds.has(bus.outputBus)) {
+      throw new Error('Invalid DuckDAW bus output reference');
+    }
+  }
+  validateEffectInstances(project.masterInserts, 'master');
+
+  for (const track of project.tracks) {
+    validateEffectInstances(track.insertEffects, 'track');
+    if (track.outputBus != null && track.outputBus !== 'master' && !busIds.has(track.outputBus)) {
+      throw new Error('Invalid DuckDAW track output reference');
+    }
+    if (track.sends == null) continue;
+    if (!Array.isArray(track.sends)) throw new Error('Invalid DuckDAW track sends');
+    const sendIds = new Set<string>();
+    for (const send of track.sends) {
+      if (typeof send?.id !== 'string' || send.id.length === 0 || sendIds.has(send.id)
+        || !busIds.has(send.busId)
+        || !Number.isFinite(send.level) || send.level < 0 || send.level > 1
+        || typeof send.preFader !== 'boolean') {
+        throw new Error('Invalid DuckDAW send or bus reference');
+      }
+      sendIds.add(send.id);
+    }
+  }
+}
+
+// Upgrade older persisted projects (pre-1.2) to the current mixing shape so
+// legacy files load with default buses and empty insert/send chains.
+export function migrateProject(project: any): any {
+  if (project == null || typeof project !== 'object') return project;
+  const buses = Array.isArray(project.buses) ? project.buses : createDefaultBuses();
+  const tracks = Array.isArray(project.tracks)
+    ? project.tracks.map((track: any) => ({
+        ...track,
+        insertEffects: Array.isArray(track.insertEffects) ? track.insertEffects : [],
+        sends: Array.isArray(track.sends) ? track.sends : [],
+      }))
+    : project.tracks;
+  return {
+    ...project,
+    tracks,
+    buses,
+    masterInserts: Array.isArray(project.masterInserts) ? project.masterInserts : [],
+  };
 }
 
 export function validatePersistedProjectState(project: Partial<PersistedProjectState>): void {
@@ -288,14 +365,11 @@ export async function createDuckDawPackage(
     master: {
       volume: store.masterVolume
     },
-    tracks: store.tracks.map(t => ({
-      ...t,
-      insertEffects: [],
-      sends: [],
-      automationLanes: []
-    })),
+    tracks: store.tracks.map(t => ({ ...t })),
     clips: clips,
     markers: store.markers,
+    buses: store.buses,
+    masterInserts: store.masterInserts,
     automation: [],
     tempoTrack: [{ position: 0, bpm: store.bpm, curve: 'linear' }],
     arrangements,
@@ -352,6 +426,10 @@ export async function loadDuckDawPackage(file: File | Blob): Promise<ProjectPack
   if (project.transport?.bpm != null && manifest.bpm != null && project.transport.bpm !== manifest.bpm) {
     throw new Error('DuckDAW BPM metadata mismatch');
   }
+  const migrated = migrateProject(project);
+  project.tracks = migrated.tracks;
+  project.buses = migrated.buses;
+  project.masterInserts = migrated.masterInserts;
   validateProjectData(project);
 
   const declaredSampleSet = new Set(declaredSamples);

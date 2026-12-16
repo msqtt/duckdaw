@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { createDuckDawPackage, loadDuckDawPackage, validatePersistedProjectState } from './projectStorage';
+import { createDuckDawPackage, loadDuckDawPackage, validatePersistedProjectState, migrateProject } from './projectStorage';
 import JSZip from 'jszip';
 
 // Setup environment mocks for API used by storage
@@ -42,9 +42,17 @@ vi.mock('../store/dawStore', () => ({
       ],
       activeArrangementId: 'alternate',
       tracks: [
-        { id: 'track-1', name: 'Bass', type: 'midi', volume: 0.8, pan: 0 },
+        { id: 'track-1', name: 'Bass', type: 'midi', volume: 0.8, pan: 0,
+          insertEffects: [{ id: 't1-fx', pluginId: 'eq3', params: { low: 3 }, bypass: false }],
+          sends: [{ id: 't1-send', busId: 'bus-reverb', level: 0.4, preFader: true }],
+          outputBus: 'bus-delay' },
         { id: 'track-2', name: 'Audio', type: 'audio', volume: 0.8, pan: 0 }
       ],
+      buses: [
+        { id: 'bus-reverb', name: 'Reverb', volume: 0.8, pan: 0, isMuted: false, isSolo: false, color: '#8b5cf6', insertEffects: [{ id: 'fx-reverb', pluginId: 'reverb', params: { decay: 2, wet: 1 }, bypass: false }], outputBus: 'master' },
+        { id: 'bus-delay', name: 'Delay', volume: 0.8, pan: 0, isMuted: false, isSolo: false, color: '#0ea5e9', insertEffects: [{ id: 'fx-delay', pluginId: 'delay', params: { delayTime: '8n', feedback: 0.3, wet: 1 }, bypass: false }], outputBus: 'master' },
+      ],
+      masterInserts: [{ id: 'master-fx', pluginId: 'limiter', params: { threshold: -1 }, bypass: false }],
       clips: [
         { id: 'clip-1', trackId: 'track-1', arrangementId: 'main', start: 0, duration: 4, type: 'midi', notes: [] },
         { id: 'clip-2', trackId: 'track-2', arrangementId: 'main', start: 4, duration: 4, type: 'audio', bufferUrl: 'blob:http://localhost/fake-audio-blob.wav', mimeType: 'audio/webm' }
@@ -72,7 +80,7 @@ describe('Project Storage (DuckDAW format)', () => {
     
     const manifest = JSON.parse(manifestStr!);
     expect(manifest.format).toBe('duckdaw');
-    expect(manifest.version).toBe('1.1.0');
+    expect(manifest.version).toBe('1.2.0');
     expect(manifest.name).toBe('Test Project');
     expect(manifest.description).toBe('A test project');
 
@@ -80,7 +88,7 @@ describe('Project Storage (DuckDAW format)', () => {
     expect(projectStr).toBeDefined();
     
     const projectData = JSON.parse(projectStr!);
-    expect(projectData.meta.version).toBe('1.1.0');
+    expect(projectData.meta.version).toBe('1.2.0');
     expect(projectData.transport.bpm).toBe(125);
     expect(projectData.tracks.length).toBe(2);
     expect(projectData.tracks[0].name).toBe('Bass');
@@ -303,4 +311,51 @@ it('accepts a minimal valid legacy JSON project with migration defaults', () => 
       start: 0, duration: 4, notes: [],
     }],
   })).not.toThrow();
+});
+
+it('round-trips buses, master inserts, track inserts and sends', async () => {
+  const blob = await createDuckDawPackage('Mix Graph');
+  const pkg = await loadDuckDawPackage(blob);
+
+  expect(pkg.project.buses.map(b => b.id)).toEqual(['bus-reverb', 'bus-delay']);
+  expect(pkg.project.buses[0].insertEffects[0]).toMatchObject({ id: 'fx-reverb', pluginId: 'reverb', params: { decay: 2, wet: 1 } });
+  expect(pkg.project.masterInserts).toEqual([{ id: 'master-fx', pluginId: 'limiter', params: { threshold: -1 }, bypass: false }]);
+
+  const bass = pkg.project.tracks.find(t => t.id === 'track-1')!;
+  expect(bass.insertEffects).toEqual([{ id: 't1-fx', pluginId: 'eq3', params: { low: 3 }, bypass: false }]);
+  expect(bass.sends).toEqual([{ id: 't1-send', busId: 'bus-reverb', level: 0.4, preFader: true }]);
+  expect(bass.outputBus).toBe('bus-delay');
+});
+
+it('migrates a pre-1.2 project lacking buses and insert chains', () => {
+  const migrated = migrateProject({
+    tracks: [{ id: 't', name: 'T', type: 'midi', volume: 0.8, pan: 0 }],
+    clips: [],
+  });
+  expect(migrated.buses.map((b: any) => b.id)).toEqual(['bus-reverb', 'bus-delay']);
+  expect(migrated.masterInserts).toEqual([]);
+  expect(migrated.tracks[0].insertEffects).toEqual([]);
+  expect(migrated.tracks[0].sends).toEqual([]);
+});
+
+it('rejects a send that references a missing bus', async () => {
+  const blob = await createDuckDawPackage('Bad Send');
+  const zip = await JSZip.loadAsync(await blob.arrayBuffer());
+  const project = JSON.parse(await zip.file('project.json')!.async('text'));
+  project.tracks[0].sends = [{ id: 's', busId: 'bus-nope', level: 0.5, preFader: false }];
+  zip.file('project.json', JSON.stringify(project));
+
+  await expect(loadDuckDawPackage(await zip.generateAsync({ type: 'blob' })))
+    .rejects.toThrow(/send|bus reference/i);
+});
+
+it('rejects a bus output that references a missing bus', async () => {
+  const blob = await createDuckDawPackage('Bad Bus Output');
+  const zip = await JSZip.loadAsync(await blob.arrayBuffer());
+  const project = JSON.parse(await zip.file('project.json')!.async('text'));
+  project.buses[0].outputBus = 'bus-ghost';
+  zip.file('project.json', JSON.stringify(project));
+
+  await expect(loadDuckDawPackage(await zip.generateAsync({ type: 'blob' })))
+    .rejects.toThrow(/bus output reference/i);
 });
