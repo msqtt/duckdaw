@@ -62,6 +62,22 @@ interface DrumVoice {
   nodes: Tone.ToneAudioNode[];
 }
 
+// NoiseSynth/MembraneSynth are monophonic Sources: restarting one at the exact
+// same scheduled time throws and aborts the whole transport tick (silencing
+// every other instrument). Micro-offset duplicate hits within a cluster, but
+// reset the baseline on loop wrap / seek-back so repeated bars stay in time.
+function makeTrigger(fn: (duration: number | string, time: number | undefined, velocity: number) => void) {
+  let last = -Infinity;
+  return (duration: number | string, time: number | undefined, velocity: number) => {
+    let t = time;
+    if (t !== undefined) {
+      if (t <= last && t > last - 0.05) t = last + 0.0005;
+      last = t;
+    }
+    fn(duration, t, velocity);
+  };
+}
+
 // GM-ish drum map: the note selects the voice; each voice sounds at its own
 // canonical pitch (or no pitch for noise-based voices).
 class DrumKit implements Instrument {
@@ -76,7 +92,7 @@ class DrumKit implements Instrument {
       synth.chain(gain, this.output);
       return {
         nodes: [synth, gain],
-        trigger: (duration, time, velocity) => synth.triggerAttackRelease(note, duration, time, velocity),
+        trigger: makeTrigger((duration, time, velocity) => synth.triggerAttackRelease(note, duration, time, velocity)),
       };
     };
     const noise = (opts: ConstructorParameters<typeof Tone.NoiseSynth>[0], filterType: BiquadFilterType, frequency: number, Q: number, level: number): DrumVoice => {
@@ -87,7 +103,7 @@ class DrumKit implements Instrument {
       synth.chain(filter, gain, this.output);
       return {
         nodes: [synth, filter, gain],
-        trigger: (duration, time, velocity) => synth.triggerAttackRelease(duration, time, velocity),
+        trigger: makeTrigger((duration, time, velocity) => synth.triggerAttackRelease(duration, time, velocity)),
       };
     };
 

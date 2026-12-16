@@ -286,7 +286,11 @@ class AudioEngine {
         const trackId = clip.trackId;
         const part = new Tone.Part((time, value) => {
           // Look up lazily so instrument swaps don't leave parts firing into a disposed synth.
-          this.synths.get(trackId)?.triggerAttackRelease(value.note, value.duration, time, value.velocity);
+          // Isolate failures: one voice throwing must not abort the transport tick
+          // and silence every other instrument scheduled at the same time.
+          try {
+            this.synths.get(trackId)?.triggerAttackRelease(value.note, value.duration, time, value.velocity);
+          } catch { /* skip this event, keep the tick alive */ }
         }, events);
 
         part.start(startTime);
