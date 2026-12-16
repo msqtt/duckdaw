@@ -12,6 +12,18 @@ export interface MixerState {
   masterInserts: EffectInstanceData[];
 }
 
+// Tone's Limiter/Compressor use a soft knee and let dense, hot sums overshoot
+// 0 dBFS. A tanh soft-clipper is the final brickwall: WaveShaper clamps its input
+// to [-1,1] and tanh(2x) peaks at ~0.964, so the master can never hard-clip.
+const SOFT_CLIP_CURVE = (() => {
+  const curve = new Float32Array(2048);
+  for (let i = 0; i < curve.length; i++) {
+    const x = (i / (curve.length - 1)) * 2 - 1;
+    curve[i] = Math.tanh(2 * x);
+  }
+  return curve;
+})();
+
 interface InsertChain {
   input: Tone.Gain;
   output: Tone.Gain;
@@ -103,6 +115,8 @@ interface MasterStrip {
   inserts: InsertChain;
   compressor: Tone.Compressor;
   limiter: Tone.Limiter;
+  headroom: Tone.Gain;
+  softClip: Tone.WaveShaper;
   meter: Tone.Meter;
 }
 
@@ -134,13 +148,17 @@ export class MixerGraph {
       // would miss; headroom keeps the master from clipping.
       const compressor = new Tone.Compressor({ threshold: -18, ratio: 4, attack: 0.003, release: 0.25 });
       const limiter = new Tone.Limiter(-1);
+      const headroom = new Tone.Gain(0.7);
+      const softClip = new Tone.WaveShaper(SOFT_CLIP_CURVE);
       const meter = new Tone.Meter();
       input.connect(inserts.input);
       inserts.output.connect(compressor);
       compressor.connect(limiter);
-      limiter.connect(this.dest);
-      limiter.connect(meter);
-      this.master = { input, inserts, compressor, limiter, meter };
+      limiter.connect(headroom);
+      headroom.connect(softClip);
+      softClip.connect(this.dest);
+      softClip.connect(meter);
+      this.master = { input, inserts, compressor, limiter, headroom, softClip, meter };
     } else if (this.master.inserts.structureSig !== structureSignature(masterInserts)) {
       this.master.inserts.dispose();
       this.master.input.disconnect();
@@ -340,6 +358,8 @@ export class MixerGraph {
       this.master.input.dispose();
       this.master.compressor.dispose();
       this.master.limiter.dispose();
+      this.master.headroom.dispose();
+      this.master.softClip.dispose();
       this.master.meter.dispose();
     }
     this.tracks.clear();

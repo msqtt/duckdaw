@@ -39,8 +39,9 @@ vi.mock('tone', () => {
   class BitCrusher extends Rec { bits = p(); wet = p(); constructor(o?: any) { super('BitCrusher', o); } }
   class Filter extends Rec { frequency = p(); Q = p(); type = 'lowpass'; rolloff = -24; constructor(o?: any) { super('Filter', o); } }
   class Volume extends Rec { volume = p(); constructor(o?: any) { super('Volume', o); } }
+  class WaveShaper extends Rec { constructor(c?: any) { super('WaveShaper', c); } }
   return {
-    Channel, Gain, Meter, Compressor, Limiter, Reverb, FeedbackDelay, EQ3, Distortion, BitCrusher, Filter, Volume,
+    Channel, Gain, Meter, Compressor, Limiter, Reverb, FeedbackDelay, EQ3, Distortion, BitCrusher, Filter, Volume, WaveShaper,
     Destination: { __id: 'destination', volume: { value: 0 }, connect: vi.fn() },
     Transport: { bpm: { value: 120 } },
     getContext: () => ({ sampleRate: 44100 }),
@@ -83,12 +84,13 @@ describe('MixerGraph topology', () => {
     expect(channel.volume.value).toBe(-Infinity);
   });
 
-  it('routes master through a compressor and limiter', () => {
+  it('routes master through a compressor, limiter and soft-clipper', () => {
     const graph = new MixerGraph(Tone.Destination as any, ctx);
     graph.sync({ tracks: [track()], buses: [], masterInserts: [] });
     const edges = kindEdges();
     expect(edges).toContain('Compressor->Limiter');
-    expect(edges).toContain('Limiter->destination');
+    expect(edges).toContain('Gain->WaveShaper');
+    expect(edges).toContain('WaveShaper->destination');
   });
 
   it('keeps the track input node stable across insert changes (no instrument reconnect)', () => {

@@ -57,6 +57,7 @@ vi.mock('tone', () => {
     Distortion: class extends BaseNode { distortion = 0; wet = param(); },
     BitCrusher: class extends BaseNode { bits = param(); wet = param(); },
     Volume: class extends BaseNode { volume = param(); },
+    WaveShaper: class extends BaseNode {},
     Gain: class extends BaseNode { gain = { value: 1 }; },
     Filter: class extends BaseNode { Q = param(); frequency = param(); type = 'lowpass'; rolloff = -24; },
     LFO: class extends BaseNode { start() { return this; } },
