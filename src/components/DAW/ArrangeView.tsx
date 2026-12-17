@@ -113,6 +113,7 @@ export function ArrangeView() {
   const lanesRef = useRef<HTMLDivElement>(null);
   const sidebarRef = useRef<HTMLDivElement>(null);
   const rulerRef = useRef<HTMLDivElement>(null);
+  const lastTimelineScrollTop = useRef(0);
   const [viewport, setViewport] = useState({ scrollLeft: 0, width: 800 });
   const viewportState = useRef({ scrollLeft: 0, width: 800 });
   const barRange = visibleBarRange({ scrollLeft: viewport.scrollLeft, viewportWidth: viewport.width, pxPerBeat: PIXELS_PER_BEAT, signature: timeSignature, totalBeats });
@@ -374,6 +375,10 @@ export function ArrangeView() {
       if (e.button !== 0) return; // Only left click // <--- actually maybe we should skip right click context menu from here! Oh it's restricted to left click. Good.
       if (!containerRef.current) return;
       const rect = containerRef.current.getBoundingClientRect();
+      // Native scrollbar thumbs dispatch pointerdown to the scroll container; do not
+      // start a marquee or capture the pointer from them.
+      if (e.clientX - rect.left >= containerRef.current.clientWidth
+          || e.clientY - rect.top >= containerRef.current.clientHeight) return;
       const x = e.clientX - rect.left + containerRef.current.scrollLeft;
       const y = e.clientY - rect.top + containerRef.current.scrollTop;
       setMarquee({ xA: x, yA: y, xB: x, yB: y });
@@ -720,7 +725,11 @@ export function ArrangeView() {
         onPointerUp={handlePointerUp}
         onScroll={(e) => {
             const el = e.currentTarget;
-            syncVerticalScroll(el.scrollTop);
+            if (el.scrollTop !== lastTimelineScrollTop.current) {
+                lastTimelineScrollTop.current = el.scrollTop;
+                syncVerticalScroll(el.scrollTop);
+                lastTimelineScrollTop.current = el.scrollTop;
+            }
             const next = { scrollLeft: el.scrollLeft, width: el.clientWidth };
             viewportState.current = next;
             setViewport(next);

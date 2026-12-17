@@ -142,6 +142,12 @@ describe('cross-component compliance contracts', () => {
     expect(trackHeader).toContain('onDoubleClick={(e) =>');
   });
 
+  it('ignores scrollbar pointerdowns when starting an arrangement marquee', () => {
+    const arrange = source('../components/DAW/ArrangeView.tsx');
+    expect(arrange).toContain('containerRef.current.clientHeight) return');
+    expect(arrange).toContain('lastTimelineScrollTop');
+  });
+
   it('keeps useShallow selectors reference-stable to avoid infinite render loops', () => {
     const lanes = source('../components/DAW/AutomationLanes.tsx');
     expect(lanes).not.toContain('lanesCtx: {');
