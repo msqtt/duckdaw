@@ -122,6 +122,13 @@ describe('cross-component compliance contracts', () => {
     expect(pianoRoll).toContain('color-mix(in srgb, ${ghost.color} 70%, transparent)');
   });
 
+  it('keeps track headers and clip lanes vertically synchronized', () => {
+    const arrange = source('../components/DAW/ArrangeView.tsx');
+    expect(arrange).toContain('syncVerticalScroll');
+    expect(arrange).toContain('Math.min(Math.max(0, requestedTop), maxTimeline, maxSidebar)');
+    expect(arrange).toContain('<div className="h-20 shrink-0" aria-hidden="true" />');
+  });
+
   it('keeps useShallow selectors reference-stable to avoid infinite render loops', () => {
     const lanes = source('../components/DAW/AutomationLanes.tsx');
     expect(lanes).not.toContain('lanesCtx: {');

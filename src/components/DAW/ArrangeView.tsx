@@ -117,6 +117,17 @@ export function ArrangeView() {
   const viewportState = useRef({ scrollLeft: 0, width: 800 });
   const barRange = visibleBarRange({ scrollLeft: viewport.scrollLeft, viewportWidth: viewport.width, pxPerBeat: PIXELS_PER_BEAT, signature: timeSignature, totalBeats });
 
+  const syncVerticalScroll = (requestedTop: number) => {
+    const timeline = containerRef.current;
+    const sidebar = sidebarRef.current;
+    if (!timeline || !sidebar) return;
+    const maxTimeline = Math.max(0, timeline.scrollHeight - timeline.clientHeight);
+    const maxSidebar = Math.max(0, sidebar.scrollHeight - sidebar.clientHeight);
+    const top = Math.min(Math.max(0, requestedTop), maxTimeline, maxSidebar);
+    if (timeline.scrollTop !== top) timeline.scrollTop = top;
+    if (sidebar.scrollTop !== top) sidebar.scrollTop = top;
+  };
+
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -124,6 +135,7 @@ export function ArrangeView() {
       const next = { scrollLeft: el.scrollLeft, width: el.clientWidth };
       viewportState.current = next;
       setViewport(next);
+      syncVerticalScroll(el.scrollTop);
     };
     update();
     const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update) : null;
@@ -592,7 +604,7 @@ export function ArrangeView() {
          className={`flex-shrink-0 bg-neutral-50 dark:bg-neutral-900 border-neutral-300 dark:border-neutral-800 flex flex-col z-20 transition-all duration-300 ${sidebarCollapsed ? 'w-0 overflow-hidden border-r-0' : 'border-r'}`}
          style={{ width: sidebarCollapsed ? 0 : `${sidebarWidth}px`, opacity: sidebarCollapsed ? 0 : 1 }}
       >
-        <div className="h-8 border-b border-neutral-300 dark:border-neutral-800 bg-neutral-200 dark:bg-neutral-800/50 flex items-center px-4 justify-between">
+        <div className="h-8 shrink-0 border-b border-neutral-300 dark:border-neutral-800 bg-neutral-200 dark:bg-neutral-800/50 flex items-center px-4 justify-between">
             <span className="text-xs font-bold text-neutral-600 dark:text-neutral-400">TRACKS</span>
             <div className="flex gap-1 flex-shrink-0">
                 <Dropdown
@@ -622,9 +634,7 @@ export function ArrangeView() {
            className="flex-1 overflow-y-auto custom-scrollbar" 
            ref={sidebarRef}
            onScroll={(e) => {
-               if (containerRef.current) {
-                   containerRef.current.scrollTop = e.currentTarget.scrollTop;
-               }
+               syncVerticalScroll(e.currentTarget.scrollTop);
            }}
         >
           {tracks.map((t, index) => (
@@ -648,6 +658,7 @@ export function ArrangeView() {
                  </div>
                }
             />
+            <div className="h-20 shrink-0" aria-hidden="true" />
         </div>
       </div>
 
@@ -708,10 +719,9 @@ export function ArrangeView() {
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onScroll={(e) => {
-            if (sidebarRef.current) {
-                sidebarRef.current.scrollTop = e.currentTarget.scrollTop;
-            }
-            const next = { scrollLeft: e.currentTarget.scrollLeft, width: e.currentTarget.clientWidth };
+            const el = e.currentTarget;
+            syncVerticalScroll(el.scrollTop);
+            const next = { scrollLeft: el.scrollLeft, width: el.clientWidth };
             viewportState.current = next;
             setViewport(next);
         }}
@@ -732,7 +742,7 @@ export function ArrangeView() {
         {/* Timeline Ruler */}
         <div
           ref={rulerRef}
-          className="h-8 border-b border-neutral-300 dark:border-neutral-800 sticky top-0 z-40 flex text-xs text-neutral-500 overflow-visible cursor-crosshair bg-neutral-50 dark:bg-neutral-900"
+          className="h-8 shrink-0 border-b border-neutral-300 dark:border-neutral-800 sticky top-0 z-40 flex text-xs text-neutral-500 overflow-visible cursor-crosshair bg-neutral-50 dark:bg-neutral-900"
           style={{ width: `${totalBeats * PIXELS_PER_BEAT}px` }}
           onDoubleClick={(e) => {
               const rect = e.currentTarget.getBoundingClientRect();
