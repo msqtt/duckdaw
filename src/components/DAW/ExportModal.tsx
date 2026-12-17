@@ -476,6 +476,7 @@ export function ExportModal() {
                         />
                     </div>
 
+                    {format !== 'midi' && (
                     <div className="space-y-1.5">
                         <label className="text-xs font-bold text-neutral-500 uppercase">Sample Rate</label>
                         <Dropdown 
@@ -486,12 +487,13 @@ export function ExportModal() {
                             ]}
                             value={sampleRate}
                             onChange={v => setSampleRate(v as string)}
-                            disabled={status !== 'idle' || format === 'midi'}
+                            disabled={status !== 'idle'}
                             className="w-full"
                             align="left"
                             triggerClassName="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-md h-10 px-3 flex items-center justify-between text-sm text-neutral-800 dark:text-neutral-200 outline-none hover:border-emerald-500 transition-colors cursor-pointer"
                         />
                     </div>
+                    )}
 
                     {format === 'wav' && (
                       <div className="space-y-1.5">
@@ -533,6 +535,7 @@ export function ExportModal() {
                 </div>
 
                 <div className="flex flex-col gap-4">
+                    {format !== 'midi' && (
                     <div className="space-y-1.5">
                         <label className="text-xs font-bold text-neutral-500 uppercase">Export Region</label>
                         <Dropdown 
@@ -542,13 +545,15 @@ export function ExportModal() {
                             ]}
                             value={region}
                             onChange={v => setRegion(v as string)}
-                            disabled={status !== 'idle' || format === 'midi'}
+                            disabled={status !== 'idle'}
                             className="w-full"
                             align="left"
                             triggerClassName="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-md h-10 px-3 flex items-center justify-between text-sm text-neutral-800 dark:text-neutral-200 outline-none hover:border-emerald-500 transition-colors cursor-pointer"
                         />
                     </div>
+                    )}
 
+                    {format !== 'midi' && (
                     <div className="grid grid-cols-2 gap-3">
                       <div className="space-y-1.5">
                         <label className="text-xs font-bold text-neutral-500 uppercase" htmlFor="export-tail">Tail (s)</label>
@@ -560,7 +565,7 @@ export function ExportModal() {
                           step={0.5}
                           value={tailSeconds}
                           onChange={e => setTailSeconds(e.target.value)}
-                          disabled={status !== 'idle' || format === 'midi'}
+                          disabled={status !== 'idle'}
                           className="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-md h-10 px-3 text-sm text-neutral-800 dark:text-neutral-200 outline-none focus:border-emerald-500"
                         />
                       </div>
@@ -574,17 +579,18 @@ export function ExportModal() {
                           step={0.5}
                           value={preRollSeconds}
                           onChange={e => setPreRollSeconds(e.target.value)}
-                          disabled={status !== 'idle' || format === 'midi'}
+                          disabled={status !== 'idle'}
                           className="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-md h-10 px-3 text-sm text-neutral-800 dark:text-neutral-200 outline-none focus:border-emerald-500"
                         />
                       </div>
                     </div>
+                    )}
 
                     <div className="bg-neutral-100 dark:bg-neutral-800/50 rounded-md border border-neutral-200 dark:border-neutral-700 p-4 flex flex-col justify-center">
                          <div className="text-xs font-bold text-neutral-500 uppercase mb-2">Project Stats</div>
                          <div className="flex justify-between items-center text-sm mb-1">
                              <span className="text-neutral-600 dark:text-neutral-400">Total Length</span>
-                             <span className="font-mono text-neutral-900 dark:text-neutral-100">{(totalDurationSeconds + (Number(tailSeconds) || 0)).toFixed(2)}s</span>
+                             <span className="font-mono text-neutral-900 dark:text-neutral-100">{(totalDurationSeconds + (format === 'midi' ? 0 : (Number(tailSeconds) || 0))).toFixed(2)}s</span>
                          </div>
                          <div className="flex justify-between items-center text-sm mb-1">
                              <span className="text-neutral-600 dark:text-neutral-400">Active Tracks</span>
@@ -597,6 +603,12 @@ export function ExportModal() {
                     </div>
                 </div>
             </div>
+
+            {format === 'midi' && (
+              <div className="text-sm text-neutral-600 dark:text-neutral-400 bg-neutral-100 dark:bg-neutral-800/50 border border-neutral-200 dark:border-neutral-700 rounded-md p-4">
+                MIDI export contains tempo, time signature, track and note data only. Audio effects and mixing are not rendered.
+              </div>
+            )}
 
             {format !== 'midi' && (
               <div className="flex flex-wrap items-center gap-5 text-sm text-neutral-700 dark:text-neutral-300">
