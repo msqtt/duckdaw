@@ -8,6 +8,7 @@ import { SettingsModal } from './SettingsModal';
 import { ConfirmModal } from '../ui/ConfirmModal';
 import { PromptModal } from '../ui/PromptModal';
 import { Dropdown } from '../ui/Dropdown';
+import { SNAP_MODES, type SnapMode } from '../../lib/time';
 import { MasterVisualizer } from './MasterVisualizer';
 import { createNewProject, deleteTemplate, saveProject, openProject, getRecentProjects, openRecentProject, RecentProject, saveAsTemplate, getTemplates, openTemplate, ProjectTemplate } from '../../lib/projectStorage';
 import toast from 'react-hot-toast';
@@ -23,7 +24,7 @@ export function TopBar() {
     getTemplates().then(setTemplates).catch(error => toast.error(`Failed to load templates: ${error instanceof Error ? error.message : String(error)}`));
   }, []);
 
-  const { projectName, tracks, selectedTrackId, isDirty, isPlaying, isRecording, isMicRecording, toggleMicRecording, togglePlay, stop, toggleRecording, bpm, setBpm, timeSignature, setTimeSignature, snapToGrid, setSnapToGrid, snapGridSize, setSnapGridSize, bottomPanel, setBottomPanel, theme, toggleTheme, setExportModalOpen, isLooping, toggleLoop, metronomeOn, toggleMetronome, metronomeSound, setMetronomeSound, metronomeVolume, setMetronomeVolume, metronomeSubdivisions, setMetronomeSubdivisions, arrangements, activeArrangementId, setArrangement, addArrangement, deleteArrangement, undo: undoAction, redo: redoAction } = useDAWStore(useShallow(state => ({
+  const { projectName, tracks, selectedTrackId, isDirty, isPlaying, isRecording, isMicRecording, toggleMicRecording, togglePlay, stop, toggleRecording, bpm, setBpm, timeSignature, setTimeSignature, snapToGrid, setSnapToGrid, snapGridSize, setSnapGridSize, snapMode, setSnapMode, bottomPanel, setBottomPanel, theme, toggleTheme, setExportModalOpen, isLooping, toggleLoop, metronomeOn, toggleMetronome, metronomeSound, setMetronomeSound, metronomeVolume, setMetronomeVolume, metronomeSubdivisions, setMetronomeSubdivisions, arrangements, activeArrangementId, setArrangement, addArrangement, deleteArrangement, undo: undoAction, redo: redoAction } = useDAWStore(useShallow(state => ({
       projectName: state.projectName,
       tracks: state.tracks,
       selectedTrackId: state.selectedTrackId,
@@ -43,6 +44,8 @@ export function TopBar() {
       setSnapToGrid: state.setSnapToGrid,
       snapGridSize: state.snapGridSize,
       setSnapGridSize: state.setSnapGridSize,
+      snapMode: state.snapMode,
+      setSnapMode: state.setSnapMode,
       bottomPanel: state.bottomPanel,
       setBottomPanel: state.setBottomPanel,
       theme: state.theme,
@@ -146,18 +149,6 @@ export function TopBar() {
     { value: '12/8', label: '12/8' }
   ];
 
-  const gridSnapOptions = [
-    { value: 4, label: 'Bar' },
-    { value: 2, label: '1/2' },
-    { value: 1, label: '1/4' },
-    { value: 2/3, label: '1/4T' },
-    { value: 0.5, label: '1/8' },
-    { value: 1/3, label: '1/8T' },
-    { value: 0.25, label: '1/16' },
-    { value: 1/6, label: '1/16T' },
-    { value: 0.125, label: '1/32' },
-    { value: 1/12, label: '1/32T' }
-  ];
 
   return (
     <div className="h-14 bg-neutral-100 dark:bg-neutral-900 border-b border-neutral-300 dark:border-neutral-800 flex items-center justify-between px-3 text-neutral-700 dark:text-neutral-300 select-none overflow-x-auto overflow-y-hidden">
@@ -490,9 +481,9 @@ export function TopBar() {
                  Grid
              </button>
              <Dropdown
-               options={gridSnapOptions}
-               value={snapGridSize}
-               onChange={(val) => setSnapGridSize(parseFloat(val))}
+               options={SNAP_MODES}
+               value={snapMode}
+               onChange={(val) => setSnapMode(val as SnapMode)}
                triggerClassName="bg-transparent font-mono text-neutral-900 dark:text-white text-xs cursor-pointer hover:text-emerald-500 transition-colors focus:outline-none flex items-center gap-1"
              />
           </div>

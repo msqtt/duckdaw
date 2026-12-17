@@ -1,4 +1,5 @@
 import { createStore } from 'zustand/vanilla';
+import { resolveSnapBeats, type SnapMode } from '../lib/time';
 import { useStore } from 'zustand';
 import { temporal } from 'zundo';
 
@@ -132,6 +133,7 @@ export interface DAWState extends PersistedProjectState {
   theme: ThemeMode;
   isPlaying: boolean;
   snapGridSize: number;
+  snapMode: SnapMode;
   snapToGrid: boolean;
   selectedTrackId: string | null;
   selectedClipIds: string[];
@@ -155,6 +157,7 @@ export interface DAWState extends PersistedProjectState {
   setTimeSignature: (ts: [number, number]) => void;
   setZoom: (zoom: number) => void;
   setSnapGridSize: (size: number) => void;
+  setSnapMode: (mode: SnapMode) => void;
   setSnapToGrid: (snap: boolean) => void;
   togglePlay: () => void;
   stop: () => void;
@@ -285,6 +288,7 @@ export const dawStore = createStore<DAWState>()(
       isPlaying: false,
       isLooping: false,
       snapGridSize: 0.25,
+      snapMode: 'sixteenth' as SnapMode,
       snapToGrid: true,
       loopStart: 0,
       loopEnd: 16,
@@ -404,9 +408,10 @@ export const dawStore = createStore<DAWState>()(
       setDirty: (dirty) => set({ isDirty: dirty }),
 
       setBpm: (bpm) => set({ bpm, isDirty: true }),
-      setTimeSignature: (ts) => set({ timeSignature: ts, isDirty: true }),
+      setTimeSignature: (ts) => set(state => ({ timeSignature: ts, snapGridSize: state.snapMode === 'bar' ? resolveSnapBeats('bar', ts) : state.snapGridSize, isDirty: true })),
       setZoom: (zoom) => set({ zoom }),
       setSnapGridSize: (size) => set({ snapGridSize: size }),
+      setSnapMode: (mode) => set(state => ({ snapMode: mode, snapGridSize: resolveSnapBeats(mode, state.timeSignature) })),
       setSnapToGrid: (snap) => set({ snapToGrid: snap }),
       setBottomPanel: (panel) => set({ bottomPanel: panel }),
       setPanelHeight: (height) => set({ panelHeight: height }),

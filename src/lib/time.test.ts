@@ -26,3 +26,22 @@ describe('musical time conversion', () => {
     expect(transportPositionToBeats(expected, [...signature])).toBeCloseTo(beats);
   });
 });
+
+import { resolveSnapBeats } from './time';
+describe('snap resolution', () => {
+  it('resolves bar snap from the active time signature', () => {
+    expect(resolveSnapBeats('bar', [4, 4])).toBe(4);
+    expect(resolveSnapBeats('bar', [3, 4])).toBe(3);
+    expect(resolveSnapBeats('bar', [6, 8])).toBe(3);
+    expect(resolveSnapBeats('bar', [5, 4])).toBe(5);
+    expect(resolveSnapBeats('bar', [7, 8])).toBe(3.5);
+  });
+  it('resolves fixed note values identically across meters', () => {
+    for (const sig of [[4, 4], [3, 4], [6, 8]] as const) {
+      expect(resolveSnapBeats('quarter', [...sig])).toBe(1);
+      expect(resolveSnapBeats('eighth', [...sig])).toBe(0.5);
+      expect(resolveSnapBeats('sixteenth', [...sig])).toBe(0.25);
+      expect(resolveSnapBeats('sixteenthT', [...sig])).toBeCloseTo(1 / 6);
+    }
+  });
+});

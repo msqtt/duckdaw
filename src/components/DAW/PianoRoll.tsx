@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import * as Tone from 'tone';
 import { dawStore, useDAWStore, Clip, Note } from '../../store/dawStore';
 import { engine } from '../../lib/audioEngine';
+import { beatsPerBar, isBeatBoundary } from '../../lib/time';
 
 const NOTES = ['B', 'A#', 'A', 'G#', 'G', 'F#', 'F', 'E', 'D#', 'D', 'C#', 'C'];
 const OCTAVES = [6, 5, 4, 3, 2, 1]; // From top to bottom
@@ -23,7 +24,7 @@ const KEYS = generateKeys();
 import { useShallow } from 'zustand/react/shallow';
 
 export function PianoRoll() {
-  const { clips, tracks, selectedClipIds, updateClip, addNote, deleteNote, updateNote, bottomPanel, setBottomPanel, panelHeight, panelFullScreen, setPanelHeight, setPanelFullScreen, selectedNoteIds, selectNote, lastNoteDuration, setLastNoteDuration, quantizeSelectedNotes, snapGridSize } = useDAWStore(useShallow(state => ({
+  const { clips, tracks, selectedClipIds, updateClip, addNote, deleteNote, updateNote, bottomPanel, setBottomPanel, panelHeight, panelFullScreen, setPanelHeight, setPanelFullScreen, selectedNoteIds, selectNote, lastNoteDuration, setLastNoteDuration, quantizeSelectedNotes, snapGridSize, timeSignature } = useDAWStore(useShallow(state => ({
       clips: state.clips,
       tracks: state.tracks,
       selectedClipIds: state.selectedClipIds,
@@ -42,7 +43,8 @@ export function PianoRoll() {
       lastNoteDuration: state.lastNoteDuration,
       setLastNoteDuration: state.setLastNoteDuration,
       quantizeSelectedNotes: state.quantizeSelectedNotes,
-      snapGridSize: state.snapGridSize
+      snapGridSize: state.snapGridSize,
+      timeSignature: state.timeSignature
   })));
   const [clip, setClip] = useState<Clip | null>(null);
   const [clipTrackColor, setClipTrackColor] = useState<string>('#E2E8F0');
@@ -55,12 +57,15 @@ export function PianoRoll() {
 
   const VISUAL_SNAP = snapGridSize;
   const PIXELS_PER_BEAT = BEAT_WIDTH;
+  const BEATS_PER_BAR = beatsPerBar(timeSignature as [number, number]);
+  const BAR_WIDTH = PIXELS_PER_BEAT * BEATS_PER_BAR;
   const gridSVG = encodeURIComponent(`
-    <svg width="${PIXELS_PER_BEAT * 4}" height="${ROW_HEIGHT}" xmlns="http://www.w3.org/2000/svg">
-      <path d="M0 ${ROW_HEIGHT}L${PIXELS_PER_BEAT * 4} ${ROW_HEIGHT}M0 0v${ROW_HEIGHT}" stroke="rgba(128,128,128,0.3)" fill="none"/>
-      ${Array.from({ length: Math.round(4 / VISUAL_SNAP) - 1 }).map((_, i) => {
-        const x = (i + 1) * VISUAL_SNAP * PIXELS_PER_BEAT;
-        const isBeat = (i + 1) * VISUAL_SNAP % 1 < 0.001 || (i + 1) * VISUAL_SNAP % 1 > 0.999;
+    <svg width="${BAR_WIDTH}" height="${ROW_HEIGHT}" xmlns="http://www.w3.org/2000/svg">
+      <path d="M0 ${ROW_HEIGHT}L${BAR_WIDTH} ${ROW_HEIGHT}M0 0v${ROW_HEIGHT}" stroke="rgba(128,128,128,0.3)" fill="none"/>
+      ${Array.from({ length: Math.max(0, Math.round(BEATS_PER_BAR / VISUAL_SNAP) - 1) }).map((_, i) => {
+        const beats = (i + 1) * VISUAL_SNAP;
+        const x = beats * PIXELS_PER_BEAT;
+        const isBeat = isBeatBoundary(beats);
         return `<path d="M${x} 0v${ROW_HEIGHT}" stroke="rgba(128,128,128,${isBeat ? '0.15' : '0.05'})" stroke-dasharray="${isBeat ? '' : '1,3'}" fill="none"/>`;
       }).join('')}
     </svg>
