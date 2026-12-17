@@ -208,8 +208,12 @@ class AudioEngine {
   }
 
   stop() {
-    Tone.Transport.stop();
-    Tone.Transport.position = 0;
+    if (Tone.Transport.state !== 'stopped') {
+      Tone.Transport.stop();
+    }
+    if (Tone.Transport.ticks !== 0) {
+      Tone.Transport.position = 0;
+    }
     this.lastAutomationBeat = null;
     this.mixer.clearAutomationCache();
   }

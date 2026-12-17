@@ -65,6 +65,8 @@ vi.mock('tone', () => {
     Transport: {
       bpm: { value: 120 },
       timeSignature: [4, 4],
+      state: 'stopped',
+      ticks: 0,
       position: '0:0:0',
       loop: false,
       start: vi.fn(), pause: vi.fn(), stop: vi.fn(), cancel: vi.fn(),
@@ -86,8 +88,59 @@ vi.mock('tone', () => {
 });
 
 import { engine } from './audioEngine';
+import * as Tone from 'tone';
 import { createDefaultBuses } from '../store/dawStore';
 import type { Track } from '../store/dawStore';
+
+describe('AudioEngine transport stop', () => {
+  const transport = Tone.Transport as any;
+
+  it('does not re-dispatch a stop event when already stopped at the start', () => {
+    transport.state = 'stopped';
+    transport.ticks = 0;
+    transport.position = '0:0:0';
+    transport.stop.mockClear();
+
+    engine.stop();
+
+    expect(transport.stop).not.toHaveBeenCalled();
+    expect(transport.position).toBe('0:0:0');
+  });
+
+  it('stops once when running and makes a repeated stop a no-op', () => {
+    transport.state = 'started';
+    transport.ticks = 480;
+    transport.position = '0:2:2';
+    transport.stop.mockClear();
+    transport.stop.mockImplementation(() => {
+      transport.state = 'stopped';
+      transport.ticks = 0;
+      return transport;
+    });
+
+    engine.stop();
+    engine.stop();
+
+    expect(transport.stop).toHaveBeenCalledOnce();
+    expect(transport.ticks).toBe(0);
+    transport.stop.mockReset();
+  });
+
+  it('rewinds a stopped transport parked away from the start without stopping again', () => {
+    transport.state = 'stopped';
+    transport.ticks = 480;
+    transport.position = '0:2:2';
+    transport.stop.mockClear();
+
+    engine.stop();
+
+    expect(transport.stop).not.toHaveBeenCalled();
+    expect(transport.position).toBe(0);
+    transport.stop.mockReset();
+    transport.ticks = 0;
+    transport.position = '0:0:0';
+  });
+});
 
 const audioTrack: Track = {
   id: 'audio-1', name: 'Audio', type: 'audio',
