@@ -112,6 +112,10 @@ describe('cross-component compliance contracts', () => {
     expect(topBar).toContain('setShowTimingPanel');
   });
 
+  it('keeps ConfirmModal above the welcome screen', () => {
+    expect(source('../components/ui/ConfirmModal.tsx')).toContain('overlayClassName="z-[200]"');
+  });
+
   it('keeps useShallow selectors reference-stable to avoid infinite render loops', () => {
     const lanes = source('../components/DAW/AutomationLanes.tsx');
     expect(lanes).not.toContain('lanesCtx: {');

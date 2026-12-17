@@ -25,7 +25,7 @@ export function ConfirmModal({
 }: ConfirmModalProps) {
   const titleId = React.useId();
   return (
-    <Dialog isOpen={isOpen} onClose={onClose} labelledBy={titleId} overlayClassName="z-50">
+    <Dialog isOpen={isOpen} onClose={onClose} labelledBy={titleId} overlayClassName="z-[200]">
       <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl shadow-xl w-full max-w-sm overflow-hidden flex flex-col">
         <div className="flex items-center justify-between px-4 py-3 border-b border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-800/50">
           <h2 id={titleId} className="text-sm font-bold text-neutral-800 dark:text-neutral-200 flex items-center gap-2">
