@@ -26,6 +26,9 @@ export interface ParamSpec {
   unit?: string;
   group?: string;
   taper?: ParamTaper;
+  // Numeric specs (float/int with min/max) are automatable by default; set to
+  // false only for parameters that make no sense to schedule (e.g. seed values).
+  automatable?: boolean;
 }
 
 // Passed to every plugin factory so the same code builds identically under the
@@ -60,6 +63,9 @@ export interface InstrumentPlugin {
   category: string;
   version: number;
   params: ParamSpec[];
+  // Melodic instruments inherit the canonical amp-envelope contract (track.env
+  // + env.* automation targets) unless they opt out (e.g. DrumKit).
+  supportsEnvelope?: boolean;
   create(track: InstrumentTrack, ctx: PluginContext): InstrumentInstance;
 }
 

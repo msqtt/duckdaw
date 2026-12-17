@@ -45,6 +45,16 @@ export function visiblePluginParams(specs: ParamSpec[], hasTrackEnvelope: boolea
   return specs.filter(spec => !AMP_ENVELOPE_KEYS.has(spec.key));
 }
 
+export function isNumericSpec(spec: ParamSpec): boolean {
+  return (spec.type === 'float' || spec.type === 'int')
+    && typeof spec.min === 'number' && Number.isFinite(spec.min)
+    && typeof spec.max === 'number' && Number.isFinite(spec.max);
+}
+
+export function isAutomatableSpec(spec: ParamSpec): boolean {
+  return isNumericSpec(spec) && spec.automatable !== false;
+}
+
 export function paramToNorm(spec: ParamSpec, value: number): number {
   const min = spec.min ?? 0;
   const max = spec.max ?? 1;

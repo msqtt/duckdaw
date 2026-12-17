@@ -152,7 +152,39 @@ export const fm: InstrumentPlugin = {
     drive.wet.value = 1;
     const filter = new Tone.Filter(num(p.cutoff), 'lowpass', -24);
     poly.chain(drive, filter);
-    return new PolyInstrument(poly, filter, [drive], num(p.level));
+    return new PolyInstrument(poly, filter, [drive], num(p.level), {
+      supportsLiveParam: key => ['harmonicity', 'modIndex', 'modAttack', 'modDecay', 'modSustain', 'modRelease', 'cutoff', 'drive'].includes(key),
+      setParam: (key, value) => {
+        const numeric = Number(value);
+        if (!Number.isFinite(numeric)) return;
+        switch (key) {
+          case 'harmonicity':
+            poly.set({ harmonicity: numeric } as never);
+            return;
+          case 'modIndex':
+            poly.set({ modulationIndex: numeric } as never);
+            return;
+          case 'modAttack':
+            poly.set({ modulationEnvelope: { attack: numeric } } as never);
+            return;
+          case 'modDecay':
+            poly.set({ modulationEnvelope: { decay: numeric } } as never);
+            return;
+          case 'modSustain':
+            poly.set({ modulationEnvelope: { sustain: numeric } } as never);
+            return;
+          case 'modRelease':
+            poly.set({ modulationEnvelope: { release: numeric } } as never);
+            return;
+          case 'cutoff':
+            filter.frequency.value = Math.max(20, numeric);
+            return;
+          case 'drive':
+            drive.distortion = Math.max(0, Math.min(1, numeric));
+            return;
+        }
+      },
+    });
   },
 };
 

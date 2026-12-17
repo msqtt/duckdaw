@@ -1,6 +1,12 @@
 import * as Tone from 'tone';
 import type { EnvConfig } from '../../../store/dawStore';
-import type { InstrumentInstance, PluginContext } from '../types';
+import { ENVELOPE_FIELDS, envelopeFieldForParam, isEnvelopeParamKey } from '../envelope';
+import type { InstrumentInstance, ParamValue, PluginContext } from '../types';
+
+export interface PolyInstrumentLive {
+  setParam?: (key: string, value: ParamValue) => void;
+  supportsLiveParam?: (key: string) => boolean;
+}
 
 // Shared voice primitives for instrument plugins. Built from Tone primitives
 // inside the caller's context so the same code runs live and under Tone.Offline.
@@ -13,6 +19,7 @@ export class PolyInstrument implements InstrumentInstance {
     output: Tone.ToneAudioNode = poly,
     disposables: Tone.ToneAudioNode[] = [],
     level = 1,
+    private live: PolyInstrumentLive = {},
   ) {
     this.out = new Tone.Volume(level === 1 ? 0 : 20 * Math.log10(level));
     output.connect(this.out);
@@ -51,6 +58,28 @@ export class PolyInstrument implements InstrumentInstance {
 
   setEnvelope(env: EnvConfig) {
     this.poly.set({ envelope: env });
+  }
+
+  supportsLiveParam(key: string) {
+    if (isEnvelopeParamKey(key) || key === 'level') return true;
+    return this.live.supportsLiveParam?.(key) ?? false;
+  }
+
+  setParam(key: string, value: ParamValue) {
+    const field = isEnvelopeParamKey(key)
+      ? envelopeFieldForParam(key)
+      : ENVELOPE_FIELDS.includes(key as keyof EnvConfig) ? key as keyof EnvConfig : null;
+    if (field) {
+      const numeric = Number(value);
+      if (Number.isFinite(numeric)) this.poly.set({ envelope: { [field]: numeric } } as never);
+      return;
+    }
+    if (key === 'level') {
+      const next = Number(value);
+      this.out.volume.value = next <= 0 ? -Infinity : 20 * Math.log10(next);
+      return;
+    }
+    this.live.setParam?.(key, value);
   }
 
   dispose() {
@@ -205,28 +234,40 @@ export interface SynthVoiceParams {
 
 interface SubLayer {
   poly: Tone.PolySynth;
-  out: Tone.ToneAudioNode;
+  out: Tone.Volume;
   oct: number;
 }
 
 // A dubstep-style voice: a fat MonoSynth stack through drive → tone filter →
-// bitcrush, with an optional parallel sine sub layer and a tempo-synced LFO
-// that wobbles the filter cutoff or tremolos the amplitude.
+// bitcrush, with an always-present parallel sine sub layer and a tempo-synced
+// LFO that wobbles the filter cutoff or tremolos the amplitude.
 export interface SynthVoiceLiveNodes {
   filter?: Tone.Filter;
   drive?: Tone.Distortion;
+  crush?: Tone.BitCrusher;
+  trem?: Tone.Gain;
   lfo?: Tone.LFO;
   lfoTarget?: 'filter' | 'amp';
-  lfoFilterDepth?: number;
+  lfoDepth?: number;
+  cutoff?: number;
 }
 
-const LIVE_SYNTH_PARAMS = new Set(['cutoff', 'q', 'drive', 'level', 'lfoRate', 'attack', 'decay', 'sustain', 'release']);
+const LIVE_SYNTH_PARAMS = new Set([
+  'unison', 'spread', 'glide', 'sub', 'subOct', 'cutoff', 'q',
+  'fenv', 'fa', 'fd', 'fs', 'fr', 'attack', 'decay', 'sustain', 'release',
+  'drive', 'crush', 'lfoRate', 'lfoDepth', 'level',
+]);
 
 function filterLfoRange(cutoff: number, depth: number): { lo: number; hi: number } {
   const sweep = depth * 4000;
   const lo = Math.max(40, cutoff - sweep / 2);
-  const hi = Math.max(lo + 1, cutoff + sweep / 2);
+  const hi = Math.max(lo, cutoff + sweep / 2);
   return { lo, hi };
+}
+
+function gainFromLinear(value: number): number {
+  const numeric = Number.isFinite(value) ? Math.max(0, value) : 0;
+  return numeric <= 0 ? -Infinity : 20 * Math.log10(numeric);
 }
 
 export class SynthVoice implements InstrumentInstance {
@@ -292,21 +333,23 @@ export class SynthVoice implements InstrumentInstance {
 
   setEnvelope(env: EnvConfig) {
     this.main.set({ envelope: env });
+    this.sub?.poly.set({ envelope: env });
   }
 
   supportsLiveParam(key: string) {
-    return LIVE_SYNTH_PARAMS.has(key);
+    return isEnvelopeParamKey(key) || LIVE_SYNTH_PARAMS.has(key);
   }
 
   setParam(key: string, value: string | number | boolean) {
+    const numeric = Number(value);
     switch (key) {
       case 'cutoff': {
-        const next = Number(value);
-        if (!this.live.filter || !Number.isFinite(next)) return;
-        const cutoff = Math.max(20, Math.min(20000, next));
+        if (!this.live.filter || !Number.isFinite(numeric)) return;
+        const cutoff = Math.max(20, Math.min(20000, numeric));
+        this.live.cutoff = cutoff;
         const lfo = this.live.lfo;
-        if (this.live.lfoTarget === 'filter' && lfo && this.live.lfoFilterDepth !== undefined) {
-          const { lo, hi } = filterLfoRange(cutoff, this.live.lfoFilterDepth);
+        if (this.live.lfoTarget === 'filter' && lfo) {
+          const { lo, hi } = filterLfoRange(cutoff, this.live.lfoDepth ?? 0);
           lfo.min = lo;
           lfo.max = hi;
         } else {
@@ -315,27 +358,84 @@ export class SynthVoice implements InstrumentInstance {
         return;
       }
       case 'q':
-        if (this.live.filter) this.live.filter.Q.value = Number(value);
+        if (this.live.filter && Number.isFinite(numeric)) this.live.filter.Q.value = numeric;
         return;
       case 'drive':
-        if (this.live.drive) this.live.drive.distortion = Number(value);
+        if (this.live.drive && Number.isFinite(numeric)) this.live.drive.distortion = Math.max(0, Math.min(1, numeric));
         return;
-      case 'level': {
-        const next = Number(value);
-        this.out.volume.value = next <= 0 ? -Infinity : 20 * Math.log10(next);
+      case 'crush': {
+        if (!Number.isFinite(numeric)) return;
+        const bits = Math.max(1, Math.round(numeric));
+        const bitsParam = (this.live.crush as unknown as { bits?: { value: number } } | undefined)?.bits;
+        if (bitsParam) bitsParam.value = bits;
+        if (this.live.crush) this.live.crush.wet.value = numeric >= 1 ? 1 : 0;
         return;
       }
+      case 'level':
+        this.out.volume.value = gainFromLinear(numeric);
+        return;
       case 'lfoRate': {
         const frequency = this.live.lfo?.frequency as unknown as { value: string | number } | undefined;
         if (frequency) frequency.value = value as string | number;
         return;
       }
-      case 'attack':
-      case 'decay':
-      case 'sustain':
-      case 'release':
-        this.main.set({ envelope: { [key]: Number(value) } });
+      case 'lfoDepth': {
+        if (!Number.isFinite(numeric)) return;
+        const depth = Math.max(0, Math.min(1, numeric));
+        this.live.lfoDepth = depth;
+        const lfo = this.live.lfo;
+        if (!lfo) return;
+        if (this.live.lfoTarget === 'amp') {
+          lfo.min = 0;
+          lfo.max = depth;
+          if (this.live.trem) this.live.trem.gain.value = 1 - depth;
+        } else {
+          const { lo, hi } = filterLfoRange(this.live.cutoff ?? 500, depth);
+          lfo.min = lo;
+          lfo.max = hi;
+        }
         return;
+      }
+      case 'unison':
+        if (Number.isFinite(numeric)) this.main.set({ oscillator: { count: Math.max(1, Math.round(numeric)) } } as never);
+        return;
+      case 'spread':
+        if (Number.isFinite(numeric)) this.main.set({ oscillator: { spread: numeric } } as never);
+        return;
+      case 'glide':
+        if (Number.isFinite(numeric)) this.main.set({ portamento: Math.max(0, numeric) } as never);
+        return;
+      case 'sub':
+        if (this.sub) this.sub.out.volume.value = gainFromLinear(numeric);
+        return;
+      case 'subOct':
+        if (this.sub && Number.isFinite(numeric)) this.sub.oct = Math.max(1, Math.min(3, Math.round(numeric)));
+        return;
+      case 'fenv':
+        if (Number.isFinite(numeric)) this.main.set({ filterEnvelope: { octaves: numeric } } as never);
+        return;
+      case 'fa':
+        if (Number.isFinite(numeric)) this.main.set({ filterEnvelope: { attack: numeric } } as never);
+        return;
+      case 'fd':
+        if (Number.isFinite(numeric)) this.main.set({ filterEnvelope: { decay: numeric } } as never);
+        return;
+      case 'fs':
+        if (Number.isFinite(numeric)) this.main.set({ filterEnvelope: { sustain: numeric } } as never);
+        return;
+      case 'fr':
+        if (Number.isFinite(numeric)) this.main.set({ filterEnvelope: { release: numeric } } as never);
+        return;
+      default: {
+        const envField = isEnvelopeParamKey(key)
+          ? envelopeFieldForParam(key)
+          : ENVELOPE_FIELDS.includes(key as keyof EnvConfig) ? key as keyof EnvConfig : null;
+        if (envField && Number.isFinite(numeric)) {
+          this.main.set({ envelope: { [envField]: numeric } });
+          this.sub?.poly.set({ envelope: { [envField]: numeric } });
+        }
+        return;
+      }
     }
   }
 
@@ -359,18 +459,12 @@ export function buildSynthVoice(p: SynthVoiceParams, _ctx: PluginContext): Synth
 
   const disposables: Tone.ToneAudioNode[] = [];
   let cursor: Tone.ToneAudioNode = main;
-  let driveNode: Tone.Distortion | undefined;
-  let lfoNode: Tone.LFO | undefined;
-  let lfoTarget: 'filter' | 'amp' | undefined;
 
-  if (p.drive > 0) {
-    const drive = new Tone.Distortion(p.drive);
-    drive.wet.value = 1;
-    cursor.connect(drive);
-    cursor = drive;
-    driveNode = drive;
-    disposables.push(drive);
-  }
+  const drive = new Tone.Distortion(Math.max(0, Math.min(1, p.drive)));
+  drive.wet.value = 1;
+  cursor.connect(drive);
+  cursor = drive;
+  disposables.push(drive);
 
   const filter = new Tone.Filter(p.cutoff, 'lowpass', -24);
   filter.Q.value = p.q;
@@ -378,54 +472,47 @@ export function buildSynthVoice(p: SynthVoiceParams, _ctx: PluginContext): Synth
   cursor = filter;
   disposables.push(filter);
 
-  if (p.crush >= 1) {
-    const crush = new Tone.BitCrusher(Math.round(p.crush));
-    crush.wet.value = 1;
-    cursor.connect(crush);
-    cursor = crush;
-    disposables.push(crush);
-  }
+  const crush = new Tone.BitCrusher(Math.max(1, Math.round(p.crush)));
+  crush.wet.value = p.crush >= 1 ? 1 : 0;
+  cursor.connect(crush);
+  cursor = crush;
+  disposables.push(crush);
 
-  if (p.lfoDepth > 0) {
-    if (p.lfoTo === 'amp') {
-      const trem = new Tone.Gain(1 - p.lfoDepth);
-      cursor.connect(trem);
-      cursor = trem;
-      disposables.push(trem);
-      const lfo = new Tone.LFO({ frequency: p.lfoRate, min: 0, max: p.lfoDepth }).start();
-      lfo.connect(trem.gain);
-      lfoNode = lfo;
-      lfoTarget = 'amp';
-      disposables.push(lfo);
-    } else {
-      // lfo.connect overrides the destination Signal, so the LFO must output
-      // the absolute cutoff range [lo, hi] directly rather than an offset.
-      const { lo, hi } = filterLfoRange(p.cutoff, p.lfoDepth);
-      const lfo = new Tone.LFO({ frequency: p.lfoRate, min: lo, max: hi }).start();
-      lfo.connect(filter.frequency);
-      lfoNode = lfo;
-      lfoTarget = 'filter';
-      disposables.push(lfo);
-    }
+  let trem: Tone.Gain | undefined;
+  let lfo: Tone.LFO;
+  if (p.lfoTo === 'amp') {
+    trem = new Tone.Gain(1 - p.lfoDepth);
+    cursor.connect(trem);
+    cursor = trem;
+    disposables.push(trem);
+    lfo = new Tone.LFO({ frequency: p.lfoRate, min: 0, max: p.lfoDepth }).start();
+    lfo.connect(trem.gain);
+  } else {
+    // lfo.connect overrides the destination Signal, so the LFO must output
+    // the absolute cutoff range [lo, hi] directly rather than an offset.
+    const { lo, hi } = filterLfoRange(p.cutoff, p.lfoDepth);
+    lfo = new Tone.LFO({ frequency: p.lfoRate, min: lo, max: hi }).start();
+    lfo.connect(filter.frequency);
   }
+  disposables.push(lfo);
 
-  let sub: SubLayer | null = null;
-  if (p.sub > 0) {
-    const poly = new Tone.PolySynth(Tone.Synth, {
-      oscillator: { type: 'sine' },
-      envelope: { attack: p.attack, decay: p.decay, sustain: p.sustain, release: p.release },
-    });
-    const out = new Tone.Volume(20 * Math.log10(p.sub));
-    poly.connect(out);
-    disposables.push(out);
-    sub = { poly, out, oct: Math.max(1, Math.round(p.subOct)) };
-  }
+  const subPoly = new Tone.PolySynth(Tone.Synth, {
+    oscillator: { type: 'sine' },
+    envelope: { attack: p.attack, decay: p.decay, sustain: p.sustain, release: p.release },
+  });
+  const subOut = new Tone.Volume(gainFromLinear(p.sub));
+  subPoly.connect(subOut);
+  disposables.push(subOut);
+  const sub: SubLayer = { poly: subPoly, out: subOut, oct: Math.max(1, Math.round(p.subOct)) };
 
   return new SynthVoice(main, cursor, sub, disposables, p.level, {
     filter,
-    drive: driveNode,
-    lfo: lfoNode,
-    lfoTarget,
-    lfoFilterDepth: lfoTarget === 'filter' ? p.lfoDepth : undefined,
+    drive,
+    crush,
+    trem,
+    lfo,
+    lfoTarget: p.lfoTo,
+    lfoDepth: p.lfoDepth,
+    cutoff: p.cutoff,
   });
 }

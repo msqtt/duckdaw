@@ -7,22 +7,7 @@ import { dubstepPlugins } from './dubstep';
 
 const env = (track: InstrumentTrack, fallback: EnvConfig) => track.env || fallback;
 
-// Default amp envelope per instrument, for the SynthEditor to display when a
-// track has no explicit env yet. Matches each create() fallback exactly.
-export const instrumentDefaultEnv: Record<string, EnvConfig> = {
-  piano: { attack: 0.02, decay: 1, sustain: 0.4, release: 1 },
-  synth: { attack: 0.01, decay: 0.2, sustain: 0.5, release: 0.5 },
-  bass: { attack: 0.05, decay: 0.3, sustain: 0.2, release: 1 },
-  supersaw: { attack: 0.01, decay: 0.25, sustain: 0.7, release: 0.35 },
-  growl: { attack: 0.01, decay: 0.2, sustain: 0.8, release: 0.15 },
-  pluck: { attack: 0.002, decay: 0.25, sustain: 0.1, release: 0.2 },
-  pad: { attack: 0.5, decay: 0.5, sustain: 0.7, release: 1.8 },
-  reese: { attack: 0.02, decay: 0.2, sustain: 0.8, release: 0.2 },
-  wobble: { attack: 0.01, decay: 0.2, sustain: 0.9, release: 0.15 },
-  sub: { attack: 0.01, decay: 0.3, sustain: 0.9, release: 0.2 },
-  screech: { attack: 0.005, decay: 0.2, sustain: 0.7, release: 0.12 },
-  fm: { attack: 0.01, decay: 0.2, sustain: 0.8, release: 0.2 },
-};
+export { instrumentDefaultEnv } from '../envelope';
 
 const piano: InstrumentPlugin = {
   id: 'piano', name: 'Piano', category: 'keys', version: 1, params: [],
@@ -49,7 +34,7 @@ const bass: InstrumentPlugin = {
 };
 
 const drum: InstrumentPlugin = {
-  id: 'drum', name: 'Drum Kit', category: 'drums', version: 1, params: [],
+  id: 'drum', name: 'Drum Kit', category: 'drums', version: 1, params: [], supportsEnvelope: false,
   create: () => new DrumKit(),
 };
 
@@ -78,6 +63,7 @@ const growl: InstrumentPlugin = {
   ],
   create: track => {
     const params = track.instrumentParams ?? {};
+    const cutoff = typeof params.cutoff === 'number' ? params.cutoff : 700;
     const poly = new Tone.PolySynth(Tone.FMSynth, {
       harmonicity: 0.5,
       modulationIndex: 10,
@@ -87,16 +73,29 @@ const growl: InstrumentPlugin = {
       modulationEnvelope: { attack: 0.01, decay: 0.15, sustain: 0.6, release: 0.1 },
     });
     const drive = new Tone.Distortion(typeof params.drive === 'number' ? params.drive : 0.35);
-    const filter = new Tone.Filter(typeof params.cutoff === 'number' ? params.cutoff : 700, 'lowpass', -24);
+    const filter = new Tone.Filter(cutoff, 'lowpass', -24);
     filter.Q.value = 6;
     const lfo = new Tone.LFO({
       frequency: typeof params.lfoRate === 'string' ? params.lfoRate : '8n',
       min: 120,
-      max: typeof params.cutoff === 'number' ? params.cutoff : 1400,
+      max: typeof params.cutoff === 'number' ? cutoff : 1400,
     }).start();
     lfo.connect(filter.frequency);
     poly.chain(drive, filter);
-    return new PolyInstrument(poly, filter, [drive, lfo], 0.6);
+    return new PolyInstrument(poly, filter, [drive, lfo], 0.6, {
+      supportsLiveParam: key => key === 'drive' || key === 'cutoff',
+      setParam: (key, value) => {
+        const numeric = Number(value);
+        if (!Number.isFinite(numeric)) return;
+        if (key === 'drive') {
+          drive.distortion = Math.max(0, Math.min(1, numeric));
+        } else if (key === 'cutoff') {
+          const nextCutoff = Math.max(20, numeric);
+          filter.frequency.value = nextCutoff;
+          lfo.max = Math.max(121, nextCutoff);
+        }
+      },
+    });
   },
 };
 

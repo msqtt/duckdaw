@@ -1,7 +1,8 @@
-import type { AutomationLane, AutomationTarget, Bus, EffectInstanceData, Track } from '../store/dawStore';
+import type { AutomationLane, AutomationTarget, Bus, EffectInstanceData, EffectTarget, Track } from '../store/dawStore';
 import { MASTER_BUS_ID } from '../store/dawStore';
 import { getEffectPlugin, getInstrumentPlugin } from './plugins/registry';
-import { normToParam, paramToNorm } from './plugins/params';
+import { isAutomatableSpec, normToParam, paramToNorm, visiblePluginParams } from './plugins/params';
+import { envelopeFieldForParam, envelopeParamSpecs, defaultEnvelopeFor, supportsInstrumentEnvelope } from './plugins/envelope';
 import type { ParamSpec } from './plugins/types';
 
 export interface AutomationContext {
@@ -20,6 +21,34 @@ export interface AutomationDescriptor {
 
 export function automationTargetKey(target: AutomationTarget): string {
   return [target.scope, target.trackId ?? '', target.busId ?? '', target.effectId ?? '', target.sendId ?? '', target.param].join('|');
+}
+
+// Shared target constructors so editors, mixer controls and the target list
+// always address the same lane.
+export function trackAutomationTarget(trackId: string, param: string): AutomationTarget {
+  return { scope: 'track', trackId, param };
+}
+
+export function busAutomationTarget(busId: string, param: string): AutomationTarget {
+  return { scope: 'bus', busId, param };
+}
+
+export function masterAutomationTarget(param: string): AutomationTarget {
+  return { scope: 'master', param };
+}
+
+export function sendAutomationTarget(trackId: string, sendId: string): AutomationTarget {
+  return { scope: 'send', trackId, sendId, param: 'level' };
+}
+
+export function instrumentAutomationTarget(trackId: string, param: string): AutomationTarget {
+  return { scope: 'instrument', trackId, param };
+}
+
+export function insertAutomationTarget(target: EffectTarget, effectId: string, param: string): AutomationTarget {
+  if (target.kind === 'track') return { scope: 'insert', trackId: target.id, effectId, param };
+  if (target.kind === 'bus') return { scope: 'insert', busId: target.id, effectId, param };
+  return { scope: 'insert', effectId, param };
 }
 
 export function sortAutomationPoints<T extends { beat: number }>(points: T[]): T[] {
@@ -64,11 +93,31 @@ function toNumericSpec(keyPrefix: string, spec: ParamSpec): ParamSpec | null {
 function parameterSpecs(targetBase: Partial<AutomationTarget>, specs: ParamSpec[]): { target: AutomationTarget; spec: ParamSpec }[] {
   const result: { target: AutomationTarget; spec: ParamSpec }[] = [];
   for (const spec of specs) {
-    if (spec.type !== 'float' && spec.type !== 'int') continue;
-    if (spec.min === undefined || spec.max === undefined) continue;
+    if (!isAutomatableSpec(spec)) continue;
     result.push({ target: { ...targetBase, param: spec.key } as AutomationTarget, spec });
   }
   return result;
+}
+
+function addEffectTargets(
+  result: AutomationDescriptor[],
+  effectList: EffectInstanceData[],
+  targetBase: Partial<AutomationTarget>,
+  keyFor: (effect: EffectInstanceData, key: string) => string,
+  labelPrefix: string,
+) {
+  for (const effect of effectList) {
+    const plugin = getEffectPlugin(effect.pluginId);
+    if (!plugin) continue;
+    for (const { target, spec } of parameterSpecs({ ...targetBase, effectId: effect.id }, plugin.params)) {
+      result.push({
+        key: keyFor(effect, spec.key),
+        label: `${labelPrefix}${plugin.name} · ${spec.label}`,
+        target,
+        spec,
+      });
+    }
+  }
 }
 
 export function listAutomationTargets(ctx: AutomationContext): AutomationDescriptor[] {
@@ -76,25 +125,39 @@ export function listAutomationTargets(ctx: AutomationContext): AutomationDescrip
   const add = (key: string, label: string, target: AutomationTarget, spec: ParamSpec) => result.push({ key, label, target, spec });
 
   for (const track of ctx.tracks) {
-    add(`track:${track.id}:volume`, `${track.name} · Volume`, { scope: 'track', trackId: track.id, param: 'volume' }, volumeSpec(track.volume));
-    add(`track:${track.id}:pan`, `${track.name} · Pan`, { scope: 'track', trackId: track.id, param: 'pan' }, panSpec(track.pan));
-    add(`track:${track.id}:reverb`, `${track.name} · Reverb Send`, { scope: 'track', trackId: track.id, param: 'reverb' }, { key: 'reverb', label: 'Reverb Send', type: 'float', min: 0, max: 1, step: 0.01, default: track.reverb ?? 0 });
-    add(`track:${track.id}:delay`, `${track.name} · Delay Send`, { scope: 'track', trackId: track.id, param: 'delay' }, { key: 'delay', label: 'Delay Send', type: 'float', min: 0, max: 1, step: 0.01, default: track.delay ?? 0 });
+    add(`track:${track.id}:volume`, `${track.name} · Volume`, trackAutomationTarget(track.id, 'volume'), volumeSpec(track.volume));
+    add(`track:${track.id}:pan`, `${track.name} · Pan`, trackAutomationTarget(track.id, 'pan'), panSpec(track.pan));
+    add(`track:${track.id}:reverb`, `${track.name} · Reverb Send`, trackAutomationTarget(track.id, 'reverb'), { key: 'reverb', label: 'Reverb Send', type: 'float', min: 0, max: 1, step: 0.01, default: track.reverb ?? 0 });
+    add(`track:${track.id}:delay`, `${track.name} · Delay Send`, trackAutomationTarget(track.id, 'delay'), { key: 'delay', label: 'Delay Send', type: 'float', min: 0, max: 1, step: 0.01, default: track.delay ?? 0 });
     for (const send of track.sends ?? []) {
       const bus = ctx.buses.find(candidate => candidate.id === send.busId);
-      add(`send:${track.id}:${send.id}`, `${track.name} · ${bus?.name ?? 'Bus'} Send`, { scope: 'send', trackId: track.id, sendId: send.id, param: 'level' }, sendSpec(send.level));
+      add(`send:${track.id}:${send.id}`, `${track.name} · ${bus?.name ?? 'Bus'} Send`, sendAutomationTarget(track.id, send.id), sendSpec(send.level));
     }
-    for (const effect of track.insertEffects ?? []) {
-      const plugin = getEffectPlugin(effect.pluginId);
-      if (!plugin) continue;
-      for (const { target, spec } of parameterSpecs({ scope: 'insert', trackId: track.id, effectId: effect.id }, plugin.params)) {
-        add(`insert:${track.id}:${effect.id}:${spec.key}`, `${track.name} · ${plugin.name} · ${spec.label}`, target, spec);
-      }
-    }
+    addEffectTargets(
+      result,
+      track.insertEffects ?? [],
+      { scope: 'insert', trackId: track.id },
+      (effect, key) => `insert:${track.id}:${effect.id}:${key}`,
+      `${track.name} · `,
+    );
     if (track.type === 'midi') {
-      const plugin = getInstrumentPlugin(track.instrument ?? 'synth');
+      const instrumentId = track.instrument ?? 'synth';
+      const plugin = getInstrumentPlugin(instrumentId);
       if (plugin) {
-        for (const { target, spec } of parameterSpecs({ scope: 'instrument', trackId: track.id }, plugin.params)) {
+        const supportsEnv = supportsInstrumentEnvelope(plugin);
+        if (supportsEnv) {
+          const env = { ...defaultEnvelopeFor(instrumentId), ...(track.env ?? {}) };
+          for (const spec of envelopeParamSpecs(env)) {
+            add(
+              `instrument:${track.id}:${spec.key}`,
+              `${track.name} · ${plugin.name} · Envelope · ${spec.label}`,
+              instrumentAutomationTarget(track.id, spec.key),
+              spec,
+            );
+          }
+        }
+        const visibleParams = visiblePluginParams(plugin.params, supportsEnv);
+        for (const { target, spec } of parameterSpecs({ scope: 'instrument', trackId: track.id }, visibleParams)) {
           add(`instrument:${track.id}:${spec.key}`, `${track.name} · ${plugin.name} · ${spec.label}`, target, spec);
         }
       }
@@ -102,30 +165,41 @@ export function listAutomationTargets(ctx: AutomationContext): AutomationDescrip
   }
 
   for (const bus of ctx.buses) {
-    add(`bus:${bus.id}:volume`, `${bus.name} · Volume`, { scope: 'bus', busId: bus.id, param: 'volume' }, volumeSpec(bus.volume));
-    add(`bus:${bus.id}:pan`, `${bus.name} · Pan`, { scope: 'bus', busId: bus.id, param: 'pan' }, panSpec(bus.pan));
-    for (const effect of bus.insertEffects) {
-      const plugin = getEffectPlugin(effect.pluginId);
-      if (!plugin) continue;
-      for (const { target, spec } of parameterSpecs({ scope: 'insert', busId: bus.id, effectId: effect.id }, plugin.params)) {
-        add(`insert:${bus.id}:${effect.id}:${spec.key}`, `${bus.name} · ${plugin.name} · ${spec.label}`, target, spec);
-      }
-    }
+    add(`bus:${bus.id}:volume`, `${bus.name} · Volume`, busAutomationTarget(bus.id, 'volume'), volumeSpec(bus.volume));
+    add(`bus:${bus.id}:pan`, `${bus.name} · Pan`, busAutomationTarget(bus.id, 'pan'), panSpec(bus.pan));
+    addEffectTargets(
+      result,
+      bus.insertEffects,
+      { scope: 'insert', busId: bus.id },
+      (effect, key) => `insert:${bus.id}:${effect.id}:${key}`,
+      `${bus.name} · `,
+    );
   }
 
-  add('master:volume', 'Master · Volume', { scope: 'master', param: 'volume' }, volumeSpec(ctx.masterVolume));
-  for (const effect of ctx.masterInserts) {
-    const plugin = getEffectPlugin(effect.pluginId);
-    if (!plugin) continue;
-    for (const { target, spec } of parameterSpecs({ scope: 'insert', effectId: effect.id }, plugin.params)) {
-      add(`insert:master:${effect.id}:${spec.key}`, `Master · ${plugin.name} · ${spec.label}`, target, spec);
-    }
-  }
+  add('master:volume', 'Master · Volume', masterAutomationTarget('volume'), volumeSpec(ctx.masterVolume));
+  addEffectTargets(
+    result,
+    ctx.masterInserts,
+    { scope: 'insert' },
+    (effect, key) => `insert:master:${effect.id}:${key}`,
+    'Master · ',
+  );
   return result;
 }
 
 export function resolveAutomationDescriptor(target: AutomationTarget, ctx: AutomationContext): AutomationDescriptor | null {
-  return listAutomationTargets(ctx).find(descriptor => automationTargetKey(descriptor.target) === automationTargetKey(target)) ?? null;
+  const descriptors = listAutomationTargets(ctx);
+  const key = automationTargetKey(target);
+  const direct = descriptors.find(descriptor => automationTargetKey(descriptor.target) === key);
+  if (direct) return direct;
+  // Legacy lanes targeting plain amp-envelope keys map onto the canonical env.* targets.
+  if (target.scope === 'instrument' && envelopeFieldForParam(target.param) === null) {
+    const envKey = `env.${target.param}`;
+    if (envelopeFieldForParam(envKey) !== null) {
+      return descriptors.find(descriptor => automationTargetKey(descriptor.target) === automationTargetKey({ ...target, param: envKey })) ?? null;
+    }
+  }
+  return null;
 }
 
 export function defaultAutomationValue(ctx: AutomationContext, key: string): number {
