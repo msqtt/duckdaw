@@ -250,7 +250,24 @@ export function ExportModal() {
 
   const [status, setStatus] = useState<'idle' | 'rendering' | 'encoding' | 'done'>('idle');
   const [progress, setProgress] = useState(0);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const exportTokenRef = useRef(0);
+  const isBusy = status === 'rendering' || status === 'encoding';
+
+  useEffect(() => {
+    if (!isBusy) {
+      setElapsedSeconds(0);
+      return;
+    }
+    const startedAt = Date.now();
+    setElapsedSeconds(0);
+    const timer = window.setInterval(() => {
+      setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000));
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [isBusy]);
+
+  if (!exportModalOpen) return null;
 
   const handleRequestClose = () => {
     if (status === 'idle' || status === 'done') {
@@ -259,8 +276,6 @@ export function ExportModal() {
       setProgress(0);
     }
   };
-
-  if (!exportModalOpen) return null;
 
   const lastClipEnd = activeClips.reduce((max, clip) => Math.max(max, clip.start + clip.duration), 0);
   const totalDurationSeconds = lastClipEnd / (bpm / 60);
@@ -654,9 +669,13 @@ export function ExportModal() {
                             <span className="font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-widest flex items-center gap-2">
                                 {(status === 'rendering' || status === 'encoding') && <Loader2 size={16} className="animate-spin" />}
                                 {status === 'done' && <CheckCircle2 size={16} />}
-                                {status}
+                                {status === 'rendering' ? 'Rendering audio' : status === 'encoding' ? 'Encoding audio' : status === 'done' ? 'Export complete' : status}
                             </span>
-                            <span className="font-mono text-neutral-500">{status === 'rendering' ? '' : `${progress}%`}</span>
+                            <span className="font-mono text-neutral-500">
+                              {status === 'rendering'
+                                ? `${Math.floor(elapsedSeconds / 60)}:${String(elapsedSeconds % 60).padStart(2, '0')} elapsed`
+                                : `${progress}%`}
+                            </span>
                         </div>
                         <div className="h-2 bg-neutral-200 dark:bg-neutral-800 rounded-full overflow-hidden">
                             <div
@@ -664,6 +683,11 @@ export function ExportModal() {
                                 style={status === 'rendering' ? { width: `${Math.max(10, progress)}%` } : { width: `${progress}%` }}
                             />
                         </div>
+                        {status === 'rendering' && (
+                          <div className="text-xs text-neutral-500 dark:text-neutral-400">
+                            Rendering offline audio. Complex projects can take a while — you can keep this dialog open or cancel.
+                          </div>
+                        )}
                         {(status === 'rendering' || status === 'encoding') && (
                           <div className="flex justify-end">
                             <button
