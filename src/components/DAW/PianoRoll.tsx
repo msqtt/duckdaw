@@ -8,6 +8,8 @@ import { startPointerDrag } from '../../lib/pointerDrag';
 import { midiToNoteName, noteNameToMidi } from '../../lib/noteUtils';
 import { useShallow } from 'zustand/react/shallow';
 import { SCALE_LABELS, isPitchInKey, scalePitchClasses, type ScaleType } from '../../lib/timing';
+import { setPianoRollHandlers } from '../../commands/viewBridge';
+import { shortcutLabel } from '../../commands/registry';
 
 const KEY_COUNT = 128;
 const MIN_DURATION = 0.015625;
@@ -218,63 +220,58 @@ export function PianoRoll() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pxPerBeat, rowHeight, clipId]);
 
-  // Keyboard editing: zoom, select-all, quantize, nudge/transpose.
+  // Route keyboard editing through the shared command registry.
   useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target?.isContentEditable) return;
-      if (!clip) return;
-
-      if ((event.ctrlKey || event.metaKey) && event.code === 'KeyA') {
-        event.preventDefault();
-        useDAWStore.setState({ selectedNoteIds: (clip.notes ?? []).map(note => note.id) });
-        return;
-      }
-      if (!event.ctrlKey && !event.metaKey && !event.altKey && (event.key === 'q' || event.key === 'Q')) {
-        if (selectedNoteIds.length > 0) quantizeSelectedNotes(clip.id);
-        return;
-      }
-      if (event.code === 'Equal' || event.code === 'NumpadAdd') {
-        event.preventDefault();
-        const el = scrollRef.current;
-        const rect = el?.getBoundingClientRect();
-        applyZoom(pxPerBeat * 1.15, rowHeight, rect ? rect.left + rect.width / 2 : undefined, rect ? rect.top + rect.height / 2 : undefined);
-        return;
-      }
-      if (event.code === 'Minus' || event.code === 'NumpadSubtract') {
-        event.preventDefault();
-        const el = scrollRef.current;
-        const rect = el?.getBoundingClientRect();
-        applyZoom(pxPerBeat / 1.15, rowHeight, rect ? rect.left + rect.width / 2 : undefined, rect ? rect.top + rect.height / 2 : undefined);
-        return;
-      }
-      if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.code)) return;
-      if (selectedNoteIds.length === 0) return;
-      event.preventDefault();
-      const selected = (clip.notes ?? []).filter(note => selectedNoteIds.includes(note.id));
-      if (selected.length === 0) return;
-      const timeStep = event.shiftKey ? BEATS_PER_BAR : SNAP;
-      const pitchStep = event.shiftKey ? 12 : 1;
-      beginGesture('Nudge notes');
-      let previewName: string | null = null;
-      for (const note of selected) {
-        if (event.code === 'ArrowLeft' || event.code === 'ArrowRight') {
-          const delta = (event.code === 'ArrowRight' ? 1 : -1) * timeStep;
-          const nextStart = clamp(note.start + delta, 0, Math.max(0, clip.duration - note.duration));
-          updateNote(clip.id, note.id, { start: nextStart });
-        } else {
-          const delta = (event.code === 'ArrowUp' ? 1 : -1) * pitchStep;
-          const nextMidi = clamp(noteMidi(note) + delta, 0, 127);
-          const nextName = midiToNoteName(nextMidi);
-          previewName = nextName;
-          updateNote(clip.id, note.id, { note: nextName });
-        }
-      }
-      commitGesture();
-      if (previewName) previewNote(previewName);
+    const center = () => {
+      const el = scrollRef.current;
+      const rect = el?.getBoundingClientRect();
+      return {
+        x: rect ? rect.left + rect.width / 2 : undefined,
+        y: rect ? rect.top + rect.height / 2 : undefined,
+      };
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    setPianoRollHandlers({
+      zoomIn: () => {
+        const { x, y } = center();
+        applyZoom(pxPerBeat * 1.15, rowHeight, x, y);
+      },
+      zoomOut: () => {
+        const { x, y } = center();
+        applyZoom(pxPerBeat / 1.15, rowHeight, x, y);
+      },
+      quantize: () => {
+        if (clip && selectedNoteIds.length > 0) quantizeSelectedNotes(clip.id);
+      },
+      selectAll: () => {
+        if (!clip) return;
+        useDAWStore.setState({ selectedNoteIds: (clip.notes ?? []).map(note => note.id) });
+      },
+      nudge: (direction, large) => {
+        if (!clip || selectedNoteIds.length === 0) return;
+        const selected = (clip.notes ?? []).filter(note => selectedNoteIds.includes(note.id));
+        if (selected.length === 0) return;
+        const timeStep = large ? BEATS_PER_BAR : SNAP;
+        const pitchStep = large ? 12 : 1;
+        beginGesture('Nudge notes');
+        let previewName: string | null = null;
+        for (const note of selected) {
+          if (direction === 'left' || direction === 'right') {
+            const delta = (direction === 'right' ? 1 : -1) * timeStep;
+            const nextStart = clamp(note.start + delta, 0, Math.max(0, clip.duration - note.duration));
+            updateNote(clip.id, note.id, { start: nextStart });
+          } else {
+            const delta = (direction === 'up' ? 1 : -1) * pitchStep;
+            const nextMidi = clamp(noteMidi(note) + delta, 0, 127);
+            const nextName = midiToNoteName(nextMidi);
+            previewName = nextName;
+            updateNote(clip.id, note.id, { note: nextName });
+          }
+        }
+        commitGesture();
+        if (previewName) previewNote(previewName);
+      },
+    });
+    return () => setPianoRollHandlers(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clip, selectedNoteIds, quantizeSelectedNotes, pxPerBeat, rowHeight, BEATS_PER_BAR, SNAP, updateNote]);
 
@@ -1082,7 +1079,7 @@ export function PianoRoll() {
                               setContextMenu(null);
                           }}
                       >
-                          Delete
+                          Delete <span className="float-right text-[10px] opacity-60">{shortcutLabel('delete-selection')}</span>
                       </button>
                       <button
                           className="w-full text-left px-4 py-1.5 hover:bg-emerald-500 hover:text-white"
@@ -1109,7 +1106,7 @@ export function PianoRoll() {
                               setContextMenu(null);
                           }}
                       >
-                          Quantize (Q)
+                          Quantize ({shortcutLabel('quantize-notes')})
                       </button>
                   </>
                   );

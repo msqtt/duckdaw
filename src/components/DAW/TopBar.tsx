@@ -19,6 +19,8 @@ import { MasterVisualizer } from './MasterVisualizer';
 import { createNewProject, deleteTemplate, saveProject, openProject, getRecentProjects, openRecentProject, RecentProject, saveAsTemplate, getTemplates, openTemplate, ProjectTemplate } from '../../lib/projectStorage';
 import toast from 'react-hot-toast';
 import { openMidiImportFiles } from '../../lib/midiImportBus';
+import { shortcutLabel } from '../../commands/registry';
+import { getUiHandlers } from '../../commands/viewBridge';
 
 import { useShallow } from 'zustand/react/shallow';
 
@@ -146,20 +148,7 @@ export function TopBar() {
     }, 1500);
   };
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
-      const target = event.target as HTMLElement | null;
-      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement || target?.isContentEditable) return;
-      if (document.querySelector('[role="dialog"]')) return;
-      if (event.code === 'KeyT') {
-        event.preventDefault();
-        tapTempo();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [setBpm]);
+
 
   useEffect(() => {
     let lastText = '';
@@ -240,10 +229,12 @@ export function TopBar() {
             align="left"
             options={[
               { value: 'new', label: 'New Project (Reset)' },
-              { value: 'open', label: 'Open... (Ctrl+O)' },
+              { value: 'open', label: `Open... (${shortcutLabel('open-project')})` },
               { value: 'import_midi', label: 'Import MIDI...' },
-              { value: 'save', label: 'Save (Ctrl+S)' },
-              { value: 'save_as', label: 'Save As... (Ctrl+Shift+S)' },
+              { value: 'save', label: `Save (${shortcutLabel('save-project')})` },
+              { value: 'save_as', label: `Save As... (${shortcutLabel('save-project-as')})` },
+              { value: 'command_palette', label: `Command Palette... (${shortcutLabel('command-palette')})` },
+              { value: 'shortcuts', label: `Keyboard Shortcuts (${shortcutLabel('show-shortcuts')})` },
               { value: 'save_template', label: 'Save as Template...' },
               ...(templates.length > 0 ? [{ value: 'divider_tpl', label: '--- Templates ---' }] : []),
               ...templates.map((tpl, i) => ({
@@ -297,6 +288,14 @@ export function TopBar() {
                     toast.error(`Failed to load: ${e.message}`);
                   }
                 }
+                return;
+              }
+              if (val === 'command_palette') {
+                getUiHandlers().openPalette();
+                return;
+              }
+              if (val === 'shortcuts') {
+                getUiHandlers().openShortcuts();
                 return;
               }
               if (val === 'import_midi') {
@@ -387,7 +386,7 @@ export function TopBar() {
             className="p-2 hover:bg-neutral-300 dark:hover:bg-neutral-700 rounded transition-colors disabled:opacity-30 disabled:hover:bg-transparent"
             onClick={() => undoAction()}
             disabled={pastStates.length === 0}
-            title={undoLabel ? `Undo ${undoLabel} (Ctrl+Z)` : 'Undo (Ctrl+Z)'}
+            title={undoLabel ? `Undo ${undoLabel} (${shortcutLabel('undo')})` : `Undo (${shortcutLabel('undo')})`}
             aria-label={undoLabel ? `Undo ${undoLabel}` : 'Undo'}
           >
             <Undo2 size={18} />
@@ -396,7 +395,7 @@ export function TopBar() {
             className="p-2 hover:bg-neutral-300 dark:hover:bg-neutral-700 rounded transition-colors disabled:opacity-30 disabled:hover:bg-transparent"
             onClick={() => redoAction()}
             disabled={futureStates.length === 0}
-            title={redoLabel ? `Redo ${redoLabel} (Ctrl+Shift+Z)` : 'Redo (Ctrl+Shift+Z)'}
+            title={redoLabel ? `Redo ${redoLabel} (${shortcutLabel('redo')})` : `Redo (${shortcutLabel('redo')})`}
             aria-label={redoLabel ? `Redo ${redoLabel}` : 'Redo'}
           >
             <Redo2 size={18} />
@@ -408,6 +407,7 @@ export function TopBar() {
             className="p-2 hover:bg-neutral-300 dark:hover:bg-neutral-700 rounded transition-colors"
             aria-label="Stop"
             onClick={handleStop}
+            title={`Stop (${shortcutLabel('stop')})`}
           >
             <Square size={20} className="fill-neutral-600 dark:fill-neutral-300" />
           </button>
@@ -450,7 +450,7 @@ export function TopBar() {
           <button 
             className={`p-2 rounded transition-colors ${isLooping ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-500' : 'hover:bg-neutral-300 dark:hover:bg-neutral-700'}`}
             onClick={toggleLoop}
-            title="Cycle Mode (L)"
+            title={`Cycle Mode (${shortcutLabel('toggle-loop')})`}
             aria-label="Toggle cycle mode"
           >
             <Repeat size={18} />
@@ -569,7 +569,7 @@ export function TopBar() {
             <button
               type="button"
               onClick={tapTempo}
-              title="Tap tempo (T)"
+              title={`Tap tempo (${shortcutLabel('tap-tempo')})`}
               aria-label="Tap tempo"
               className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 hover:border-emerald-500 hover:text-emerald-500 transition-colors"
             >Tap</button>

@@ -11,6 +11,8 @@ import { subscribeFrame } from '../../lib/ticker';
 import { decodeAudioFile, primeWaveformFromBuffer } from '../../lib/waveformCache';
 import { ConfirmModal } from '../ui/ConfirmModal';
 import { PromptModal } from '../ui/PromptModal';
+import { setArrangeHandlers } from '../../commands/viewBridge';
+import { shortcutLabel } from '../../commands/registry';
 
 const SNAP_TO_BEAT = 1; // 1 beat
 
@@ -505,70 +507,41 @@ export function ArrangeView() {
   }, [setZoom]);
 
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement || target?.isContentEditable) return;
-      if (document.querySelector('[role="dialog"]')) return;
+    const zoomBy = (factor: number) => {
       const state = useDAWStore.getState();
-      if (state.bottomPanel === 'piano-roll') return;
-      if (event.code === 'Equal' || event.code === 'NumpadAdd' || event.code === 'Minus' || event.code === 'NumpadSubtract') {
-        event.preventDefault();
-        const factor = (event.code === 'Equal' || event.code === 'NumpadAdd') ? 1.15 : 1 / 1.15;
-        const container = containerRef.current;
-        if (container) {
-          const cursorOffsetX = container.clientWidth / 2;
-          const next = zoomAroundCursor({
-            zoom: state.zoom,
-            nextZoom: state.zoom * factor,
-            scrollLeft: container.scrollLeft,
-            cursorOffsetX,
-          });
-          setZoom(next.zoom);
-          requestAnimationFrame(() => {
-            if (containerRef.current) containerRef.current.scrollLeft = next.scrollLeft;
-          });
-        } else {
-          setZoom(state.zoom * factor);
-        }
-        return;
-      }
-      if (event.code === 'KeyL' && !event.ctrlKey && !event.metaKey && !event.altKey) {
-        event.preventDefault();
-        state.toggleLoop();
-        return;
-      }
-      if (event.code === 'KeyF' && !event.ctrlKey && !event.metaKey && !event.altKey) {
-        event.preventDefault();
-        fitProject();
-        return;
-      }
-      if (event.code === 'Home') {
-        event.preventDefault();
-        seekToBeat(0);
-        if (containerRef.current) containerRef.current.scrollLeft = 0;
-        return;
-      }
-      if (event.code === 'End') {
-        event.preventDefault();
-        const end = useDAWStore.getState().clips
-          .filter(clip => clip.arrangementId === useDAWStore.getState().activeArrangementId)
-          .reduce((max, clip) => Math.max(max, clip.start + clip.duration), 0);
-        seekToBeat(end);
-        return;
-      }
-      if (event.code === 'Comma' || event.code === 'Period') {
-        event.preventDefault();
-        const current = transportPositionToBeats(Tone.Transport.position.toString(), state.timeSignature);
-        const sorted = [...state.markers].sort((a, b) => a.position - b.position);
-        if (sorted.length === 0) return;
-        const target = event.code === 'Period'
-          ? sorted.find(marker => marker.position > current + 0.01) ?? sorted[0]
-          : [...sorted].reverse().find(marker => marker.position < current - 0.01) ?? sorted[sorted.length - 1];
-        seekToBeat(target.position);
+      const container = containerRef.current;
+      if (container) {
+        const next = zoomAroundCursor({
+          zoom: state.zoom,
+          nextZoom: state.zoom * factor,
+          scrollLeft: container.scrollLeft,
+          cursorOffsetX: container.clientWidth / 2,
+        });
+        setZoom(next.zoom);
+        requestAnimationFrame(() => {
+          if (containerRef.current) containerRef.current.scrollLeft = next.scrollLeft;
+        });
+      } else {
+        setZoom(state.zoom * factor);
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    setArrangeHandlers({
+      zoomIn: () => zoomBy(1.15),
+      zoomOut: () => zoomBy(1 / 1.15),
+      fit: fitProject,
+      goStart: () => {
+        seekToBeat(0);
+        if (containerRef.current) containerRef.current.scrollLeft = 0;
+      },
+      goEnd: () => {
+        const state = useDAWStore.getState();
+        const end = state.clips
+          .filter(clip => clip.arrangementId === state.activeArrangementId)
+          .reduce((max, clip) => Math.max(max, clip.start + clip.duration), 0);
+        seekToBeat(end);
+      },
+    });
+    return () => setArrangeHandlers(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [setZoom, fitProject]);
 
@@ -1121,7 +1094,7 @@ export function ArrangeView() {
                                 close();
                             }}
                         >
-                            Split at playhead <span className="float-right text-xs opacity-50">S</span>
+                            Split at playhead <span className="float-right text-xs opacity-50">{shortcutLabel('split')}</span>
                         </button>
                         <button
                             className="w-full text-left px-4 py-1.5 hover:bg-emerald-500 hover:text-white"

@@ -14,8 +14,10 @@ import { MidiImportModal, type MidiImportFileEntry } from './components/DAW/Midi
 import { ConfirmModal } from './components/ui/ConfirmModal';
 import { ConfirmHost } from './components/ui/ConfirmHost';
 import { ShortcutOverlay } from './components/ui/ShortcutOverlay';
-import { dawStore, useDAWStore, cancelGesture, isGestureActive } from './store/dawStore';
-import { useShallow } from 'zustand/react/shallow';
+import { CommandPalette } from './components/ui/CommandPalette';
+import { installGlobalShortcuts } from './commands/registry';
+import { setUiHandlers } from './commands/viewBridge';
+import { dawStore, useDAWStore } from './store/dawStore';
 import { engine } from './lib/audioEngine';
 import { MidiCapture, connectMidiInputs } from './lib/midiInput';
 import { beatsPerBar, beatsToTransportPosition, secondsToBeats, transportPositionToBeats, type TimeSignature } from './lib/time';
@@ -66,11 +68,11 @@ export default function DAWApp() {
   const bottomPanel = useDAWStore(state => state.bottomPanel);
   const isRecording = useDAWStore(state => state.isRecording);
   const isMicRecording = useDAWStore(state => state.isMicRecording);
-  const [init, setInit] = useState(false);
   const [recoveryAvailable, setRecoveryAvailable] = useState(false);
   const [midiImportFiles, setMidiImportFiles] = useState<MidiImportFileEntry[]>([]);
   const [midiImportStartBeat, setMidiImportStartBeat] = useState(0);
   const [showShortcuts, setShowShortcuts] = useState(false);
+  const [showPalette, setShowPalette] = useState(false);
   const micRecordingStartBeat = useRef(0);
   const micRecordingTrackId = useRef<string | null>(null);
   const midiCapture = useRef(new MidiCapture());
@@ -128,168 +130,13 @@ export default function DAWApp() {
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, []);
 
-  useEffect(() => {
-    // Keyboard shortcuts
-    const handleKeyDown = async (e: KeyboardEvent) => {
-      // Don't trigger if user is typing in an input
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement || (e.target as HTMLElement | null)?.isContentEditable) return;
-      
-      const state = useDAWStore.getState();
-
-      if ((e.key === '?' || (e.key === '/' && e.shiftKey)) && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        if (document.querySelector('[role="dialog"]')) return;
-        e.preventDefault();
-        setShowShortcuts(true);
-        return;
-      }
-
-      if (e.code === 'Escape') {
-        // Let open dialogs handle their own Escape first.
-        if (document.querySelector('[role="dialog"]')) return;
-        if (state.bottomPanel) state.setBottomPanel(null);
-        else { state.selectClip(null); state.selectNote(null); }
-        return;
-      }
-
-      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyZ') {
-        e.preventDefault();
-        if (e.shiftKey) state.redo();
-        else state.undo();
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyY') {
-        e.preventDefault();
-        state.redo();
-        return;
-      }
-
-      if (e.code === 'Space') {
-        e.preventDefault();
-        
-        if (Tone.context.state !== 'running') {
-            await engine.initialize();
-            setInit(true);
-        }
-        
-        if (state.isPlaying) {
-          engine.pause();
-        } else {
-          engine.play();
-        }
-        state.togglePlay();
-      } else if (((e.code === 'KeyS' && !e.ctrlKey && !e.metaKey && !e.altKey) || ((e.ctrlKey || e.metaKey) && e.code === 'KeyE')) && state.bottomPanel !== 'piano-roll' && state.selectedClipIds.length > 0) {
-         e.preventDefault();
-         const playheadBeat = Tone.Transport.ticks / Tone.Transport.PPQ;
-         state.splitClipsAt(playheadBeat);
-      } else if (e.code === 'Enter') {
-         engine.stop();
-         state.stop();
-      } else if (e.code === 'Backspace' || e.code === 'Delete') {
-         // Note selection takes precedence: editing notes requires the parent
-         // clip to be selected, so deleting clips first would destroy the clip.
-         if (state.selectedNoteIds.length > 0 && state.bottomPanel === 'piano-roll') {
-             const currentClipId = state.selectedClipIds[0];
-             if (currentClipId) {
-                 state.deleteNotes(currentClipId, state.selectedNoteIds);
-             }
-         } else if (state.selectedClipIds.length > 0) {
-             state.deleteClips(state.selectedClipIds);
-         }
-      } else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyD') {
-          e.preventDefault(); // Duplicate
-          if (state.selectedClipIds.length > 0 && state.bottomPanel !== 'piano-roll') {
-              state.duplicateClips(state.selectedClipIds);
-          }
-          if (state.selectedNoteIds.length > 0 && state.bottomPanel === 'piano-roll') {
-              const currentClip = state.clips.find(c => c.id === state.selectedClipIds[0]);
-              const selectedNotes = currentClip?.notes?.filter(n => state.selectedNoteIds.includes(n.id)) ?? [];
-              if (currentClip && selectedNotes.length > 0) {
-                  // Duplicate the whole selection right after its end, keeping relative offsets.
-                  const minStart = Math.min(...selectedNotes.map(n => n.start));
-                  const maxEnd = Math.max(...selectedNotes.map(n => n.start + n.duration));
-                  const shift = maxEnd - minStart;
-                  state.addNotes(currentClip.id, selectedNotes.map(note => ({
-                      ...note,
-                      start: Math.max(0, Math.min(note.start + shift, currentClip.duration - note.duration)),
-                  })));
-              }
-          }
-      } else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyC') {
-          e.preventDefault(); // Copy
-          if (state.selectedClipIds.length > 0 && state.bottomPanel !== 'piano-roll') {
-              const copiedClips = state.clips.filter(c => state.selectedClipIds.includes(c.id));
-              state.setClipboard('clips', copiedClips);
-          } else if (state.selectedNoteIds.length > 0 && state.bottomPanel === 'piano-roll') {
-              const currentClip = state.clips.find(c => c.id === state.selectedClipIds[0]);
-              if (currentClip && currentClip.notes) {
-                  const copiedNotes = currentClip.notes.filter(n => state.selectedNoteIds.includes(n.id));
-                  state.setClipboard('notes', copiedNotes);
-              }
-          }
-      } else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyX') {
-          e.preventDefault(); // Cut
-          if (state.selectedClipIds.length > 0 && state.bottomPanel !== 'piano-roll') {
-              const copiedClips = state.clips.filter(c => state.selectedClipIds.includes(c.id));
-              state.setClipboard('clips', copiedClips);
-              state.deleteClips(state.selectedClipIds);
-          } else if (state.selectedNoteIds.length > 0 && state.bottomPanel === 'piano-roll') {
-              const currentClip = state.clips.find(c => c.id === state.selectedClipIds[0]);
-              if (currentClip && currentClip.notes) {
-                  const copiedNotes = currentClip.notes.filter(n => state.selectedNoteIds.includes(n.id));
-                  state.setClipboard('notes', copiedNotes);
-                  state.deleteNotes(currentClip.id, state.selectedNoteIds);
-              }
-          }
-      } else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyV') {
-          e.preventDefault(); // Paste
-          if (state.bottomPanel !== 'piano-roll' && state.clipboardClips.length > 0) {
-              const playheadBeat = Tone.Transport.ticks / Tone.Transport.PPQ;
-              state.pasteClips(playheadBeat);
-          } else if (state.bottomPanel === 'piano-roll' && state.clipboardNotes.length > 0) {
-              // Paste notes anchored at the playhead, preserving relative offsets.
-              const currentClip = state.clips.find(c => c.id === state.selectedClipIds[0]);
-              if (currentClip) {
-                  const playheadBeat = Tone.Transport.ticks / Tone.Transport.PPQ;
-                  const anchor = Math.max(0, playheadBeat - currentClip.start);
-                  const minStart = Math.min(...state.clipboardNotes.map(n => n.start));
-                  state.pasteNotes(currentClip.id, state.clipboardNotes.map(note => ({
-                      ...note,
-                      start: Math.max(0, Math.min(anchor + note.start - minStart, currentClip.duration - note.duration)),
-                  })));
-              }
-          }
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+  useEffect(() => installGlobalShortcuts(), []);
 
   useEffect(() => {
-    const handleGlobalShortcuts = async (e: KeyboardEvent) => {
-      // Allow Ctrl+S / Ctrl+O even if focused inside inputs
-      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyS') {
-        e.preventDefault();
-        try {
-          const forceDialog = e.shiftKey;
-          const result = await saveProject(forceDialog);
-          if (result === 'saved' || result === 'downloaded') {
-            toast.success(forceDialog ? 'Project saved as new file' : 'Project saved');
-          }
-        } catch (err: any) {
-          toast.error(`Save failed: ${err.message}`);
-        }
-      } else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyO') {
-        e.preventDefault();
-        try {
-          const opened = await openProject();
-          if (opened) toast.success('Project loaded');
-        } catch (err: any) {
-          toast.error(`Load failed: ${err.message}`);
-        }
-      }
-    };
-    window.addEventListener('keydown', handleGlobalShortcuts);
-    return () => window.removeEventListener('keydown', handleGlobalShortcuts);
+    setUiHandlers({
+      openPalette: () => { setShowPalette(true); setShowShortcuts(false); },
+      openShortcuts: () => { setShowShortcuts(true); setShowPalette(false); },
+    });
   }, []);
 
   useEffect(() => {
@@ -632,6 +479,7 @@ export default function DAWApp() {
       />
       <ConfirmHost />
       <ShortcutOverlay isOpen={showShortcuts} onClose={() => setShowShortcuts(false)} />
+      <CommandPalette isOpen={showPalette} onClose={() => setShowPalette(false)} />
       <Toaster position="bottom-right" toastOptions={{ className: 'dark:bg-neutral-800 dark:text-neutral-100', style: { borderRadius: '8px', background: '#333', color: '#fff' } }} />
     </div>
   );
