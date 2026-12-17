@@ -2,7 +2,7 @@ import React from 'react';
 import { X, SlidersHorizontal } from 'lucide-react';
 import { useDAWStore, type EnvConfig, type Track } from '../../store/dawStore';
 import { getInstrumentPlugin } from '../../lib/plugins/registry';
-import { resolveParams } from '../../lib/plugins/params';
+import { resolveParams, visiblePluginParams } from '../../lib/plugins/params';
 import type { ParamSpec, ParamValue } from '../../lib/plugins/types';
 import { instrumentDefaultEnv } from '../../lib/plugins/instruments';
 import { ParamControl } from './ParamControl';
@@ -36,6 +36,7 @@ export function SynthEditor({ track, onClose }: { track: Track; onClose: () => v
   const plugin = getInstrumentPlugin(track.instrument ?? 'synth');
   const resolved = resolveParams(plugin?.params ?? [], track.instrumentParams);
   const supportsEnv = (track.instrument ?? 'synth') !== 'drum';
+  const editableParams = visiblePluginParams(plugin?.params ?? [], supportsEnv);
   const currentEnv: EnvConfig = track.env ?? instrumentDefaultEnv[track.instrument ?? 'synth'] ?? { attack: 0.01, decay: 0.2, sustain: 0.5, release: 0.5 };
 
   const setParam = (key: string, value: ParamValue) => {
@@ -90,7 +91,7 @@ export function SynthEditor({ track, onClose }: { track: Track; onClose: () => v
             </section>
           )}
 
-          {plugin && groupSpecs(plugin.params).map(([group, specs]) => (
+          {plugin && groupSpecs(editableParams).map(([group, specs]) => (
             <section key={group} className="flex flex-col gap-2">
               <h3 className="text-[10px] font-bold uppercase tracking-wider text-neutral-400">{group}</h3>
               <div className="grid grid-cols-2 gap-x-5 gap-y-3">

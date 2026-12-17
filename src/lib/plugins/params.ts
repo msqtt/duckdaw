@@ -36,6 +36,15 @@ export function resolveParams(specs: ParamSpec[], stored?: ParamValues | null): 
 
 // Slider position <-> value mapping. Log taper keeps frequency/cutoff controls
 // musically even across their range.
+const AMP_ENVELOPE_KEYS = new Set(['attack', 'decay', 'sustain', 'release']);
+
+// Tracks with a shared amp envelope edit it via track.env; hide plugin-declared
+// ADSR specs so the UI never shows two conflicting sets of envelope controls.
+export function visiblePluginParams(specs: ParamSpec[], hasTrackEnvelope: boolean): ParamSpec[] {
+  if (!hasTrackEnvelope) return specs;
+  return specs.filter(spec => !AMP_ENVELOPE_KEYS.has(spec.key));
+}
+
 export function paramToNorm(spec: ParamSpec, value: number): number {
   const min = spec.min ?? 0;
   const max = spec.max ?? 1;

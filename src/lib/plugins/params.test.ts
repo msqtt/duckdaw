@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normToParam, paramToNorm, resolveParams } from './params';
+import { normToParam, paramToNorm, resolveParams, visiblePluginParams } from './params';
 import type { ParamSpec } from './types';
 
 const specs: ParamSpec[] = [
@@ -50,5 +50,23 @@ describe('param taper mapping', () => {
     expect(normToParam(cutoff, 2)).toBe(20000);
     expect(normToParam(cutoff, -1)).toBe(20);
     expect(normToParam(specs[1], 0.5)).toBe(Math.round(1 + 0.5 * 7));
+  });
+});
+
+describe('visiblePluginParams', () => {
+  const withEnv: ParamSpec[] = [
+    ...specs,
+    { key: 'attack', label: 'Attack', type: 'float', default: 0.01 },
+    { key: 'decay', label: 'Decay', type: 'float', default: 0.2 },
+    { key: 'sustain', label: 'Sustain', type: 'float', default: 0.5 },
+    { key: 'release', label: 'Release', type: 'float', default: 0.5 },
+  ];
+
+  it('hides plugin ADSR specs when the track owns the amp envelope', () => {
+    expect(visiblePluginParams(withEnv, true).map(spec => spec.key)).toEqual(['cutoff', 'voices', 'wave', 'sync']);
+  });
+
+  it('keeps plugin ADSR specs when there is no shared track envelope', () => {
+    expect(visiblePluginParams(withEnv, false)).toHaveLength(withEnv.length);
   });
 });
