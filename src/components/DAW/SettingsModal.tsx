@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useDAWStore, resetHistory } from '../../store/dawStore';
 import { useShallow } from 'zustand/react/shallow';
 import * as Tone from 'tone';
-import { Github, FileDown, FileUp, X, RefreshCw, LogOut, CloudUpload, CloudDownload, Keyboard } from 'lucide-react';
+import { Github, FileDown, FileUp, X, RefreshCw, LogOut, CloudUpload, CloudDownload, Keyboard, Info } from 'lucide-react';
 import { listMidiInputs, type MidiInputInfo } from '../../lib/midiInput';
 import { listAudioInputDevices, type AudioInputDevice } from '../../lib/recorder';
 import { getUiHandlers } from '../../commands/viewBridge';
@@ -13,6 +13,7 @@ import {
 } from '../../lib/githubSync';
 import toast from 'react-hot-toast';
 import { Dialog } from '../ui/Dialog';
+import { AboutModal } from './AboutModal';
 
 export function SettingsModal({ onClose }: { onClose: () => void }) {
   const titleId = React.useId();
@@ -37,6 +38,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   const [syncStatus, setSyncStatus] = useState<{ label: string; loaded: number; total: number } | null>(null);
   const [conflict, setConflict] = useState<{ message: string; remote?: RemoteFileInfo } | null>(null);
   const [newPath, setNewPath] = useState('');
+  const [showAbout, setShowAbout] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const [snapshots, setSnapshots] = useState<RecoverySnapshotSummary[]>([]);
   const [templateCount, setTemplateCount] = useState(0);
@@ -260,6 +262,8 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   const progressPercent = syncStatus && syncStatus.total > 0
     ? Math.min(100, Math.round((syncStatus.loaded / syncStatus.total) * 100))
     : 0;
+
+  if (showAbout) return <AboutModal onClose={() => setShowAbout(false)} />;
 
   return (
     <Dialog isOpen onClose={onClose} labelledBy={titleId} overlayClassName="bg-black/60 z-50" className="bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-800 rounded-lg shadow-xl w-full max-w-md max-h-[88vh] flex flex-col overflow-hidden text-neutral-800 dark:text-neutral-200">
@@ -688,6 +692,18 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                 Use a <a href="https://github.com/settings/tokens" target="_blank" rel="noreferrer" className="text-emerald-500 hover:underline">Classic PAT</a> or fine-grained token with Contents read/write permission. Errors 401/403/404/409/422/429 are reported with recovery hints.
               </p>
             </div>
+          </div>
+
+          {/* About Section */}
+          <div className="space-y-3">
+            <h3 className="text-sm font-semibold uppercase text-neutral-500">About</h3>
+            <button
+              type="button"
+              onClick={() => setShowAbout(true)}
+              className="w-full flex items-center justify-center gap-2 px-3 py-2 bg-neutral-200 dark:bg-neutral-800 hover:bg-neutral-300 dark:hover:bg-neutral-700 rounded transition-colors"
+            >
+              <Info size={16} /> About DuckDAW
+            </button>
           </div>
         </div>
     </Dialog>

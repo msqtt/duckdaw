@@ -162,4 +162,18 @@ describe('cross-component compliance contracts', () => {
     expect(dialog).toContain('onKeyDown={stopPortalEvent}');
     expect(dialog).toContain('event.stopPropagation();\n        if (closeOnBackdrop');
   });
+
+  it('opens an About window with injected build metadata and author details', () => {
+    const settings = source('../components/DAW/SettingsModal.tsx');
+    expect(settings).toContain('<AboutModal');
+    expect(settings).toContain('setShowAbout(true)');
+    expect(settings).toContain('About DuckDAW');
+    const about = source('../components/DAW/AboutModal.tsx');
+    expect(about).toContain('info.branch');
+    expect(about).toContain('info.commit');
+    expect(about).toContain('info.tag');
+    expect(about).toContain('info.authorName');
+    expect(about).toContain('info.authorAvatarUrl');
+    expect(source('../../vite.config.ts')).toContain('__APP_BUILD_INFO__');
+  });
 });
