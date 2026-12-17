@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import * as Tone from 'tone';
 import { Trash2 } from 'lucide-react';
 import { useDAWStore, beginGesture, commitGesture, cancelGesture, Clip } from '../../store/dawStore';
+import { noteNameToMidi } from '../../lib/noteUtils';
 import { AudioWaveform } from './AudioWaveform';
 import { useShallow } from 'zustand/react/shallow';
 
@@ -120,8 +121,7 @@ function ClipItemComponent({ clip, trackColor, onContextMenu, onDeletePrompt }: 
         {clip.type === 'midi' && clip.notes && (
             <div className="absolute bottom-1 left-2 pl-0 right-2 top-5 flex pointer-events-none">
                 {clip.notes.map(note => {
-                    let midi = 60;
-                    try { midi = Tone.Frequency(note.note).toMidi(); } catch(e) {}
+                    const midi = noteNameToMidi(note.note) ?? 60;
                     const yPct = Math.max(0, Math.min(100, ((midi - 36) / 48) * 100));
                     return (
                         <div 

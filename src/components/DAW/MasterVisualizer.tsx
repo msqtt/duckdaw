@@ -1,5 +1,6 @@
 import React, { useRef, useEffect, useState } from 'react';
 import * as Tone from 'tone';
+import { subscribeFrame } from '../../lib/ticker';
 
 export function MasterVisualizer() {
     const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -9,10 +10,7 @@ export function MasterVisualizer() {
         const analyser = new Tone.Analyser(mode, 128);
         Tone.getDestination().connect(analyser);
 
-        let animationId: number;
-        
         const draw = () => {
-            animationId = requestAnimationFrame(draw);
             const canvas = canvasRef.current;
             if (!canvas) return;
             const ctx = canvas.getContext('2d');
@@ -53,9 +51,10 @@ export function MasterVisualizer() {
         };
 
         draw();
+        const unsubscribe = subscribeFrame(draw);
 
         return () => {
-            cancelAnimationFrame(animationId);
+            unsubscribe();
             analyser.dispose();
         };
     }, [mode]);

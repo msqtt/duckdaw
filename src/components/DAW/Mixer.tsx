@@ -5,21 +5,20 @@ import { engine } from '../../lib/audioEngine';
 import { useShallow } from 'zustand/react/shallow';
 import { Dropdown } from '../ui/Dropdown';
 import { EffectRack } from './EffectRack';
+import { subscribeFrame } from '../../lib/ticker';
 
 const sliderThumb = '[&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:h-2 [&::-webkit-slider-thumb]:w-2 [&::-webkit-slider-thumb]:rounded-full [&::-moz-range-thumb]:h-2 [&::-moz-range-thumb]:w-2 [&::-moz-range-thumb]:border-none [&::-moz-range-thumb]:rounded-full';
 
 function useMeterAnimation(getLevel: () => number, meterRef: React.RefObject<HTMLDivElement | null>, deps: unknown[]) {
   useEffect(() => {
-    let animationFrameId: number;
     const updateMeter = () => {
       const level = getLevel();
       let db = Array.isArray(level) ? level[0] : level;
       if (!isFinite(db)) db = -100;
       if (meterRef.current) meterRef.current.style.height = `${Math.max(0, Math.min(100, (db + 60) * (100 / 60)))}%`;
-      animationFrameId = requestAnimationFrame(updateMeter);
     };
     updateMeter();
-    return () => cancelAnimationFrame(animationFrameId);
+    return subscribeFrame(updateMeter);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
 }

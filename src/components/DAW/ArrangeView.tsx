@@ -5,6 +5,7 @@ import * as Tone from 'tone';
 import { Dropdown } from '../ui/Dropdown';
 import toast from 'react-hot-toast';
 import { beatsToTransportPosition, beatsPerBar, transportPositionToBeats } from '../../lib/time';
+import { subscribeFrame } from '../../lib/ticker';
 import { ConfirmModal } from '../ui/ConfirmModal';
 import { PromptModal } from '../ui/PromptModal';
 
@@ -45,6 +46,12 @@ export function ArrangeView() {
   })));
   const PIXELS_PER_BEAT = zoom;
   const activeClips = clips.filter(clip => clip.arrangementId === activeArrangementId);
+  const clipsByTrack = new Map<string, Clip[]>();
+  for (const clip of activeClips) {
+    const list = clipsByTrack.get(clip.trackId);
+    if (list) list.push(clip);
+    else clipsByTrack.set(clip.trackId, [clip]);
+  }
   const SNAP = snapToGrid ? snapGridSize : 0.015625;
   const VISUAL_SNAP = snapGridSize;
   const totalBeats = 1000; // Large timeline
@@ -268,35 +275,26 @@ export function ArrangeView() {
   };
 
   useEffect(() => {
-    let animationFrameId: number;
     const updatePlayhead = () => {
       const line = document.getElementById('playhead-line');
       const handle = document.getElementById('playhead-handle');
-      
-      const px = (Tone.context.state === 'running')
-        ? (Tone.Transport.ticks / Tone.Transport.PPQ) * PIXELS_PER_BEAT
-        : transportPositionToBeats(Tone.Transport.position.toString(), useDAWStore.getState().timeSignature) * PIXELS_PER_BEAT;
+      const running = Tone.context.state === 'running';
+      const ticks = Tone.Transport.ticks / Tone.Transport.PPQ;
+      const px = (running ? ticks : transportPositionToBeats(Tone.Transport.position.toString(), useDAWStore.getState().timeSignature)) * PIXELS_PER_BEAT;
 
-      if (line) line.style.left = `${px}px`;
-      if (handle) handle.style.left = `${px}px`;
+      if (line) line.style.transform = `translateX(${px}px)`;
+      if (handle) handle.style.transform = `translateX(${px}px)`;
 
-      if (Tone.context.state === 'running') {
-        // Auto-scroll logic
-        if (containerRef.current) {
-            const container = containerRef.current;
-            const scrollLeft = container.scrollLeft;
-            const width = container.clientWidth;
-            if (px > scrollLeft + width - 50) { // Auto-scroll right
-                container.scrollLeft = px - width + 50;
-            } else if (px < scrollLeft) {
-                container.scrollLeft = px;
-            }
-        }
+      if (running && containerRef.current) {
+        const container = containerRef.current;
+        const scrollLeft = container.scrollLeft;
+        const width = container.clientWidth;
+        if (px > scrollLeft + width - 50) container.scrollLeft = px - width + 50;
+        else if (px < scrollLeft) container.scrollLeft = px;
       }
-      animationFrameId = requestAnimationFrame(updatePlayhead);
     };
     updatePlayhead();
-    return () => cancelAnimationFrame(animationFrameId);
+    return subscribeFrame(updatePlayhead);
   }, [PIXELS_PER_BEAT]);
 
   return (
@@ -702,7 +700,7 @@ export function ArrangeView() {
                         }}
                     />
                 )}
-                {activeClips.filter(c => c.trackId === t.id).map(c => (
+                {(clipsByTrack.get(t.id) ?? []).map(c => (
                     <ClipItem 
                         key={c.id} 
                         clip={c} 

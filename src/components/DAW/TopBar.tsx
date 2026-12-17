@@ -9,6 +9,7 @@ import { ConfirmModal } from '../ui/ConfirmModal';
 import { PromptModal } from '../ui/PromptModal';
 import { Dropdown } from '../ui/Dropdown';
 import { SNAP_MODES, type SnapMode } from '../../lib/time';
+import { subscribeFrame } from '../../lib/ticker';
 import { MasterVisualizer } from './MasterVisualizer';
 import { createNewProject, deleteTemplate, saveProject, openProject, getRecentProjects, openRecentProject, RecentProject, saveAsTemplate, getTemplates, openTemplate, ProjectTemplate } from '../../lib/projectStorage';
 import toast from 'react-hot-toast';
@@ -94,22 +95,26 @@ export function TopBar() {
     return () => document.removeEventListener('mousedown', handleOutside);
   }, []);
 
-  const [currentTime, setCurrentTime] = useState('0:00.000');
+  const timeDisplayRef = React.useRef<HTMLSpanElement>(null);
   const [bpmInput, setBpmInput] = useState(bpm.toString());
 
   useEffect(() => {
-    let animationFrameId: number;
+    let lastText = '';
     const updateTime = () => {
       // Real elapsed time, not the sixteenth-note fraction of the transport position.
+      // Write straight to the DOM so the 60fps clock does not re-render the top bar.
       const time = Tone.Transport.seconds;
       const mins = Math.floor(time / 60);
       const secs = Math.floor(time % 60);
       const ms = Math.floor((time % 1) * 1000);
-      setCurrentTime(`${mins}:${secs.toString().padStart(2, '0')}.${ms.toString().padStart(3, '0')}`);
-      animationFrameId = requestAnimationFrame(updateTime);
+      const text = `${mins}:${secs.toString().padStart(2, '0')}.${ms.toString().padStart(3, '0')}`;
+      if (text !== lastText && timeDisplayRef.current) {
+        lastText = text;
+        timeDisplayRef.current.textContent = text;
+      }
     };
     updateTime();
-    return () => cancelAnimationFrame(animationFrameId);
+    return subscribeFrame(updateTime);
   }, []);
 
   const handlePlay = async () => {
@@ -495,7 +500,7 @@ export function TopBar() {
           </div>
           <div className="w-px h-6 bg-neutral-400 dark:bg-neutral-700" />
           <div className="font-mono w-20 text-center text-sm font-semibold tracking-wider tabular-nums">
-             {currentTime}
+             <span ref={timeDisplayRef}>0:00.000</span>
           </div>
         </div>
       </div>

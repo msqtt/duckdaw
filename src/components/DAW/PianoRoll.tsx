@@ -3,6 +3,7 @@ import * as Tone from 'tone';
 import { useDAWStore, beginGesture, commitGesture, cancelGesture, Clip, Note } from '../../store/dawStore';
 import { engine } from '../../lib/audioEngine';
 import { beatsPerBar, isBeatBoundary } from '../../lib/time';
+import { subscribeFrame } from '../../lib/ticker';
 
 const NOTES = ['B', 'A#', 'A', 'G#', 'G', 'F#', 'F', 'E', 'D#', 'D', 'C#', 'C'];
 const OCTAVES = [6, 5, 4, 3, 2, 1]; // From top to bottom
@@ -20,6 +21,7 @@ function generateKeys() {
 }
 
 const KEYS = generateKeys();
+const KEY_INDEX = new Map(KEYS.map((key, index) => [key.note, index]));
 
 import { useShallow } from 'zustand/react/shallow';
 
@@ -55,6 +57,7 @@ export function PianoRoll() {
   const [marquee, setMarquee] = useState<{ xA: number, yA: number, xB: number, yB: number } | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number, y: number, noteId?: string, beat?: number } | null>(null);
 
+  const selectedNoteSet = new Set(selectedNoteIds);
   const VISUAL_SNAP = snapGridSize;
   const PIXELS_PER_BEAT = BEAT_WIDTH;
   const BEATS_PER_BAR = beatsPerBar(timeSignature as [number, number]);
@@ -126,25 +129,22 @@ export function PianoRoll() {
     if (!clipId || !scrollRef.current) return;
     const notes = useDAWStore.getState().clips.find(c => c.id === clipId)?.notes ?? [];
     const targetRow = notes.length > 0
-      ? notes.reduce((sum, n) => sum + KEYS.findIndex(k => k.note === n.note), 0) / notes.length
-      : KEYS.findIndex(k => k.note === 'C4');
+      ? notes.reduce((sum, n) => sum + (KEY_INDEX.get(n.note) ?? 0), 0) / notes.length
+      : (KEY_INDEX.get('C4') ?? 0);
     const viewport = scrollRef.current.clientHeight || 300;
     scrollRef.current.scrollTop = Math.max(0, targetRow * ROW_HEIGHT - viewport / 2);
   }, [clipId]);
 
   useEffect(() => {
-    let animationFrameId: number;
     const updatePlayhead = () => {
       const playhead = document.getElementById('piano-roll-playhead');
-      if (playhead && Tone.context.state === 'running' && clip) {
+      if (!playhead || !clip) return;
+      if (Tone.context.state === 'running') {
         const currentBeat = (Tone.Transport.ticks / Tone.Transport.PPQ);
-        // Playhead within the clip conceptually
         if (currentBeat >= clip.start && currentBeat <= clip.start + clip.duration) {
            playhead.style.display = 'block';
            const px = (currentBeat - clip.start) * BEAT_WIDTH;
            playhead.style.left = `${px}px`;
-
-           // Auto scroll
            if (scrollRef.current) {
                const container = scrollRef.current;
                const scrollLeft = container.scrollLeft;
@@ -159,10 +159,9 @@ export function PianoRoll() {
            playhead.style.display = 'none';
         }
       }
-      animationFrameId = requestAnimationFrame(updatePlayhead);
     };
     updatePlayhead();
-    return () => cancelAnimationFrame(animationFrameId);
+    return subscribeFrame(updatePlayhead);
   }, [clip]);
 
   if (!clip || clip.type !== 'midi') {
@@ -227,7 +226,7 @@ export function PianoRoll() {
     // Marquee Selection Logic
     const selectedIds: string[] = [];
     clip.notes?.forEach((note) => {
-        const keyIndex = KEYS.findIndex(k => k.note === note.note);
+        const keyIndex = (KEY_INDEX.get(note.note) ?? -1);
         if (keyIndex === -1) return;
         const noteTop = keyIndex * ROW_HEIGHT;
         const noteBottom = noteTop + ROW_HEIGHT;
@@ -370,10 +369,10 @@ export function PianoRoll() {
             // onClick removed since handled by pointer up
           >
              {clip.notes?.map(note => {
-                 const keyIndex = KEYS.findIndex(k => k.note === note.note);
+                 const keyIndex = (KEY_INDEX.get(note.note) ?? -1);
                  if (keyIndex === -1) return null;
                  
-                 const isSelected = selectedNoteIds.includes(note.id); // We will implement selectedNoteIds next
+                 const isSelected = selectedNoteSet.has(note.id);
 
                  return (
                      <div 
@@ -409,7 +408,7 @@ export function PianoRoll() {
                                 : [note.id];
                             const initialNotes = (clip.notes ?? [])
                                 .filter(n => movingIds.includes(n.id))
-                                .map(n => ({ id: n.id, start: n.start, duration: n.duration, note: n.note, keyIndex: KEYS.findIndex(k => k.note === n.note) }))
+                                .map(n => ({ id: n.id, start: n.start, duration: n.duration, note: n.note, keyIndex: KEY_INDEX.get(n.note) ?? -1 }))
                                 .filter(n => n.keyIndex !== -1);
                             beginGesture('Move notes');
 
@@ -502,7 +501,7 @@ export function PianoRoll() {
         <div ref={velScrollRef} className="flex-1 overflow-hidden relative">
           <div className="relative h-full" style={{ width: clip.duration * BEAT_WIDTH }}>
             {clip.notes?.map(note => {
-              const isSelected = selectedNoteIds.includes(note.id);
+              const isSelected = selectedNoteSet.has(note.id);
               return (
                 <div
                   key={note.id}

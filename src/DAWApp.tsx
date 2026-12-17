@@ -12,6 +12,7 @@ import { Mixer } from './components/DAW/Mixer';
 import { ExportModal } from './components/DAW/ExportModal';
 import { ConfirmModal } from './components/ui/ConfirmModal';
 import { dawStore, useDAWStore } from './store/dawStore';
+import { useShallow } from 'zustand/react/shallow';
 import { engine } from './lib/audioEngine';
 import { MidiCapture, connectMidiInputs } from './lib/midiInput';
 import { secondsToBeats, transportPositionToBeats } from './lib/time';
@@ -26,7 +27,9 @@ import {
 import toast, { Toaster } from 'react-hot-toast';
 
 export default function DAWApp() {
-  const { tracks, clips, buses, masterInserts, activeArrangementId, togglePlay, stop, bottomPanel, bpm, timeSignature, isLooping, metronomeOn, metronomeSound, metronomeVolume, metronomeSubdivisions, masterVolume, loopStart, loopEnd, isRecording, isMicRecording, isDirty } = useDAWStore();
+  const bottomPanel = useDAWStore(state => state.bottomPanel);
+  const isRecording = useDAWStore(state => state.isRecording);
+  const isMicRecording = useDAWStore(state => state.isMicRecording);
   const [init, setInit] = useState(false);
   const [recoveryAvailable, setRecoveryAvailable] = useState(false);
   const micRecordingStartBeat = useRef(0);
@@ -88,10 +91,10 @@ export default function DAWApp() {
         } else {
           engine.play();
         }
-        togglePlay();
+        state.togglePlay();
       } else if (e.code === 'Enter') {
          engine.stop();
-         stop();
+         state.stop();
       } else if (e.code === 'Backspace' || e.code === 'Delete') {
          // Note selection takes precedence: editing notes requires the parent
          // clip to be selected, so deleting clips first would destroy the clip.
@@ -228,6 +231,8 @@ export default function DAWApp() {
         || state.masterVolume !== previous.masterVolume
         || state.tracks !== previous.tracks
         || state.clips !== previous.clips
+        || state.buses !== previous.buses
+        || state.masterInserts !== previous.masterInserts
         || state.markers !== previous.markers
         || state.arrangements !== previous.arrangements
         || state.activeArrangementId !== previous.activeArrangementId;
@@ -250,27 +255,39 @@ export default function DAWApp() {
   }, []);
 
   useEffect(() => {
-    // Sync state to audio engine
-    engine.syncMixer(tracks, buses, masterInserts);
-    engine.syncClips(clips.filter(clip => clip.arrangementId === activeArrangementId));
-  }, [tracks, clips, buses, masterInserts, activeArrangementId]);
-
-  useEffect(() => {
-    engine.setBpm(bpm);
-    engine.setTimeSignature(timeSignature);
-  }, [bpm, timeSignature]);
-
-  useEffect(() => {
-    engine.setMetronome(metronomeOn, metronomeSound, metronomeVolume, metronomeSubdivisions);
-  }, [metronomeOn, metronomeSound, metronomeVolume, metronomeSubdivisions]);
-
-  useEffect(() => {
-    engine.setMasterVolume(masterVolume);
-  }, [masterVolume]);
-
-  useEffect(() => {
-    engine.setLoop(isLooping, loopStart, loopEnd);
-  }, [isLooping, loopStart, loopEnd]);
+    // Incremental, subscription-driven engine sync avoids re-rendering the app
+    // shell for every transport/mixer state change.
+    const syncGraph = (state: ReturnType<typeof dawStore.getState>) => {
+      engine.syncMixer(state.tracks, state.buses, state.masterInserts);
+      engine.syncClips(state.clips.filter(clip => clip.arrangementId === state.activeArrangementId));
+    };
+    const syncTransport = (state: ReturnType<typeof dawStore.getState>) => {
+      engine.setBpm(state.bpm);
+      engine.setTimeSignature(state.timeSignature);
+    };
+    syncGraph(dawStore.getState());
+    syncTransport(dawStore.getState());
+    return dawStore.subscribe((state, previous) => {
+      if (state.tracks !== previous.tracks || state.clips !== previous.clips
+        || state.buses !== previous.buses || state.masterInserts !== previous.masterInserts
+        || state.activeArrangementId !== previous.activeArrangementId) {
+        syncGraph(state);
+      }
+      if (state.bpm !== previous.bpm || state.timeSignature !== previous.timeSignature) {
+        syncTransport(state);
+      }
+      if (state.metronomeOn !== previous.metronomeOn || state.metronomeSound !== previous.metronomeSound
+        || state.metronomeVolume !== previous.metronomeVolume || state.metronomeSubdivisions !== previous.metronomeSubdivisions) {
+        engine.setMetronome(state.metronomeOn, state.metronomeSound, state.metronomeVolume, state.metronomeSubdivisions);
+      }
+      if (state.masterVolume !== previous.masterVolume) {
+        engine.setMasterVolume(state.masterVolume);
+      }
+      if (state.isLooping !== previous.isLooping || state.loopStart !== previous.loopStart || state.loopEnd !== previous.loopEnd) {
+        engine.setLoop(state.isLooping, state.loopStart, state.loopEnd);
+      }
+    });
+  }, []);
 
   useEffect(() => {
     const handleMidiRecording = async () => {

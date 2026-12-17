@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useDAWStore } from '../../store/dawStore';
 import { Download, X, Film, CheckCircle2, Loader2, Music } from 'lucide-react';
 import * as Tone from 'tone';
@@ -71,7 +72,21 @@ function audioBufferToWav(buffer: AudioBuffer) {
 
 export function ExportModal() {
   const titleId = React.useId();
-  const { exportModalOpen, setExportModalOpen, clips, tracks, buses, masterInserts, bpm, timeSignature, masterVolume, loopStart, loopEnd, activeArrangementId, projectName } = useDAWStore();
+  const { exportModalOpen, setExportModalOpen, clips, tracks, buses, masterInserts, bpm, timeSignature, masterVolume, loopStart, loopEnd, activeArrangementId, projectName } = useDAWStore(useShallow(state => ({
+    exportModalOpen: state.exportModalOpen,
+    setExportModalOpen: state.setExportModalOpen,
+    clips: state.clips,
+    tracks: state.tracks,
+    buses: state.buses,
+    masterInserts: state.masterInserts,
+    bpm: state.bpm,
+    timeSignature: state.timeSignature,
+    masterVolume: state.masterVolume,
+    loopStart: state.loopStart,
+    loopEnd: state.loopEnd,
+    activeArrangementId: state.activeArrangementId,
+    projectName: state.projectName,
+  })));
   const activeClips = clips.filter(clip => clip.arrangementId === activeArrangementId);
   
   const [format, setFormat] = useState('wav');

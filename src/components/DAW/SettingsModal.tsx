@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { dawStore, useDAWStore, resetHistory } from '../../store/dawStore';
+import { useShallow } from 'zustand/react/shallow';
 import { Github, FileDown, FileUp, Moon, Sun, X } from 'lucide-react';
 import { Dropdown } from '../ui/Dropdown';
 import { createDuckDawPackage, loadDuckDawPackage, saveProject, clearSavedFileHandle, confirmDiscardChanges, validatePersistedProjectState } from '../../lib/projectStorage';
@@ -15,9 +16,12 @@ function buildGitHubContentsUrl(repo: string, path: string): string {
 }
 export function SettingsModal({ onClose }: { onClose: () => void }) {
   const titleId = React.useId();
-  const { 
-    theme, toggleTheme, getProjectData, loadProject
-  } = useDAWStore();
+  const { theme, toggleTheme, getProjectData, loadProject } = useDAWStore(useShallow(state => ({
+    theme: state.theme,
+    toggleTheme: state.toggleTheme,
+    getProjectData: state.getProjectData,
+    loadProject: state.loadProject,
+  })));
   const [githubToken, setGithubToken] = useState(sessionStorage.getItem('github_token') || '');
   const [githubRepo, setGithubRepo] = useState(localStorage.getItem('github_repo') || '');
   const [githubPath, setGithubPath] = useState(localStorage.getItem('github_path') || 'webdaw_project.duckdaw');
