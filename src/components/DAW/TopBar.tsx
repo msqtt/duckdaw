@@ -222,9 +222,9 @@ export function TopBar() {
 
 
   return (
-    <div className="h-14 bg-neutral-100 dark:bg-neutral-900 border-b border-neutral-300 dark:border-neutral-800 flex items-center justify-between px-3 text-neutral-700 dark:text-neutral-300 select-none overflow-x-auto overflow-y-hidden">
-      <div className="flex items-center gap-3 min-w-0">
-        <div className="flex items-center gap-2 min-w-0">
+    <div className="h-14 bg-neutral-100 dark:bg-neutral-900 border-b border-neutral-300 dark:border-neutral-800 flex items-center justify-between gap-2 px-2 text-neutral-700 dark:text-neutral-300 select-none overflow-x-auto overflow-y-hidden">
+      <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
           <Dropdown
             align="left"
             options={[
@@ -378,7 +378,7 @@ export function TopBar() {
             }}
             trigger={
               <div className="flex items-center gap-1 hover:bg-neutral-200 dark:hover:bg-neutral-800 px-2 py-1 rounded transition-colors text-xs font-semibold cursor-pointer">
-                <span className="truncate max-w-28">{arrangements.find(a => a.id === activeArrangementId)?.name || 'Scene'}</span>
+                <span className="truncate max-w-24">{arrangements.find(a => a.id === activeArrangementId)?.name || 'Scene'}</span>
                 <ChevronDown size={12} className="opacity-70" />
               </div>
             }
@@ -386,9 +386,9 @@ export function TopBar() {
         </div>
         
         {/* Transport Controls */}
-        <div className="flex items-center gap-1 bg-neutral-200 dark:bg-neutral-800 rounded-md p-1">
+        <div className="flex items-center gap-0.5 bg-neutral-200 dark:bg-neutral-800 rounded-md p-1 shrink-0">
           <button 
-            className="p-2 hover:bg-neutral-300 dark:hover:bg-neutral-700 rounded transition-colors disabled:opacity-30 disabled:hover:bg-transparent"
+            className="p-1.5 hover:bg-neutral-300 dark:hover:bg-neutral-700 rounded transition-colors disabled:opacity-30 disabled:hover:bg-transparent"
             onClick={() => undoAction()}
             disabled={pastStates.length === 0}
             title={undoLabel ? `Undo ${undoLabel} (${shortcutLabel('undo')})` : `Undo (${shortcutLabel('undo')})`}
@@ -397,7 +397,7 @@ export function TopBar() {
             <Undo2 size={18} />
           </button>
           <button 
-            className="p-2 hover:bg-neutral-300 dark:hover:bg-neutral-700 rounded transition-colors disabled:opacity-30 disabled:hover:bg-transparent"
+            className="p-1.5 hover:bg-neutral-300 dark:hover:bg-neutral-700 rounded transition-colors disabled:opacity-30 disabled:hover:bg-transparent"
             onClick={() => redoAction()}
             disabled={futureStates.length === 0}
             title={redoLabel ? `Redo ${redoLabel} (${shortcutLabel('redo')})` : `Redo (${shortcutLabel('redo')})`}
@@ -409,7 +409,7 @@ export function TopBar() {
           <div className="w-px h-6 bg-neutral-400 dark:bg-neutral-700 mx-1" />
           
           <button 
-            className="p-2 hover:bg-neutral-300 dark:hover:bg-neutral-700 rounded transition-colors"
+            className="p-1.5 hover:bg-neutral-300 dark:hover:bg-neutral-700 rounded transition-colors"
             aria-label="Stop"
             onClick={handleStop}
             title={`Stop (${shortcutLabel('stop')})`}
@@ -417,14 +417,14 @@ export function TopBar() {
             <Square size={20} className="fill-neutral-600 dark:fill-neutral-300" />
           </button>
           <button 
-            className={`p-2 rounded transition-colors ${isPlaying ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-500' : 'hover:bg-neutral-300 dark:hover:bg-neutral-700'}`}
+            className={`p-1.5 rounded transition-colors ${isPlaying ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-500' : 'hover:bg-neutral-300 dark:hover:bg-neutral-700'}`}
             aria-label={isPlaying ? 'Pause' : 'Play'}
             onClick={handlePlay}
           >
             <Play size={20} className={isPlaying ? 'fill-emerald-600 dark:fill-emerald-500' : 'fill-neutral-600 dark:fill-neutral-300'} />
           </button>
           <button 
-            className={`p-2 rounded transition-colors ${isRecording ? 'bg-red-500/20 text-red-600 dark:text-red-500' : 'hover:bg-neutral-300 dark:hover:bg-neutral-700'} disabled:cursor-not-allowed disabled:opacity-40`}
+            className={`p-1.5 rounded transition-colors ${isRecording ? 'bg-red-500/20 text-red-600 dark:text-red-500' : 'hover:bg-neutral-300 dark:hover:bg-neutral-700'} disabled:cursor-not-allowed disabled:opacity-40`}
             onClick={toggleRecording}
             disabled={!isRecording && !canRecordMidi}
             title={isRecording ? 'Stop MIDI recording' : canRecordMidi ? 'Record MIDI on selected track' : 'Select a MIDI track to record'}
@@ -433,7 +433,7 @@ export function TopBar() {
             <Circle size={20} className={isRecording ? 'fill-red-600 dark:fill-red-500' : 'fill-neutral-600 dark:fill-neutral-300'} />
           </button>
           <button 
-            className={`p-2 rounded transition-colors ${isMicRecording ? 'bg-red-500/20 text-red-600 dark:text-red-500' : 'hover:bg-neutral-300 dark:hover:bg-neutral-700'} disabled:cursor-not-allowed disabled:opacity-40`}
+            className={`p-1.5 rounded transition-colors ${isMicRecording ? 'bg-red-500/20 text-red-600 dark:text-red-500' : 'hover:bg-neutral-300 dark:hover:bg-neutral-700'} disabled:cursor-not-allowed disabled:opacity-40`}
             onClick={handleMicRecord}
             disabled={!isMicRecording && !canRecordMic}
             title={isMicRecording ? 'Stop microphone recording' : canRecordMic ? 'Record microphone on selected track' : 'Select an audio track to record'}
@@ -442,7 +442,7 @@ export function TopBar() {
             <Mic size={20} className={isMicRecording ? 'stroke-red-600 dark:stroke-red-500 fill-red-600/20 dark:fill-red-500/20' : 'fill-neutral-600 dark:fill-neutral-300'} />
           </button>
           <button
-            className="p-2 rounded transition-colors hover:bg-neutral-300 dark:hover:bg-neutral-700"
+            className="p-1.5 rounded transition-colors hover:bg-neutral-300 dark:hover:bg-neutral-700"
             onClick={() => setShowRecordSettings(true)}
             title="Recording settings"
             aria-label="Open recording settings"
@@ -453,7 +453,7 @@ export function TopBar() {
           <div className="w-px h-6 bg-neutral-400 dark:bg-neutral-700 mx-1" />
           
           <button 
-            className={`p-2 rounded transition-colors ${isLooping ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-500' : 'hover:bg-neutral-300 dark:hover:bg-neutral-700'}`}
+            className={`p-1.5 rounded transition-colors ${isLooping ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-500' : 'hover:bg-neutral-300 dark:hover:bg-neutral-700'}`}
             onClick={toggleLoop}
             title={`Cycle Mode (${shortcutLabel('toggle-loop')})`}
             aria-label="Toggle cycle mode"
@@ -461,7 +461,7 @@ export function TopBar() {
             <Repeat size={18} />
           </button>
           <button
-            className={`p-2 rounded transition-colors ${followPlayhead ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-500' : 'hover:bg-neutral-300 dark:hover:bg-neutral-700'}`}
+            className={`p-1.5 rounded transition-colors ${followPlayhead ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-500' : 'hover:bg-neutral-300 dark:hover:bg-neutral-700'}`}
             onClick={() => setFollowPlayhead(!followPlayhead)}
             title="Follow Playhead"
             aria-label="Toggle follow playhead"
@@ -478,7 +478,7 @@ export function TopBar() {
              }}
           >
             <button 
-              className={`p-2 rounded transition-colors ${metronomeOn ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-500' : 'hover:bg-neutral-300 dark:hover:bg-neutral-700'}`}
+              className={`p-1.5 rounded transition-colors ${metronomeOn ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-500' : 'hover:bg-neutral-300 dark:hover:bg-neutral-700'}`}
               onClick={toggleMetronome}
               title="Metronome (Right click for settings)"
               aria-label="Toggle metronome"
@@ -547,7 +547,7 @@ export function TopBar() {
 
         <div className="flex items-center gap-2 bg-neutral-200 dark:bg-neutral-800 rounded-md px-2 py-1.5 h-10 flex-shrink-0">
           <div className="flex items-center gap-2">
-            <span className="text-xs uppercase text-neutral-500 font-bold">BPM</span>
+            <span className="hidden min-[1700px]:inline text-xs uppercase text-neutral-500 font-bold">BPM</span>
             <input 
                className="font-mono text-emerald-600 dark:text-emerald-500 font-bold text-lg bg-transparent w-12 outline-none"
                value={bpmInput}
@@ -583,7 +583,7 @@ export function TopBar() {
           </div>
           <div className="w-px h-6 bg-neutral-400 dark:bg-neutral-700" />
           <div className="flex items-center gap-2">
-             <span className="text-xs uppercase text-neutral-500 font-bold">Time</span>
+             <span className="hidden min-[1700px]:inline text-xs uppercase text-neutral-500 font-bold">Time</span>
              <Dropdown
                options={timeSignatureOptions}
                value={`${timeSignature[0]}/${timeSignature[1]}`}
@@ -602,7 +602,7 @@ export function TopBar() {
             className="flex items-center gap-1 text-[10px] font-bold px-1.5 py-1 rounded bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 hover:border-emerald-500 hover:text-emerald-500 transition-colors"
           >
             <Music size={12} />
-            <span className="hidden lg:inline">{PITCH_CLASS_NAMES[keySignature.root]} {keySignature.scale}</span>
+            <span className="hidden min-[1700px]:inline">{PITCH_CLASS_NAMES[keySignature.root]} {keySignature.scale}</span>
             {swing.amount > 0 && <span className="text-emerald-500">S{Math.round(swing.amount * 100)}</span>}
           </button>
           <div className="w-px h-6 bg-neutral-400 dark:bg-neutral-700" />
