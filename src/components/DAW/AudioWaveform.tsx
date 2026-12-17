@@ -1,63 +1,70 @@
-import React, { useState, useEffect } from 'react';
-
-// One shared context for all waveforms: browsers cap live AudioContexts (~6),
-// and decodeAudioData works even while the context is suspended.
-let sharedDecodeContext: AudioContext | null = null;
-function getDecodeContext(): AudioContext {
-   if (!sharedDecodeContext || sharedDecodeContext.state === 'closed') {
-      sharedDecodeContext = new window.AudioContext();
-   }
-   return sharedDecodeContext;
-}
-
-const PLACEHOLDER_PEAKS = Array.from({ length: 80 }, () => 8);
+import React, { useEffect, useRef, useState } from 'react';
+import { getWaveformData, sampleWaveform, type WaveformData } from '../../lib/waveformCache';
 
 export function AudioWaveform({ url }: { url?: string }) {
-   const [peaks, setPeaks] = useState<number[]>(PLACEHOLDER_PEAKS);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [data, setData] = useState<WaveformData | null>(null);
+  const [failed, setFailed] = useState(false);
 
-   useEffect(() => {
-       if (!url) {
-           setPeaks(PLACEHOLDER_PEAKS);
-           return;
-       }
+  useEffect(() => {
+    if (!url) {
+      setData(null);
+      return;
+    }
+    let cancelled = false;
+    setFailed(false);
+    getWaveformData(url)
+      .then(result => { if (!cancelled) setData(result); })
+      .catch(() => { if (!cancelled) { setData(null); setFailed(true); } });
+    return () => { cancelled = true; };
+  }, [url]);
 
-       let isCancelled = false;
-       fetch(url)
-         .then(res => {
-             if (!res.ok) throw new Error(`Failed to fetch audio: ${res.status}`);
-             return res.arrayBuffer();
-         })
-         .then(buf => getDecodeContext().decodeAudioData(buf))
-         .then(audioBuf => {
-             if (isCancelled) return;
-             const channelData = audioBuf.getChannelData(0);
-             const step = Math.max(1, Math.ceil(channelData.length / 80));
-             const p = [];
-             for(let i=0; i<80; i++) {
-                 let min = 1.0;
-                 let max = -1.0;
-                 for (let j=0; j<step; j++) {
-                     const val = channelData[i*step + j];
-                     if (val === undefined) break;
-                     if (val < min) min = val;
-                     if (val > max) max = val;
-                 }
-                 p.push(Math.max(8, Math.abs(max - min) * 100));
-             }
-             setPeaks(p);
-         })
-         .catch(() => {
-             if(!isCancelled) setPeaks(PLACEHOLDER_PEAKS);
-         });
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
 
-       return () => { isCancelled = true; };
-   }, [url]);
+    const draw = () => {
+      const rect = canvas.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      const width = Math.max(1, Math.floor(rect.width * dpr));
+      const height = Math.max(1, Math.floor(rect.height * dpr));
+      if (canvas.width !== width || canvas.height !== height) {
+        canvas.width = width;
+        canvas.height = height;
+      }
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.clearRect(0, 0, width, height);
+      if (!data) return;
 
-   return (
-       <div className="w-full h-full object-cover px-1 flex items-center justify-between gap-[1px]" title={url ? undefined : 'No audio loaded'}>
-          {peaks.map((p, i) => (
-             <div key={i} className="flex-1 bg-black/60 dark:bg-white/80 rounded-full transition-all" style={{ height: `${p}%` }} />
-          ))}
-       </div>
-   );
+      const envelope = sampleWaveform(data, width);
+      const mid = height / 2;
+      const color = getComputedStyle(canvas).color || 'currentColor';
+      ctx.fillStyle = failed ? 'rgba(239,68,68,0.5)' : color;
+      for (let x = 0; x < width; x++) {
+        const top = mid - envelope.max[x] * mid * 0.95;
+        const bottom = mid - envelope.min[x] * mid * 0.95;
+        const h = Math.max(1, bottom - top);
+        ctx.fillRect(x, top, 1, h);
+      }
+      ctx.globalAlpha = 0.35;
+      ctx.fillRect(0, mid, width, 1);
+      ctx.globalAlpha = 1;
+    };
+
+    draw();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(draw);
+    observer.observe(canvas);
+    return () => observer.disconnect();
+  }, [data, failed]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      className="w-full h-full block text-black/60 dark:text-white/80"
+      aria-label={url ? 'Audio waveform' : 'No audio loaded'}
+      title={url ? undefined : 'No audio loaded'}
+    />
+  );
 }

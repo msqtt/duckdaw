@@ -6,6 +6,7 @@ import { Dropdown } from '../ui/Dropdown';
 import toast from 'react-hot-toast';
 import { beatsToTransportPosition, beatsPerBar, transportPositionToBeats } from '../../lib/time';
 import { subscribeFrame } from '../../lib/ticker';
+import { decodeAudioFile, primeWaveformFromBuffer } from '../../lib/waveformCache';
 import { ConfirmModal } from '../ui/ConfirmModal';
 import { PromptModal } from '../ui/PromptModal';
 
@@ -90,10 +91,9 @@ export function ArrangeView() {
 
   const importAudioFile = async (file: File, trackId: string, beat: number) => {
       const bufferUrl = URL.createObjectURL(file);
-      const ctx = new AudioContext();
       try {
-          const arrayBuffer = await file.arrayBuffer();
-          const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
+          const audioBuffer = await decodeAudioFile(file);
+          primeWaveformFromBuffer(bufferUrl, audioBuffer);
           const durationBeats = (audioBuffer.duration / 60) * useDAWStore.getState().bpm;
           useDAWStore.getState().addClip(trackId, beat, bufferUrl, durationBeats, file.type);
           const newState = useDAWStore.getState();
@@ -103,9 +103,7 @@ export function ArrangeView() {
           }
       } catch (error) {
           URL.revokeObjectURL(bufferUrl);
-          toast.error(`Audio decode failed: ${error instanceof Error ? error.message : String(error)}`);
-      } finally {
-          void ctx.close();
+          toast.error(`Audio decode failed (${file.name}): ${error instanceof Error ? error.message : String(error)}`);
       }
   };
 
@@ -233,21 +231,30 @@ export function ArrangeView() {
       e.preventDefault();
       setDragSnap(null); // Reset snap guide
       
-      const file = e.dataTransfer.files[0];
+      const files = [...e.dataTransfer.files].filter(file => file.type.startsWith('audio/'));
       const rect = e.currentTarget.getBoundingClientRect();
       const dropX = e.clientX - rect.left;
 
-      if (file && file.type.startsWith('audio/')) {
+      if (files.length > 0) {
           const beat = Math.max(0, Math.round((dropX / PIXELS_PER_BEAT) / SNAP) * SNAP);
-          // We need an audio track to drop this into.
           let targetTrack = tracks.find(t => t.id === trackId);
           if (targetTrack?.type !== 'audio') {
              useDAWStore.getState().addTrack('audio');
              const state = useDAWStore.getState();
-             targetTrack = state.tracks[state.tracks.length - 1]; // Assume last track
+             targetTrack = state.tracks[state.tracks.length - 1];
           }
-          if (targetTrack) {
-             await importAudioFile(file, targetTrack.id, beat);
+          for (let i = 0; i < files.length; i++) {
+             const file = files[i];
+             if (i === 0 && targetTrack) {
+                await importAudioFile(file, targetTrack.id, beat);
+             } else {
+                useDAWStore.getState().addTrack('audio');
+                const state = useDAWStore.getState();
+                const newTrack = state.tracks[state.tracks.length - 1];
+                if (!newTrack) continue;
+                useDAWStore.getState().updateTrack(newTrack.id, { name: file.name.replace(/\.[^.]+$/, '') || newTrack.name });
+                await importAudioFile(file, newTrack.id, beat);
+             }
           }
           return;
       }
@@ -824,14 +831,27 @@ export function ArrangeView() {
             ref={audioImportInputRef}
             type="file"
             accept="audio/*"
+            multiple
             className="hidden"
             onChange={async (e) => {
-                const file = e.target.files?.[0];
+                const files = [...(e.target.files ?? [])];
                 const pending = pendingAudioImport.current;
                 pendingAudioImport.current = null;
                 e.target.value = '';
-                if (file && pending) {
-                    await importAudioFile(file, pending.trackId, pending.beat);
+                if (files.length > 0 && pending) {
+                    for (let i = 0; i < files.length; i++) {
+                        if (i === 0) {
+                            await importAudioFile(files[i], pending.trackId, pending.beat);
+                        } else {
+                            useDAWStore.getState().addTrack('audio');
+                            const state = useDAWStore.getState();
+                            const newTrack = state.tracks[state.tracks.length - 1];
+                            if (newTrack) {
+                                useDAWStore.getState().updateTrack(newTrack.id, { name: files[i].name.replace(/\.[^.]+$/, '') });
+                                await importAudioFile(files[i], newTrack.id, pending.beat);
+                            }
+                        }
+                    }
                 }
             }}
         />
