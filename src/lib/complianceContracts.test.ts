@@ -136,6 +136,12 @@ describe('cross-component compliance contracts', () => {
     expect(mixer).toContain('<TrackSends');
   });
 
+  it('keeps track rename on double-click without a redundant button', () => {
+    const trackHeader = source('../components/DAW/TrackHeader.tsx');
+    expect(trackHeader).not.toContain('title="Rename"');
+    expect(trackHeader).toContain('onDoubleClick={(e) =>');
+  });
+
   it('keeps useShallow selectors reference-stable to avoid infinite render loops', () => {
     const lanes = source('../components/DAW/AutomationLanes.tsx');
     expect(lanes).not.toContain('lanesCtx: {');

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useDAWStore, Track, InstrumentType, beginGesture, commitGesture, cancelGesture } from '../../store/dawStore';
-import { Volume2, VolumeX, Headphones, Music, Mic, Trash2, Edit2, SlidersHorizontal } from 'lucide-react';
+import { Volume2, VolumeX, Headphones, Music, Mic, Trash2, SlidersHorizontal } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { Dropdown } from '../ui/Dropdown';
 import { getInstrumentPlugin, listInstrumentPlugins } from '../../lib/plugins/registry';
@@ -192,17 +192,6 @@ function TrackHeaderComponent({ track, index, onDeletePrompt, dragTargetIndex, s
                   </button>
                 )}
                 <AutomationPicker trackId={track.id} />
-                <button
-                    className="p-1 text-neutral-500 hover:text-neutral-700 dark:text-neutral-400 dark:hover:text-neutral-200 transition-colors"
-                    onClick={(e) => {
-                        e.stopPropagation();
-                        setIsEditing(true);
-                    }}
-                    title="Rename"
-                    aria-label={`Rename ${track.name}`}
-                >
-                    <Edit2 size={12} />
-                </button>
                 <button 
                     className="p-1 text-neutral-500 hover:text-red-500 transition-colors"
                     onClick={(e) => {
