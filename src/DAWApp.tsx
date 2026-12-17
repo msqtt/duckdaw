@@ -265,8 +265,12 @@ export default function DAWApp() {
       engine.setBpm(state.bpm);
       engine.setTimeSignature(state.timeSignature);
     };
-    syncTransport(dawStore.getState());
-    syncGraph(dawStore.getState());
+    const initialState = dawStore.getState();
+    syncTransport(initialState);
+    syncGraph(initialState);
+    engine.setMetronome(initialState.metronomeOn, initialState.metronomeSound, initialState.metronomeVolume, initialState.metronomeSubdivisions);
+    engine.setMasterVolume(initialState.masterVolume);
+    engine.setLoop(initialState.isLooping, initialState.loopStart, initialState.loopEnd);
     return dawStore.subscribe((state, previous) => {
       if (state.tracks !== previous.tracks || state.clips !== previous.clips
         || state.buses !== previous.buses || state.masterInserts !== previous.masterInserts

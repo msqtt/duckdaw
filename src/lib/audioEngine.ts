@@ -53,7 +53,8 @@ class AudioEngine {
     await Tone.start();
     
     if (!this.metronome) {
-        this.metronome = new Tone.MembraneSynth({ pitchDecay: 0.008, envelope: { attack: 0.001, decay: 0.2, sustain: 0, release: 0.2 } }).toDestination();
+        this.metronome = new Tone.MembraneSynth({ pitchDecay: 0.008, envelope: { attack: 0.001, decay: 0.2, sustain: 0, release: 0.2 } });
+        this.connectMetronomeNode(this.metronome);
         this.metronomeLoop = new Tone.Loop((time) => {
             const pos = Tone.Transport.position.toString().split(':');
             if (pos[1] === '0') {
@@ -63,6 +64,12 @@ class AudioEngine {
             }
         }, "4n");
     }
+  }
+
+  private connectMetronomeNode(node: Tone.MembraneSynth | Tone.Synth) {
+    const input = this.mixer.getMetronomeInput();
+    if (input) node.connect(input);
+    else node.toDestination();
   }
 
   setBpm(bpm: number) {
@@ -76,7 +83,8 @@ class AudioEngine {
 
   setMetronome(enabled: boolean, sound: string = 'click', volume: number = 0.8, subdivisions: number = 1) {
     if (!this.metronome) {
-        this.metronome = new Tone.MembraneSynth({ pitchDecay: 0.008, envelope: { attack: 0.001, decay: 0.2, sustain: 0, release: 0.2 } }).toDestination();
+        this.metronome = new Tone.MembraneSynth({ pitchDecay: 0.008, envelope: { attack: 0.001, decay: 0.2, sustain: 0, release: 0.2 } });
+        this.connectMetronomeNode(this.metronome);
     }
     if (!this.cuteSynth) {
         this.cuteSynth = new Tone.Synth({

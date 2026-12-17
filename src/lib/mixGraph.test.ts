@@ -149,3 +149,18 @@ describe('MixerGraph live/offline parity', () => {
     expect(incrementalFp).toEqual(oneShotFp);
   });
 });
+describe('MixerGraph master fader and metronome routing', () => {
+  it('applies the master volume before master dynamics and routes metronome post-fader', () => {
+    const graph = new MixerGraph(Tone.Destination as any, ctx);
+    graph.sync({ tracks: [track()], buses: [], masterInserts: [] });
+    const edges = kindEdges();
+    expect(edges).toContain('Gain->Compressor');
+    expect(edges).toContain('Compressor->Limiter');
+    graph.setMasterVolume(0.5);
+    const master = (graph as any).master;
+    expect(master.fader.gain.value).toBe(0.5);
+    expect((Tone.Destination as any).volume.value).toBe(0);
+    const metronomeEdge = rec.edges.find(([a]) => a === (graph.getMetronomeInput() as any).__id);
+    expect(rec.nodes.get(metronomeEdge![1])?.__kind).toBe('Compressor');
+  });
+});

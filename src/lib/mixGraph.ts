@@ -113,6 +113,8 @@ interface BusStrip {
 interface MasterStrip {
   input: Tone.Gain;
   inserts: InsertChain;
+  fader: Tone.Gain;
+  metronome: Tone.Gain;
   compressor: Tone.Compressor;
   limiter: Tone.Limiter;
   headroom: Tone.Gain;
@@ -144,6 +146,11 @@ export class MixerGraph {
     if (!this.master) {
       const input = new Tone.Gain(1);
       const inserts = buildInsertChain(masterInserts, this.ctx);
+      // Master fader sits before the compressor/limiter so dynamics hear the
+      // post-fader signal; the metronome bypasses the fader but still enters the
+      // master dynamics chain, keeping clicks audible at any master level.
+      const fader = new Tone.Gain(1);
+      const metronome = new Tone.Gain(1);
       // Glue compressor catches summed-bus peaks the -1dB limiter (3ms attack)
       // would miss; headroom keeps the master from clipping.
       const compressor = new Tone.Compressor({ threshold: -18, ratio: 4, attack: 0.003, release: 0.25 });
@@ -152,19 +159,21 @@ export class MixerGraph {
       const softClip = new Tone.WaveShaper(SOFT_CLIP_CURVE);
       const meter = new Tone.Meter();
       input.connect(inserts.input);
-      inserts.output.connect(compressor);
+      inserts.output.connect(fader);
+      fader.connect(compressor);
+      metronome.connect(compressor);
       compressor.connect(limiter);
       limiter.connect(headroom);
       headroom.connect(softClip);
       softClip.connect(this.dest);
       softClip.connect(meter);
-      this.master = { input, inserts, compressor, limiter, headroom, softClip, meter };
+      this.master = { input, inserts, fader, metronome, compressor, limiter, headroom, softClip, meter };
     } else if (this.master.inserts.structureSig !== structureSignature(masterInserts)) {
       this.master.inserts.dispose();
       this.master.input.disconnect();
       const inserts = buildInsertChain(masterInserts, this.ctx);
       this.master.input.connect(inserts.input);
-      inserts.output.connect(this.master.compressor);
+      inserts.output.connect(this.master.fader);
       this.master.inserts = inserts;
     } else {
       this.master.inserts.apply(masterInserts);
@@ -327,8 +336,16 @@ export class MixerGraph {
     return this.master?.meter ?? null;
   }
 
+  getMetronomeInput(): Tone.InputNode | undefined {
+    return this.master?.metronome;
+  }
+
   setMasterVolume(volume: number) {
-    (this.dest as unknown as { volume: { value: number } }).volume.value = levelToDb(volume);
+    if (this.master) {
+      this.master.fader.gain.value = Math.max(0, volume);
+    } else {
+      (this.dest as unknown as { volume: { value: number } }).volume.value = levelToDb(volume);
+    }
   }
 
   ready(): Promise<void> {
@@ -356,6 +373,8 @@ export class MixerGraph {
     if (this.master) {
       this.master.inserts.dispose();
       this.master.input.dispose();
+      this.master.fader.dispose();
+      this.master.metronome.dispose();
       this.master.compressor.dispose();
       this.master.limiter.dispose();
       this.master.headroom.dispose();
