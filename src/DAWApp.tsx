@@ -309,6 +309,10 @@ export default function DAWApp() {
       const persistedStateChanged = state.projectName !== previous.projectName
         || state.bpm !== previous.bpm
         || state.timeSignature !== previous.timeSignature
+        || state.tempoEvents !== previous.tempoEvents
+        || state.timeSignatureEvents !== previous.timeSignatureEvents
+        || state.swing !== previous.swing
+        || state.keySignature !== previous.keySignature
         || state.isLooping !== previous.isLooping
         || state.loopStart !== previous.loopStart
         || state.loopEnd !== previous.loopEnd
@@ -356,8 +360,7 @@ export default function DAWApp() {
       });
     };
     const syncTransport = (state: ReturnType<typeof dawStore.getState>) => {
-      engine.setBpm(state.bpm);
-      engine.setTimeSignature(state.timeSignature);
+      engine.setTiming(state.tempoEvents, state.timeSignatureEvents, state.swing);
     };
     const initialState = dawStore.getState();
     syncTransport(initialState);
@@ -373,7 +376,7 @@ export default function DAWApp() {
         || state.activeArrangementId !== previous.activeArrangementId) {
         syncGraph(state);
       }
-      if (state.bpm !== previous.bpm || state.timeSignature !== previous.timeSignature) {
+      if (state.bpm !== previous.bpm || state.timeSignature !== previous.timeSignature || state.tempoEvents !== previous.tempoEvents || state.timeSignatureEvents !== previous.timeSignatureEvents || state.swing !== previous.swing) {
         syncTransport(state);
         syncGraph(state);
       }

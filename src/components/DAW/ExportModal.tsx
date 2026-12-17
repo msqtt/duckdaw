@@ -13,6 +13,11 @@ import { createInstrument } from '../../lib/instruments';
 import { buildMidiBlob } from '../../lib/midiExport';
 import { encodeWav } from '../../lib/wavEncoder';
 import { clipLoopLength, expandClipNotes } from '../../lib/clipEdits';
+import {
+  applySwingToNotes, beatsToSecondsBetweenMapped, bpmAtBeat, normalizeSwing,
+  normalizeTempoEvents, normalizeTimeSignatureEvents,
+  type SwingSettings, type TempoEvent, type TimeSignatureEvent,
+} from '../../lib/timing';
 import JSZip from 'jszip';
 
 import { FFmpeg } from '@ffmpeg/ffmpeg';
@@ -29,15 +34,30 @@ interface RenderArgs {
   masterVolume: number;
   automationLanes?: AutomationLane[];
   plan: ExportPlan;
+  tempoEvents?: TempoEvent[];
+  timeSignatureEvents?: TimeSignatureEvent[];
+  swing?: SwingSettings;
 }
 
 async function renderMixedAudio(args: RenderArgs): Promise<AudioBuffer> {
   const { tracks, clips: renderClips, buses, masterInserts, bpm, masterVolume, automationLanes = [], plan } = args;
+  const tempoEvents = normalizeTempoEvents(args.tempoEvents, bpm);
+  normalizeTimeSignatureEvents(args.timeSignatureEvents);
+  const swing = normalizeSwing(args.swing);
+  const initialBpm = bpmAtBeat(tempoEvents, plan.startBeat);
   const rendered = await Tone.Offline(async ({ transport, destination }) => {
-    transport.bpm.value = bpm;
+    transport.bpm.value = initialBpm;
+    for (const event of tempoEvents) {
+      if (event.beat <= plan.startBeat) continue;
+      const atSeconds = beatsToSecondsBetweenMapped(tempoEvents, plan.startBeat, event.beat);
+      try {
+        const bpmSignal = transport.bpm as unknown as { setValueAtTime?: (value: number, time: number) => void };
+        bpmSignal.setValueAtTime?.(event.bpm, atSeconds);
+      } catch { /* fixed tempo fallback */ }
+    }
     Tone.getContext().lookAhead = 0;
 
-    const mixer = new MixerGraph(destination, { sampleRate: plan.sampleRate, bpm, isOffline: true });
+    const mixer = new MixerGraph(destination, { sampleRate: plan.sampleRate, bpm: initialBpm, isOffline: true });
     mixer.sync({ tracks, buses, masterInserts });
     mixer.setMasterVolume(masterVolume);
 
@@ -52,14 +72,17 @@ async function renderMixedAudio(args: RenderArgs): Promise<AudioBuffer> {
       synths.set(track.id, synth);
     }
 
-    const beatTime = 60 / bpm;
+    const beatTime = 60 / initialBpm;
     const audioClips = renderClips.filter(c => c.type === 'audio' && c.bufferUrl);
     for (const clip of audioClips) {
       const input = mixer.getTrackInput(clip.trackId);
       if (input) {
-        const sourceDurationSeconds = (clip.originalDuration ?? clip.duration) * beatTime;
-        const loopSeconds = clipLoopLength(clip) * beatTime;
-        const sourceOffsetSeconds = (clip.offset ?? 0) * beatTime;
+        const clipSeconds = (offsetBeats: number) => tempoEvents.length > 1
+          ? beatsToSecondsBetweenMapped(tempoEvents, clip.start, clip.start + offsetBeats)
+          : offsetBeats * beatTime;
+        const sourceDurationSeconds = clipSeconds(clip.originalDuration ?? clip.duration);
+        const loopSeconds = clipSeconds(clipLoopLength(clip));
+        const sourceOffsetSeconds = clipSeconds(clip.offset ?? 0);
         const loopStartSeconds = clip.reverse
           ? Math.max(0, sourceDurationSeconds - (sourceOffsetSeconds + loopSeconds))
           : sourceOffsetSeconds;
@@ -119,19 +142,27 @@ async function renderMixedAudio(args: RenderArgs): Promise<AudioBuffer> {
       if (clip.type === 'midi' && clip.notes) {
         const synth = synths.get(clip.trackId);
         if (!synth) continue;
-        expandClipNotes(clip).forEach(note => {
+        applySwingToNotes(expandClipNotes(clip), swing).forEach(note => {
           if (note.start >= clip.duration) return;
           const absoluteNoteStartBeat = clip.start + note.start;
           if (absoluteNoteStartBeat < plan.startBeat || absoluteNoteStartBeat >= plan.endBeat) return;
-          const noteStartTimeSeconds = (absoluteNoteStartBeat - plan.startBeat) * beatTime;
-          const durationSeconds = Math.min(note.duration, plan.endBeat - absoluteNoteStartBeat) * beatTime;
+          const absoluteNoteEndBeat = Math.min(
+            absoluteNoteStartBeat + note.duration,
+            clip.start + clip.duration,
+            plan.endBeat,
+          );
+          const noteStartTimeSeconds = beatsToSecondsBetweenMapped(tempoEvents, plan.startBeat, absoluteNoteStartBeat);
+          const durationSeconds = Math.max(0.001, beatsToSecondsBetweenMapped(tempoEvents, absoluteNoteStartBeat, absoluteNoteEndBeat));
           synth.triggerAttackRelease(note.note, durationSeconds, noteStartTimeSeconds, note.velocity);
         });
       } else if (clip.type === 'audio' && clip.bufferUrl) {
         const player = players.get(clip.id);
         if (player) {
+          const clipSeconds = (offsetBeats: number) => tempoEvents.length > 1
+            ? beatsToSecondsBetweenMapped(tempoEvents, clip.start, clip.start + offsetBeats)
+            : offsetBeats * beatTime;
           const relativeClipStartBeat = Math.max(0, clip.start - plan.startBeat);
-          const startTimeSeconds = relativeClipStartBeat * beatTime;
+          const startTimeSeconds = beatsToSecondsBetweenMapped(tempoEvents, plan.startBeat, Math.max(plan.startBeat, clip.start));
           const offsetBeats = Math.max(0, plan.startBeat - clip.start);
           const availableBeats = Math.min(
             clip.duration - offsetBeats,
@@ -139,19 +170,20 @@ async function renderMixedAudio(args: RenderArgs): Promise<AudioBuffer> {
           );
           if (availableBeats > 0) {
             const loopLength = clipLoopLength(clip);
-            const sourceDurationSeconds = (clip.originalDuration ?? clip.duration) * beatTime;
-            const loopSeconds = loopLength * beatTime;
+            const sourceDurationSeconds = clipSeconds(clip.originalDuration ?? clip.duration);
             const loopStartSeconds = Number(player.loopStart);
             let playOffsetSeconds: number;
             if (clip.loop) {
               const intoLoop = ((offsetBeats % loopLength) + loopLength) % loopLength;
-              playOffsetSeconds = loopStartSeconds + intoLoop * beatTime;
+              playOffsetSeconds = loopStartSeconds + clipSeconds(intoLoop);
             } else if (clip.reverse) {
-              playOffsetSeconds = Math.max(0, sourceDurationSeconds - ((clip.offset ?? 0) + offsetBeats + availableBeats) * beatTime);
+              playOffsetSeconds = Math.max(0, sourceDurationSeconds - clipSeconds((clip.offset ?? 0) + offsetBeats + availableBeats));
             } else {
-              playOffsetSeconds = ((clip.offset ?? 0) + offsetBeats) * beatTime;
+              playOffsetSeconds = clipSeconds((clip.offset ?? 0) + offsetBeats);
             }
-            player.start(startTimeSeconds, playOffsetSeconds, availableBeats * beatTime);
+            if (relativeClipStartBeat >= 0) {
+              player.start(startTimeSeconds, playOffsetSeconds, clipSeconds(availableBeats));
+            }
           }
         }
       }
@@ -164,7 +196,7 @@ async function renderMixedAudio(args: RenderArgs): Promise<AudioBuffer> {
 
 export function ExportModal() {
   const titleId = React.useId();
-  const { exportModalOpen, setExportModalOpen, clips, tracks, buses, masterInserts, automationLanes, bpm, timeSignature, masterVolume, loopStart, loopEnd, activeArrangementId, projectName } = useDAWStore(useShallow(state => ({
+  const { exportModalOpen, setExportModalOpen, clips, tracks, buses, masterInserts, automationLanes, bpm, timeSignature, masterVolume, loopStart, loopEnd, activeArrangementId, projectName, tempoEvents, timeSignatureEvents, swing, keySignature } = useDAWStore(useShallow(state => ({
     exportModalOpen: state.exportModalOpen,
     setExportModalOpen: state.setExportModalOpen,
     clips: state.clips,
@@ -174,6 +206,10 @@ export function ExportModal() {
     automationLanes: state.automationLanes,
     bpm: state.bpm,
     timeSignature: state.timeSignature,
+    tempoEvents: state.tempoEvents,
+    timeSignatureEvents: state.timeSignatureEvents,
+    swing: state.swing,
+    keySignature: state.keySignature,
     masterVolume: state.masterVolume,
     loopStart: state.loopStart,
     loopEnd: state.loopEnd,
@@ -278,7 +314,7 @@ export function ExportModal() {
 
     try {
       if (format === 'midi') {
-        downloadBlob(buildMidiBlob({ projectName, bpm, timeSignature, tracks, clips: activeClips, activeArrangementId }), 'mid');
+        downloadBlob(buildMidiBlob({ projectName, bpm, timeSignature, tracks, clips: activeClips, activeArrangementId, tempoEvents, timeSignatureEvents, swing, keySignature }), 'mid');
         setProgress(100);
         setStatus('done');
         return;
@@ -296,6 +332,7 @@ export function ExportModal() {
         sampleRate: Number(sampleRate),
         tailSeconds: Number(tailSeconds) || 0,
         preRollSeconds: Number(preRollSeconds) || 0,
+        tempoEvents,
       });
       const renderClips = activeClips.filter(clip =>
         clip.start < plan.endBeat && clip.start + clip.duration > plan.startBeat
@@ -318,6 +355,9 @@ export function ExportModal() {
             masterVolume: 1,
             automationLanes: automationLanes.filter(lane => lane.target.trackId === track.id),
             plan,
+            tempoEvents,
+            timeSignatureEvents,
+            swing,
           });
           if (cancelled(token)) return;
           const wav = encodeWav(rendered, {
@@ -347,6 +387,9 @@ export function ExportModal() {
         masterVolume,
         automationLanes,
         plan,
+        tempoEvents,
+        timeSignatureEvents,
+        swing,
       });
       if (cancelled(token)) return;
       setStatus('encoding');

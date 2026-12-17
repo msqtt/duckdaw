@@ -101,10 +101,17 @@ export function MidiImportModal({ isOpen, files, initialStartBeat, onClose }: Mi
     const timingFile = files[0]?.parsed;
     useDAWStore.getState().importMidiTracks(plans, {
       startBeat: Number.isFinite(startBeat) ? Math.max(0, startBeat) : 0,
-      ...(applyTiming && timingFile
-        ? { bpm: timingFile.bpm, timeSignature: timingFile.timeSignature }
-        : {}),
     });
+    if (applyTiming && timingFile) {
+      const state = useDAWStore.getState();
+      state.setTempoEvents(timingFile.tempoEvents.length > 0
+        ? timingFile.tempoEvents
+        : [{ beat: 0, bpm: timingFile.bpm }]);
+      state.setTimeSignatureEvents(timingFile.timeSignatureEvents.length > 0
+        ? timingFile.timeSignatureEvents
+        : [{ beat: 0, numerator: timingFile.timeSignature[0], denominator: timingFile.timeSignature[1] }]);
+      if (timingFile.keySignatureData) state.setKeySignature(timingFile.keySignatureData);
+    }
     toast.success(`Imported ${plans.length} MIDI track${plans.length === 1 ? '' : 's'} from ${files.length} file${files.length === 1 ? '' : 's'}`);
     onClose();
   };

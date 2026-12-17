@@ -59,6 +59,22 @@ describe('MIDI export', () => {
     expect(hex).toContain('85ee00903c7f');
   });
 
+  it('writes tempo/meter change meta events, key signature and swing-shifted notes', () => {
+    const bytes = buildMidiBytes({
+      ...state,
+      tempoEvents: [{ beat: 0, bpm: 120 }, { beat: 16, bpm: 140 }],
+      timeSignatureEvents: [{ beat: 0, numerator: 4, denominator: 4 }, { beat: 16, numerator: 6, denominator: 8 }],
+      keySignature: { root: 9, scale: 'minor' },
+      swing: { grid: '8th', amount: 1 },
+      clips: [{ ...clip, notes: [{ id: 's', note: 'C4', start: 0.5, duration: 0.5, velocity: 1 }] }],
+    });
+    const hex = [...bytes].map(b => b.toString(16).padStart(2, '0')).join('');
+    expect(hex).toContain('ff5103068a1b'); // 140 BPM at beat 16
+    expect(hex).toContain('ff580406031808'); // 6/8 at beat 16
+    expect(hex).toContain('ff59020001'); // A minor key signature
+    expect(hex).toContain('8268903c7f'); // swung 8th at 0.75 beats = 360 ticks
+  });
+
   it('skips audio tracks and clips outside the active arrangement', () => {
     const audioTrack: Track = { ...track, id: 't2', type: 'audio', instrument: undefined };
     const otherClip: Clip = { ...clip, id: 'c2', arrangementId: 'other' };

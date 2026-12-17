@@ -2,6 +2,11 @@ import { createStore } from 'zustand/vanilla';
 import { resolveSnapBeats, beatsPerBar, type SnapMode } from '../lib/time';
 import { splitClipAt, cropClipToRange, glueClipList, quantizeClipStart } from '../lib/clipEdits';
 import { DEFAULT_RECORD_SETTINGS, normalizeRecordSettings, quantizeRecordedNotes, applyPunchToNotes, nextTakeName, type RecordSettings } from '../lib/recording';
+import {
+  DEFAULT_KEY_SIGNATURE, DEFAULT_SWING, normalizeKeySignature, normalizeSwing,
+  normalizeTempoEvents, normalizeTimeSignatureEvents,
+  type KeySignature, type SwingSettings, type TempoEvent, type TimeSignatureEvent,
+} from '../lib/timing';
 import { useStore } from 'zustand';
 import { temporal } from 'zundo';
 
@@ -179,10 +184,18 @@ export interface PersistedProjectState {
   masterInserts: EffectInstanceData[];
   automationLanes: AutomationLane[];
   recordSettings?: RecordSettings;
+  tempoEvents?: TempoEvent[];
+  timeSignatureEvents?: TimeSignatureEvent[];
+  swing?: SwingSettings;
+  keySignature?: KeySignature;
 }
 
 export interface DAWState extends PersistedProjectState {
   recordSettings: RecordSettings;
+  tempoEvents: TempoEvent[];
+  timeSignatureEvents: TimeSignatureEvent[];
+  swing: SwingSettings;
+  keySignature: KeySignature;
   theme: ThemeMode;
   isPlaying: boolean;
   snapGridSize: number;
@@ -209,6 +222,16 @@ export interface DAWState extends PersistedProjectState {
   setDirty: (dirty: boolean) => void;
   setBpm: (bpm: number) => void;
   setTimeSignature: (ts: [number, number]) => void;
+  setTempoEvents: (events: TempoEvent[]) => void;
+  addTempoEvent: (beat: number, bpm: number) => void;
+  updateTempoEvent: (index: number, updates: Partial<TempoEvent>) => void;
+  removeTempoEvent: (index: number) => void;
+  setTimeSignatureEvents: (events: TimeSignatureEvent[]) => void;
+  addTimeSignatureEvent: (beat: number, numerator: number, denominator: number) => void;
+  updateTimeSignatureEvent: (index: number, updates: Partial<TimeSignatureEvent>) => void;
+  removeTimeSignatureEvent: (index: number) => void;
+  setSwing: (updates: Partial<SwingSettings>) => void;
+  setKeySignature: (updates: Partial<KeySignature>) => void;
   setZoom: (zoom: number) => void;
   setFollowPlayhead: (follow: boolean) => void;
   setSnapGridSize: (size: number) => void;
@@ -358,17 +381,20 @@ type TrackedSnapshot = Pick<DAWState,
   | 'projectName' | 'bpm' | 'timeSignature' | 'isLooping' | 'loopStart' | 'loopEnd'
   | 'metronomeOn' | 'metronomeVolume' | 'metronomeSound' | 'metronomeSubdivisions' | 'masterVolume'
   | 'tracks' | 'clips' | 'buses' | 'masterInserts' | 'automationLanes' | 'markers' | 'arrangements' | 'activeArrangementId'
-  | 'selectedTrackId' | 'selectedClipIds' | 'selectedNoteIds'>;
+  | 'selectedTrackId' | 'selectedClipIds' | 'selectedNoteIds'
+  | 'tempoEvents' | 'timeSignatureEvents' | 'swing' | 'keySignature'>;
 
 function pickTracked(state: DAWState): TrackedSnapshot {
   const { projectName, bpm, timeSignature, isLooping, loopStart, loopEnd,
     metronomeOn, metronomeVolume, metronomeSound, metronomeSubdivisions, masterVolume,
     tracks, clips, buses, masterInserts, automationLanes, markers, arrangements, activeArrangementId,
-    selectedTrackId, selectedClipIds, selectedNoteIds } = state;
+    selectedTrackId, selectedClipIds, selectedNoteIds,
+    tempoEvents, timeSignatureEvents, swing, keySignature } = state;
   return { projectName, bpm, timeSignature, isLooping, loopStart, loopEnd,
     metronomeOn, metronomeVolume, metronomeSound, metronomeSubdivisions, masterVolume,
     tracks, clips, buses, masterInserts, automationLanes, markers, arrangements, activeArrangementId,
-    selectedTrackId, selectedClipIds, selectedNoteIds };
+    selectedTrackId, selectedClipIds, selectedNoteIds,
+    tempoEvents, timeSignatureEvents, swing, keySignature };
 }
 
 // Wrap a continuous interaction (drag, slider, loop resize) so the whole
@@ -425,7 +451,11 @@ export function resetHistory() {
 function inferHistoryLabel(past: Partial<TrackedSnapshot>, current: Partial<TrackedSnapshot>): string {
   if (past.projectName !== current.projectName) return 'Rename project';
   if (past.bpm !== current.bpm) return 'Change BPM';
+  if (past.tempoEvents !== current.tempoEvents) return 'Change tempo';
   if (past.timeSignature !== current.timeSignature) return 'Change time signature';
+  if (past.timeSignatureEvents !== current.timeSignatureEvents) return 'Change meter map';
+  if (past.swing !== current.swing) return 'Change swing';
+  if (past.keySignature !== current.keySignature) return 'Change key signature';
   if (past.loopStart !== current.loopStart || past.loopEnd !== current.loopEnd) return 'Edit loop region';
   if (past.isLooping !== current.isLooping) return 'Toggle loop';
   if (past.masterVolume !== current.masterVolume) return 'Adjust master volume';
@@ -468,6 +498,10 @@ export const dawStore = createStore<DAWState>()(
       activeArrangementId: 'main',
       bpm: 120,
       timeSignature: [4, 4],
+      tempoEvents: [{ beat: 0, bpm: 120 }],
+      timeSignatureEvents: [{ beat: 0, numerator: 4, denominator: 4 }],
+      swing: { ...DEFAULT_SWING },
+      keySignature: { ...DEFAULT_KEY_SIGNATURE },
       zoom: 20,
       followPlayhead: true,
       bottomPanel: null,
@@ -601,8 +635,78 @@ export const dawStore = createStore<DAWState>()(
       setProjectName: (name) => set({ projectName: name, isDirty: true }),
       setDirty: (dirty) => set({ isDirty: dirty }),
 
-      setBpm: (bpm) => set({ bpm, isDirty: true }),
-      setTimeSignature: (ts) => set(state => ({ timeSignature: ts, snapGridSize: state.snapMode === 'bar' ? resolveSnapBeats('bar', ts) : state.snapGridSize, isDirty: true })),
+      setBpm: (bpm) => set(state => {
+        const clamped = Math.max(20, Math.min(300, Number.isFinite(bpm) ? bpm : state.bpm));
+        const base = state.tempoEvents.length > 0
+          ? state.tempoEvents.map((event, index) => index === 0 ? { ...event, beat: 0, bpm: clamped } : event)
+          : [{ beat: 0, bpm: clamped }];
+        const tempoEvents = normalizeTempoEvents(base, clamped);
+        return { bpm: tempoEvents[0].bpm, tempoEvents, isDirty: true };
+      }),
+      setTimeSignature: (ts) => set(state => {
+        const base = state.timeSignatureEvents.length > 0
+          ? state.timeSignatureEvents.map((event, index) => index === 0 ? { ...event, beat: 0, numerator: ts[0], denominator: ts[1] } : event)
+          : [{ beat: 0, numerator: ts[0], denominator: ts[1] }];
+        const timeSignatureEvents = normalizeTimeSignatureEvents(base, ts);
+        const timeSignature: [number, number] = [timeSignatureEvents[0].numerator, timeSignatureEvents[0].denominator];
+        return {
+          timeSignature,
+          timeSignatureEvents,
+          snapGridSize: state.snapMode === 'bar' ? resolveSnapBeats('bar', timeSignature) : state.snapGridSize,
+          isDirty: true,
+        };
+      }),
+      setTempoEvents: (events) => set(state => {
+        const tempoEvents = normalizeTempoEvents(events, state.bpm);
+        return { tempoEvents, bpm: tempoEvents[0].bpm, isDirty: true };
+      }),
+      addTempoEvent: (beat, bpm) => set(state => {
+        const tempoEvents = normalizeTempoEvents([...state.tempoEvents, { beat: Math.max(0, beat), bpm }], state.bpm);
+        return { tempoEvents, bpm: tempoEvents[0].bpm, isDirty: true };
+      }),
+      updateTempoEvent: (index, updates) => set(state => {
+        const next = state.tempoEvents.map((event, i) => i === index ? { ...event, ...updates } : event);
+        const tempoEvents = normalizeTempoEvents(next, state.bpm);
+        return { tempoEvents, bpm: tempoEvents[0].bpm, isDirty: true };
+      }),
+      removeTempoEvent: (index) => set(state => {
+        if (index < 0 || index >= state.tempoEvents.length) return state;
+        const remaining = state.tempoEvents.filter((_, i) => i !== index);
+        const tempoEvents = normalizeTempoEvents(remaining, state.bpm);
+        return { tempoEvents, bpm: tempoEvents[0].bpm, isDirty: true };
+      }),
+      setTimeSignatureEvents: (events) => set(state => {
+        const timeSignatureEvents = normalizeTimeSignatureEvents(events, state.timeSignature);
+        const timeSignature: [number, number] = [timeSignatureEvents[0].numerator, timeSignatureEvents[0].denominator];
+        return {
+          timeSignatureEvents,
+          timeSignature,
+          snapGridSize: state.snapMode === 'bar' ? resolveSnapBeats('bar', timeSignature) : state.snapGridSize,
+          isDirty: true,
+        };
+      }),
+      addTimeSignatureEvent: (beat, numerator, denominator) => set(state => {
+        const timeSignatureEvents = normalizeTimeSignatureEvents(
+          [...state.timeSignatureEvents, { beat: Math.max(0, beat), numerator, denominator }],
+          state.timeSignature,
+        );
+        return { timeSignatureEvents, isDirty: true };
+      }),
+      updateTimeSignatureEvent: (index, updates) => set(state => {
+        const next = state.timeSignatureEvents.map((event, i) => i === index ? { ...event, ...updates } : event);
+        const timeSignatureEvents = normalizeTimeSignatureEvents(next, state.timeSignature);
+        const timeSignature: [number, number] = [timeSignatureEvents[0].numerator, timeSignatureEvents[0].denominator];
+        return { timeSignatureEvents, timeSignature, isDirty: true };
+      }),
+      removeTimeSignatureEvent: (index) => set(state => {
+        if (index < 0 || index >= state.timeSignatureEvents.length) return state;
+        const remaining = state.timeSignatureEvents.filter((_, i) => i !== index);
+        const timeSignatureEvents = normalizeTimeSignatureEvents(remaining, state.timeSignature);
+        const timeSignature: [number, number] = [timeSignatureEvents[0].numerator, timeSignatureEvents[0].denominator];
+        return { timeSignatureEvents, timeSignature, isDirty: true };
+      }),
+      setSwing: (updates) => set(state => ({ swing: normalizeSwing({ ...state.swing, ...updates }), isDirty: true })),
+      setKeySignature: (updates) => set(state => ({ keySignature: normalizeKeySignature({ ...state.keySignature, ...updates }), isDirty: true })),
       setZoom: (zoom) => set({ zoom: Math.max(5, Math.min(160, zoom)) }),
       setFollowPlayhead: (follow) => set({ followPlayhead: follow }),
       setSnapGridSize: (size) => set({ snapGridSize: size }),
@@ -658,12 +762,23 @@ export const dawStore = createStore<DAWState>()(
         }));
         revokeUnusedBlobUrls([...state.clips, ...state.clipboardClips], clips);
 
+        const legacyBpm = data.bpm ?? 120;
+        const legacySignature = data.timeSignature ?? [4, 4];
+        const tempoEvents = normalizeTempoEvents(data.tempoEvents, legacyBpm);
+        const timeSignatureEvents = normalizeTimeSignatureEvents(data.timeSignatureEvents, legacySignature);
+        const bpm = tempoEvents[0].bpm;
+        const timeSignature: [number, number] = [timeSignatureEvents[0].numerator, timeSignatureEvents[0].denominator];
+
         return {
           projectId: data.projectId ?? crypto.randomUUID(),
           createdAt: data.createdAt ?? new Date().toISOString(),
           projectName: data.projectName ?? 'New Project',
-          bpm: data.bpm ?? 120,
-          timeSignature: data.timeSignature ?? [4, 4],
+          bpm,
+          timeSignature,
+          tempoEvents,
+          timeSignatureEvents,
+          swing: normalizeSwing(data.swing),
+          keySignature: normalizeKeySignature(data.keySignature),
           isLooping: data.isLooping ?? false,
           loopStart: data.loopStart ?? 0,
           loopEnd: data.loopEnd ?? 16,
@@ -701,6 +816,10 @@ export const dawStore = createStore<DAWState>()(
           projectName: state.projectName,
           bpm: state.bpm,
           timeSignature: state.timeSignature,
+          tempoEvents: state.tempoEvents,
+          timeSignatureEvents: state.timeSignatureEvents,
+          swing: state.swing,
+          keySignature: state.keySignature,
           isLooping: state.isLooping,
           loopStart: state.loopStart,
           loopEnd: state.loopEnd,
@@ -1504,6 +1623,10 @@ export const dawStore = createStore<DAWState>()(
         projectName: state.projectName,
         bpm: state.bpm,
         timeSignature: state.timeSignature,
+        tempoEvents: state.tempoEvents,
+        timeSignatureEvents: state.timeSignatureEvents,
+        swing: state.swing,
+        keySignature: state.keySignature,
         isLooping: state.isLooping,
         loopStart: state.loopStart,
         loopEnd: state.loopEnd,

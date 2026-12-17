@@ -1,4 +1,4 @@
-import { beatsToSeconds } from './time';
+import { beatsToSecondsBetweenMapped, normalizeTempoEvents, secondsToBeatsMapped, type TempoEvent } from './timing';
 
 export interface ExportPlanInput {
   clips: Array<{ start: number; duration: number }>;
@@ -9,6 +9,7 @@ export interface ExportPlanInput {
   sampleRate: number;
   tailSeconds?: number;
   preRollSeconds?: number;
+  tempoEvents?: TempoEvent[];
 }
 
 export interface ExportPlan {
@@ -35,12 +36,15 @@ export function createExportPlan(input: ExportPlanInput): ExportPlan {
     if (input.clips.length === 0) throw new Error('Cannot export an empty project');
     endBeat = Math.max(...input.clips.map(clip => clip.start + clip.duration));
   }
-  startBeat = Math.max(0, startBeat - beatsToSeconds(preRollSeconds, input.bpm));
+  const tempoEvents = normalizeTempoEvents(input.tempoEvents, input.bpm);
+  if (preRollSeconds > 0) {
+    startBeat = Math.max(0, startBeat - secondsToBeatsMapped(tempoEvents, preRollSeconds));
+  }
 
   return {
     startBeat,
     endBeat,
-    durationSeconds: beatsToSeconds(endBeat - startBeat, input.bpm) + tailSeconds,
+    durationSeconds: beatsToSecondsBetweenMapped(tempoEvents, startBeat, endBeat) + tailSeconds,
     sampleRate: input.sampleRate,
   };
 }

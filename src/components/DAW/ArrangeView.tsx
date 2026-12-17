@@ -5,7 +5,8 @@ import * as Tone from 'tone';
 import { Dropdown } from '../ui/Dropdown';
 import toast from 'react-hot-toast';
 import { beatsToTransportPosition, beatsPerBar, transportPositionToBeats } from '../../lib/time';
-import { computeTimelineBeats, visibleBarRange, zoomAroundCursor, fitZoom, formatBarsBeats } from '../../lib/navigation';
+import { computeTimelineBeats, visibleBarRange, zoomAroundCursor, fitZoom } from '../../lib/navigation';
+import { beatToBarBeatMapped, formatMappedBarsBeats } from '../../lib/timing';
 import { subscribeFrame } from '../../lib/ticker';
 import { decodeAudioFile, primeWaveformFromBuffer } from '../../lib/waveformCache';
 import { ConfirmModal } from '../ui/ConfirmModal';
@@ -20,7 +21,7 @@ import { startPointerDrag, resolveClipSnap, collectClipSnapTargets } from '../..
 import { useShallow } from 'zustand/react/shallow';
 
 export function ArrangeView() {
-  const { tracks, clips, addTrack, addClip, selectedTrackId, zoom, setZoom, updateClip, duplicateClip, selectClip, selectedClipIds, deleteClip, deleteTrack, snapGridSize, snapToGrid, timeSignature, loopStart, loopEnd, setLoopRegion, isLooping, toggleLoop, followPlayhead, markers, addMarker, updateMarker, deleteMarker, activeArrangementId, splitClipsAt, cropClipsToRange, glueClips, reverseClips, setClipGain, normalizeClips, quantizeClips, alignClipsToBeat, autoCrossfadeClips } = useDAWStore(useShallow(state => ({
+  const { tracks, clips, addTrack, addClip, selectedTrackId, zoom, setZoom, updateClip, duplicateClip, selectClip, selectedClipIds, deleteClip, deleteTrack, snapGridSize, snapToGrid, timeSignature, timeSignatureEvents, tempoEvents, loopStart, loopEnd, setLoopRegion, isLooping, toggleLoop, followPlayhead, markers, addMarker, updateMarker, deleteMarker, activeArrangementId, splitClipsAt, cropClipsToRange, glueClips, reverseClips, setClipGain, normalizeClips, quantizeClips, alignClipsToBeat, autoCrossfadeClips } = useDAWStore(useShallow(state => ({
       tracks: state.tracks,
       clips: state.clips,
       addTrack: state.addTrack,
@@ -37,6 +38,8 @@ export function ArrangeView() {
       snapGridSize: state.snapGridSize,
       snapToGrid: state.snapToGrid,
       timeSignature: state.timeSignature,
+      timeSignatureEvents: state.timeSignatureEvents,
+      tempoEvents: state.tempoEvents,
       loopStart: state.loopStart,
       loopEnd: state.loopEnd,
       setLoopRegion: state.setLoopRegion,
@@ -814,6 +817,28 @@ export function ArrangeView() {
             );
           })}
 
+          {/* Tempo and meter lane */}
+          {tempoEvents.map((event, index) => (
+            <div
+              key={`ruler-tempo-${index}`}
+              className="absolute bottom-0 h-3 px-1 rounded-t-sm bg-amber-500/25 text-amber-700 dark:text-amber-300 text-[9px] leading-3 font-mono pointer-events-none"
+              style={{ left: `${event.beat * PIXELS_PER_BEAT}px` }}
+              title={`${event.bpm} BPM at beat ${event.beat}`}
+            >
+              {event.bpm}
+            </div>
+          ))}
+          {timeSignatureEvents.map((event, index) => (
+            <div
+              key={`ruler-meter-${index}`}
+              className="absolute top-0 h-3 px-1 rounded-b-sm bg-sky-500/25 text-sky-700 dark:text-sky-300 text-[9px] leading-3 font-mono pointer-events-none"
+              style={{ left: `${event.beat * PIXELS_PER_BEAT}px` }}
+              title={`${event.numerator}/${event.denominator} at beat ${event.beat}`}
+            >
+              {event.numerator}/{event.denominator}
+            </div>
+          ))}
+
           {/* Markers */}
           {markers.map(marker => (
              <div
@@ -872,7 +897,7 @@ export function ArrangeView() {
           >
             <div className={`absolute inset-0 border-x border-emerald-500/70 ${isLooping ? 'bg-emerald-500/15' : 'bg-emerald-500/[0.06] border-dashed'}`} />
             <div className="absolute left-1 top-0.5 text-[9px] font-mono text-emerald-600 dark:text-emerald-400">
-              {formatBarsBeats(loopStart, timeSignature)}–{formatBarsBeats(loopEnd, timeSignature)}
+              {formatMappedBarsBeats(timeSignatureEvents, loopStart)}–{formatMappedBarsBeats(timeSignatureEvents, loopEnd)}
             </div>
           </div>
           <div
@@ -881,7 +906,7 @@ export function ArrangeView() {
               left: `${loopStart * PIXELS_PER_BEAT}px`,
               width: `${Math.max(4, (loopEnd - loopStart) * PIXELS_PER_BEAT)}px`,
             }}
-            title={`Loop ${formatBarsBeats(loopStart, timeSignature)} – ${formatBarsBeats(loopEnd, timeSignature)} (Shift+drag ruler to create)`}
+            title={`Loop ${formatMappedBarsBeats(timeSignatureEvents, loopStart)} – ${formatMappedBarsBeats(timeSignatureEvents, loopEnd)} (Shift+drag ruler to create)`}
             onPointerDown={(e) => {
               if (e.button !== 0) return;
               e.stopPropagation();
@@ -1356,8 +1381,8 @@ export function ArrangeView() {
               />
             </div>
             <div className="flex items-center justify-between mt-1.5 text-[10px] text-neutral-500 dark:text-neutral-400 font-mono">
-              <span className="tabular-nums">{formatBarsBeats(playheadBeat, timeSignature)}</span>
-              <span className="tabular-nums">Bar 1–{Math.ceil(totalBeats / BEATS_PER_BAR)}</span>
+              <span className="tabular-nums">{formatMappedBarsBeats(timeSignatureEvents, playheadBeat)}</span>
+              <span className="tabular-nums">Bar 1–{beatToBarBeatMapped(timeSignatureEvents, totalBeats).bar}</span>
             </div>
           </div>
 

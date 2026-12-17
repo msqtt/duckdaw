@@ -2,6 +2,11 @@ import * as Tone from 'tone';
 import { clipLoopLength, expandClipNotes } from './clipEdits';
 import { AutomationLane, Bus, Clip, EffectInstanceData, Track } from '../store/dawStore';
 import { beatsToTransportPosition, type TimeSignature } from './time';
+import {
+  applySwingToNotes, beatsToSecondsBetweenMapped, bpmAtBeat, DEFAULT_SWING, normalizeSwing,
+  normalizeTempoEvents, normalizeTimeSignatureEvents,
+  type SwingSettings, type TempoEvent, type TimeSignatureEvent,
+} from './timing';
 import { MicRecorder } from './recorder';
 import { createInstrument, type Instrument } from './instruments';
 import type { ParamValue } from './plugins/types';
@@ -27,6 +32,10 @@ class AudioEngine {
   automationContext: AutomationContext | null = null;
   automationEventId: number | null = null;
   lastAutomationBeat: number | null = null;
+  tempoEvents: TempoEvent[] = [{ beat: 0, bpm: 120 }];
+  timeSignatureEvents: TimeSignatureEvent[] = [{ beat: 0, numerator: 4, denominator: 4 }];
+  swing: SwingSettings = { ...DEFAULT_SWING };
+  timingEventId: number | null = null;
 
   constructor() {
     this.synths = new Map();
@@ -79,12 +88,38 @@ class AudioEngine {
   }
 
   setBpm(bpm: number) {
+    this.tempoEvents = [{ beat: 0, bpm }, ...this.tempoEvents.slice(1)];
     Tone.Transport.bpm.value = bpm;
   }
 
   setTimeSignature(timeSignature: TimeSignature) {
     this.timeSignature = timeSignature;
+    this.timeSignatureEvents = [{ beat: 0, numerator: timeSignature[0], denominator: timeSignature[1] }, ...this.timeSignatureEvents.slice(1)];
     Tone.Transport.timeSignature = timeSignature;
+  }
+
+  private applyTimingAtBeat(beat: number) {
+    const bpm = bpmAtBeat(this.tempoEvents, beat);
+    if (Math.abs(Tone.Transport.bpm.value - bpm) > 0.001) {
+      Tone.Transport.bpm.value = bpm;
+    }
+  }
+
+  setTiming(tempoEvents: TempoEvent[], timeSignatureEvents: TimeSignatureEvent[], swing: SwingSettings) {
+    this.tempoEvents = normalizeTempoEvents(tempoEvents);
+    this.timeSignatureEvents = normalizeTimeSignatureEvents(timeSignatureEvents);
+    this.swing = normalizeSwing(swing);
+    this.timeSignature = [this.timeSignatureEvents[0].numerator, this.timeSignatureEvents[0].denominator];
+    Tone.Transport.timeSignature = this.timeSignature;
+    if (this.timingEventId === null && typeof Tone.Transport.scheduleRepeat === 'function') {
+      this.timingEventId = Tone.Transport.scheduleRepeat(() => {
+        if (this.tempoEvents.length <= 1) return;
+        const beat = Tone.Transport.ticks / (Tone.Transport.PPQ || 192);
+        this.applyTimingAtBeat(beat);
+      }, '32n');
+    }
+    const currentBeat = Tone.Transport.ticks / (Tone.Transport.PPQ || 192);
+    this.applyTimingAtBeat(currentBeat);
   }
 
   setMetronome(enabled: boolean, sound: string = 'click', volume: number = 0.8, subdivisions: number = 1) {
@@ -167,6 +202,8 @@ class AudioEngine {
     if (Tone.context.state !== 'running') {
       Tone.context.resume();
     }
+    const currentBeat = Tone.Transport.ticks / (Tone.Transport.PPQ || 192);
+    this.applyTimingAtBeat(currentBeat);
     Tone.Transport.start();
   }
 
@@ -309,7 +346,7 @@ class AudioEngine {
     }
 
     const bpm = Tone.Transport.bpm.value;
-    const transportKey = `${bpm}:${this.timeSignature[0]}/${this.timeSignature[1]}`;
+    const transportKey = `${bpm}:${this.timeSignature[0]}/${this.timeSignature[1]}:${JSON.stringify(this.tempoEvents)}:${JSON.stringify(this.swing)}`;
     const transportChanged = transportKey !== this.clipTransportKey;
     this.clipTransportKey = transportKey;
 
@@ -334,7 +371,7 @@ class AudioEngine {
       if (clip.type === 'midi' && clip.notes) {
         if (!this.synths.has(clip.trackId)) return;
 
-        const events = expandClipNotes(clip).map(note => ({
+        const events = applySwingToNotes(expandClipNotes(clip), this.swing).map(note => ({
           time: `0:${note.start}`,
           note: note.note,
           duration: `0:${note.duration}`,
@@ -361,22 +398,25 @@ class AudioEngine {
 
           try {
              const secondsPerBeat = 60 / bpm;
+             const beatSeconds = (offsetBeats: number) => this.tempoEvents.length > 1
+                 ? beatsToSecondsBetweenMapped(this.tempoEvents, clip.start, clip.start + offsetBeats)
+                 : offsetBeats * secondsPerBeat;
              const loopLength = clipLoopLength(clip);
              const sourceDuration = clip.originalDuration ?? clip.duration;
              const sourceOffset = clip.offset ?? 0;
              const reverse = !!clip.reverse;
              const loop = !!clip.loop;
-             const sourceDurationSeconds = sourceDuration * secondsPerBeat;
-             const loopSeconds = loopLength * secondsPerBeat;
+             const sourceDurationSeconds = beatSeconds(sourceDuration);
+             const loopSeconds = beatSeconds(loopLength);
              const loopStartSeconds = reverse
-                 ? Math.max(0, sourceDurationSeconds - (sourceOffset * secondsPerBeat + loopSeconds))
-                 : sourceOffset * secondsPerBeat;
+                 ? Math.max(0, sourceDurationSeconds - (beatSeconds(sourceOffset) + loopSeconds))
+                 : beatSeconds(sourceOffset);
              const loopEndSeconds = Math.min(sourceDurationSeconds, loopStartSeconds + loopSeconds);
              const playOffsetSeconds = loop
                  ? loopStartSeconds
                  : reverse
-                     ? Math.max(0, sourceDurationSeconds - (sourceOffset + clip.duration) * secondsPerBeat)
-                     : sourceOffset * secondsPerBeat;
+                     ? Math.max(0, sourceDurationSeconds - beatSeconds(sourceOffset + clip.duration))
+                     : beatSeconds(sourceOffset);
              const rate = (clip.pitchSemitones ? Math.pow(2, clip.pitchSemitones / 12) : 1)
                  / (clip.stretchRatio && clip.stretchRatio > 0 ? clip.stretchRatio : 1);
              const player = new Tone.Player({

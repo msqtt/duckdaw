@@ -1,4 +1,5 @@
 import { midiToNoteName } from './noteUtils';
+import type { KeySignature, TempoEvent, TimeSignatureEvent } from './timing';
 
 export interface ImportedMidiNote {
   note: string;
@@ -24,6 +25,9 @@ export interface ParsedMidiFile {
   bpm: number;
   timeSignature: [number, number];
   keySignature?: string;
+  keySignatureData?: KeySignature;
+  tempoEvents: TempoEvent[];
+  timeSignatureEvents: TimeSignatureEvent[];
   tracks: ImportedMidiTrack[];
   durationBeats: number;
 }
@@ -102,8 +106,11 @@ function decodeText(bytes: Uint8Array): string {
 function parseTrack(reader: MidiReader, length: number, index: number): {
   track: RawTrack;
   tempo?: number;
+  tempoEvents: Array<{ tick: number; bpm: number }>;
   timeSignature?: [number, number];
+  timeSignatureEvents: Array<{ tick: number; numerator: number; denominator: number }>;
   keySignature?: string;
+  keySignatureData?: KeySignature;
   endTick: number;
 } {
   const end = reader.pos + length;
@@ -116,6 +123,9 @@ function parseTrack(reader: MidiReader, length: number, index: number): {
   let tempo: number | undefined;
   let timeSignature: [number, number] | undefined;
   let keySignature: string | undefined;
+  let keySignatureData: KeySignature | undefined;
+  const tempoEvents: Array<{ tick: number; bpm: number }> = [];
+  const timeSignatureEvents: Array<{ tick: number; numerator: number; denominator: number }> = [];
 
   const closeNote = (channel: number, midi: number, endTick: number) => {
     const key = `${channel}:${midi}`;
@@ -138,18 +148,29 @@ function parseTrack(reader: MidiReader, length: number, index: number): {
       const data = reader.slice(metaLength);
       if (type === 0x2f) break;
       if (type === 0x03) name = decodeText(data);
-      else if (type === 0x51 && data.length >= 3 && tempo === undefined) {
+      else if (type === 0x51 && data.length >= 3) {
         const us = (data[0] << 16) | (data[1] << 8) | data[2];
-        if (us > 0) tempo = 60_000_000 / us;
-      } else if (type === 0x58 && data.length >= 2 && timeSignature === undefined) {
+        if (us > 0) {
+          const eventBpm = 60_000_000 / us;
+          if (tempo === undefined) tempo = eventBpm;
+          tempoEvents.push({ tick, bpm: eventBpm });
+        }
+      } else if (type === 0x58 && data.length >= 2) {
         const numerator = data[0];
         const denominator = Math.pow(2, data[1]);
         if (numerator > 0 && denominator >= 1 && denominator <= 64) {
-          timeSignature = [numerator, denominator];
+          if (timeSignature === undefined) timeSignature = [numerator, denominator];
+          timeSignatureEvents.push({ tick, numerator, denominator });
         }
       } else if (type === 0x59 && data.length >= 1) {
         const sf = data[0] > 127 ? data[0] - 256 : data[0];
+        const mi = data.length >= 2 ? data[1] : 0;
         keySignature = KEY_SIGNATURES[String(sf)] ?? `${sf}`;
+        const majorFifths = mi ? sf + 3 : sf;
+        keySignatureData = {
+          root: (((majorFifths * 7) % 12) + 12) % 12,
+          scale: mi ? 'minor' : 'major',
+        };
       }
       continue;
     }
@@ -208,8 +229,11 @@ function parseTrack(reader: MidiReader, length: number, index: number): {
   return {
     track: { name: name || `Track ${index + 1}`, notes },
     tempo,
+    tempoEvents,
     timeSignature,
+    timeSignatureEvents,
     keySignature,
+    keySignatureData,
     endTick: tick,
   };
 }
@@ -245,8 +269,11 @@ export function parseMidiFile(data: ArrayBuffer | Uint8Array): ParsedMidiFile {
   let timeSignature: [number, number] = [4, 4];
   let timeSignatureFound = false;
   let keySignature: string | undefined;
+  let keySignatureData: KeySignature | undefined;
   let tempoFound = false;
   let maxEndTick = 0;
+  const rawTempoEvents: Array<{ tick: number; bpm: number }> = [];
+  const rawTimeSignatureEvents: Array<{ tick: number; numerator: number; denominator: number }> = [];
 
   let chunksRead = 0;
   while (reader.pos < reader.length && chunksRead < 4096) {
@@ -266,12 +293,15 @@ export function parseMidiFile(data: ArrayBuffer | Uint8Array): ParsedMidiFile {
     const parsed = parseTrack(reader, length, rawTracks.length);
     rawTracks.push(parsed.track);
     maxEndTick = Math.max(maxEndTick, parsed.endTick);
+    rawTempoEvents.push(...parsed.tempoEvents);
+    rawTimeSignatureEvents.push(...parsed.timeSignatureEvents);
     if (parsed.tempo !== undefined && !tempoFound) { bpm = parsed.tempo; tempoFound = true; }
     if (parsed.timeSignature !== undefined && !timeSignatureFound) {
       timeSignature = parsed.timeSignature;
       timeSignatureFound = true;
     }
     if (parsed.keySignature && !keySignature) keySignature = parsed.keySignature;
+    if (parsed.keySignatureData && !keySignatureData) keySignatureData = parsed.keySignatureData;
   }
 
   if (rawTracks.length === 0) throw new Error('Malformed MIDI file: no track chunks found');
@@ -314,12 +344,21 @@ export function parseMidiFile(data: ArrayBuffer | Uint8Array): ParsedMidiFile {
   });
 
   const durationBeats = tracks.reduce((max, track) => Math.max(max, track.durationBeats), 0);
+  const tempoEvents: TempoEvent[] = rawTempoEvents
+    .filter(event => event.tick >= 0)
+    .map(event => ({ beat: Math.max(0, event.tick / ticksPerQuarter), bpm: event.bpm }));
+  const timeSignatureEvents: TimeSignatureEvent[] = rawTimeSignatureEvents
+    .filter(event => event.tick >= 0)
+    .map(event => ({ beat: Math.max(0, event.tick / ticksPerQuarter), numerator: event.numerator, denominator: event.denominator }));
   return {
     format,
     ppq: Math.round(ticksPerQuarter),
     bpm: Math.round(bpm * 1000) / 1000,
     timeSignature,
     keySignature,
+    keySignatureData,
+    tempoEvents,
+    timeSignatureEvents,
     tracks,
     durationBeats,
   };

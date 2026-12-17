@@ -1,4 +1,9 @@
 import type { Clip, Track } from '../store/dawStore';
+import {
+  applySwingToNotes, DEFAULT_KEY_SIGNATURE, DEFAULT_SWING, normalizeKeySignature, normalizeSwing,
+  normalizeTempoEvents, normalizeTimeSignatureEvents, type KeySignature, type SwingSettings,
+  type TempoEvent, type TimeSignatureEvent,
+} from './timing';
 
 // Minimal Type-1 Standard MIDI File writer (no dependency).
 
@@ -63,26 +68,74 @@ export interface MidiExportState {
   tracks: Track[];
   clips: Clip[];
   activeArrangementId: string | null;
+  tempoEvents?: TempoEvent[];
+  timeSignatureEvents?: TimeSignatureEvent[];
+  swing?: SwingSettings;
+  keySignature?: KeySignature;
+}
+
+function metaBytes(type: number, payload: number[]): number[] {
+  return [0xff, type, ...vlq(payload.length), ...payload];
+}
+
+const MAJOR_FIFTHS = [0, -5, 2, -3, 4, -1, 6, 1, -4, 3, -2, 5];
+
+function keySignatureBytes(key: KeySignature): number[] {
+  const normalized = normalizeKeySignature(key);
+  const minorLike = ['minor', 'dorian', 'phrygian', 'locrian', 'harmonicMinor', 'pentatonicMinor', 'blues'].includes(normalized.scale);
+  let fifths = MAJOR_FIFTHS[normalized.root] ?? 0;
+  if (minorLike) fifths -= 3;
+  if (normalized.scale !== 'major' && normalized.scale !== 'minor') fifths = 0;
+  return metaBytes(0x59, [fifths & 0xff, minorLike ? 1 : 0]);
+}
+
+function serializeConductor(events: MidiEvent[]): number[] {
+  const sorted = [...events].sort((a, b) => a.tick - b.tick || a.order - b.order);
+  const data: number[] = [];
+  let lastTick = 0;
+  for (const event of sorted) {
+    data.push(...vlq(event.tick - lastTick), ...event.bytes);
+    lastTick = event.tick;
+  }
+  data.push(0, 0xff, 0x2f, 0);
+  return chunk('MTrk', data);
 }
 
 export function buildMidiBytes(state: MidiExportState): Uint8Array {
-  const usPerQuarter = Math.round(60_000_000 / state.bpm);
-  const denominatorPower = Math.max(0, Math.round(Math.log2(state.timeSignature[1])));
-  const conductor: number[] = [
-    ...metaText(0x03, state.projectName || 'DuckDAW Project'),
-    0, 0xff, 0x51, 0x03, (usPerQuarter >> 16) & 0xff, (usPerQuarter >> 8) & 0xff, usPerQuarter & 0xff,
-    0, 0xff, 0x58, 0x04, state.timeSignature[0], denominatorPower, 24, 8,
-    0, 0xff, 0x2f, 0,
+  const tempoEvents = normalizeTempoEvents(state.tempoEvents, state.bpm);
+  const meterEvents = normalizeTimeSignatureEvents(state.timeSignatureEvents, state.timeSignature);
+  const swing = normalizeSwing(state.swing ?? DEFAULT_SWING);
+  const keySignature = normalizeKeySignature(state.keySignature ?? DEFAULT_KEY_SIGNATURE);
+  const conductorEvents: MidiEvent[] = [
+    { tick: 0, order: 0, bytes: metaBytes(0x03, [...(state.projectName || 'DuckDAW Project')].map(c => c.charCodeAt(0) & 0xff)) },
   ];
+  tempoEvents.forEach(event => {
+    const usPerQuarter = Math.max(1, Math.round(60_000_000 / event.bpm));
+    conductorEvents.push({
+      tick: Math.round(event.beat * TICKS_PER_QUARTER),
+      order: 1,
+      bytes: metaBytes(0x51, [(usPerQuarter >> 16) & 0xff, (usPerQuarter >> 8) & 0xff, usPerQuarter & 0xff]),
+    });
+  });
+  meterEvents.forEach(event => {
+    const denominatorPower = Math.max(0, Math.round(Math.log2(event.denominator)));
+    conductorEvents.push({
+      tick: Math.round(event.beat * TICKS_PER_QUARTER),
+      order: 2,
+      bytes: metaBytes(0x58, [event.numerator, denominatorPower, 24, 8]),
+    });
+  });
+  conductorEvents.push({ tick: 0, order: 3, bytes: keySignatureBytes(keySignature) });
 
-  const trackChunks: number[][] = [chunk('MTrk', conductor)];
+  const trackChunks: number[][] = [serializeConductor(conductorEvents)];
   const activeClips = state.clips.filter(clip => clip.arrangementId === state.activeArrangementId);
 
   for (const track of state.tracks) {
     if (track.type !== 'midi') continue;
     const events: MidiEvent[] = [];
     for (const clip of activeClips.filter(c => c.trackId === track.id)) {
-      for (const note of clip.notes ?? []) {
+      const notes = applySwingToNotes(clip.notes ?? [], swing);
+      for (const note of notes) {
         if (note.start >= clip.duration) continue;
         const midi = Math.min(127, Math.max(0, noteToMidi(note.note)));
         const velocity = Math.min(127, Math.max(1, Math.round(note.velocity * 127)));

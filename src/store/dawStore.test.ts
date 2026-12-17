@@ -10,6 +10,10 @@ const fullProject: PersistedProjectState = {
   projectName: 'Round Trip Project',
   bpm: 96,
   timeSignature: [7, 8],
+  tempoEvents: [{ beat: 0, bpm: 96 }, { beat: 16, bpm: 110 }],
+  timeSignatureEvents: [{ beat: 0, numerator: 7, denominator: 8 }],
+  swing: { grid: '16th', amount: 0.2 },
+  keySignature: { root: 2, scale: 'dorian' },
   isLooping: false,
   loopStart: 0,
   loopEnd: 12.5,
@@ -227,5 +231,48 @@ describe('commitMidiRecording workflows', () => {
     expect(clip.start).toBe(4);
     expect(clip.notes).toHaveLength(1);
     expect(clip.notes?.[0].start).toBeCloseTo(1);
+  });
+});
+
+
+describe('musical timing maps', () => {
+  beforeEach(() => {
+    dawStore.getState().loadProject({
+      projectName: 'Timing',
+      bpm: 90,
+      timeSignature: [3, 4],
+      tracks: [],
+      clips: [],
+    });
+  });
+
+  it('migrates legacy bpm and time signature into map defaults', () => {
+    const state = dawStore.getState();
+    expect(state.tempoEvents).toEqual([{ beat: 0, bpm: 90 }]);
+    expect(state.timeSignatureEvents).toEqual([{ beat: 0, numerator: 3, denominator: 4 }]);
+    expect(state.swing).toEqual({ grid: '8th', amount: 0 });
+    expect(state.keySignature).toEqual({ root: 0, scale: 'minor' });
+  });
+
+  it('adds, updates and removes tempo and meter points undoably', () => {
+    const store = dawStore.getState();
+    store.addTempoEvent(8, 140);
+    expect(dawStore.getState().tempoEvents).toEqual([{ beat: 0, bpm: 90 }, { beat: 8, bpm: 140 }]);
+    store.updateTempoEvent(0, { bpm: 100 });
+    expect(dawStore.getState().bpm).toBe(100);
+    store.removeTempoEvent(1);
+    expect(dawStore.getState().tempoEvents).toEqual([{ beat: 0, bpm: 100 }]);
+    store.addTimeSignatureEvent(12, 6, 8);
+    expect(dawStore.getState().timeSignatureEvents).toEqual([
+      { beat: 0, numerator: 3, denominator: 4 },
+      { beat: 12, numerator: 6, denominator: 8 },
+    ]);
+    store.setSwing({ grid: '16th', amount: 0.5 });
+    expect(dawStore.getState().swing).toEqual({ grid: '16th', amount: 0.5 });
+    store.setKeySignature({ root: 9, scale: 'minor' });
+    expect(dawStore.getState().keySignature).toEqual({ root: 9, scale: 'minor' });
+    expect(dawStore.getState().isDirty).toBe(true);
+    store.undo();
+    expect(dawStore.getState().keySignature).toEqual({ root: 0, scale: 'minor' });
   });
 });

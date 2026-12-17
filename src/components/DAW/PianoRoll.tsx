@@ -7,14 +7,13 @@ import { subscribeFrame } from '../../lib/ticker';
 import { startPointerDrag } from '../../lib/pointerDrag';
 import { midiToNoteName, noteNameToMidi } from '../../lib/noteUtils';
 import { useShallow } from 'zustand/react/shallow';
+import { SCALE_LABELS, isPitchInKey, scalePitchClasses, type ScaleType } from '../../lib/timing';
 
 const KEY_COUNT = 128;
 const MIN_DURATION = 0.015625;
 const VELOCITY_LANE_HEIGHT = 56;
 const BLACK_PITCH_CLASSES = new Set([1, 3, 6, 8, 10]);
-const MAJOR_INTERVALS = [0, 2, 4, 5, 7, 9, 11];
-const MINOR_INTERVALS = [0, 2, 3, 5, 7, 8, 10];
-const PITCH_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+
 const CHORD_INTERVALS: Record<string, number[]> = {
   single: [0],
   major: [0, 4, 7],
@@ -41,7 +40,7 @@ interface ContextMenuState {
 }
 
 export function PianoRoll() {
-  const { clips, tracks, selectedClipIds, addNote, addNotes, pasteNotes, deleteNote, updateNote, bottomPanel, setBottomPanel, panelHeight, panelFullScreen, setPanelHeight, setPanelFullScreen, selectedNoteIds, selectNote, lastNoteDuration, setLastNoteDuration, quantizeSelectedNotes, snapGridSize, snapToGrid, timeSignature, activeArrangementId } = useDAWStore(useShallow(state => ({
+  const { clips, tracks, selectedClipIds, addNote, addNotes, pasteNotes, deleteNote, updateNote, bottomPanel, setBottomPanel, panelHeight, panelFullScreen, setPanelHeight, setPanelFullScreen, selectedNoteIds, selectNote, lastNoteDuration, setLastNoteDuration, quantizeSelectedNotes, snapGridSize, snapToGrid, timeSignature, activeArrangementId, keySignature, setKeySignature } = useDAWStore(useShallow(state => ({
       clips: state.clips,
       tracks: state.tracks,
       selectedClipIds: state.selectedClipIds,
@@ -65,6 +64,8 @@ export function PianoRoll() {
       snapToGrid: state.snapToGrid,
       timeSignature: state.timeSignature,
       activeArrangementId: state.activeArrangementId,
+      keySignature: state.keySignature,
+      setKeySignature: state.setKeySignature,
   })));
 
   const [clip, setClip] = useState<Clip | null>(null);
@@ -75,8 +76,7 @@ export function PianoRoll() {
 
   const [tool, setTool] = useState<Tool>('select');
   const [stamp, setStamp] = useState<'single' | 'major' | 'minor' | 'octave'>('single');
-  const [scaleRoot, setScaleRoot] = useState(0);
-  const [scaleMode, setScaleMode] = useState<'off' | 'major' | 'minor'>('major');
+  const [showScale, setShowScale] = useState(true);
   const [showGhosts, setShowGhosts] = useState(true);
 
   const [pxPerBeat, setPxPerBeat] = useState(40);
@@ -106,11 +106,7 @@ export function PianoRoll() {
 
   const noteList = clip?.notes ?? [];
 
-  const isInScale = (midi: number) => {
-    if (scaleMode === 'off') return false;
-    const intervals = scaleMode === 'major' ? MAJOR_INTERVALS : MINOR_INTERVALS;
-    return intervals.includes(((midi - scaleRoot) % 12 + 12) % 12);
-  };
+  const isInScale = (midi: number) => showScale && isPitchInKey(midi, keySignature);
 
   // Sync edited clip from selection.
   useEffect(() => {
@@ -719,25 +715,54 @@ export function PianoRoll() {
           </select>
         </label>
         <label className="flex items-center gap-1 text-neutral-600 dark:text-neutral-300">
-          Scale
+          Key
           <select
-            aria-label="Scale root"
-            value={scaleRoot}
-            onChange={e => setScaleRoot(Number(e.target.value))}
+            aria-label="Project key root"
+            value={keySignature.root}
+            onChange={e => setKeySignature({ root: Number(e.target.value) })}
             className="bg-neutral-100 dark:bg-neutral-700 border border-neutral-400 dark:border-neutral-600 rounded px-1 py-0.5"
           >
-            {PITCH_NAMES.map((name, index) => <option key={name} value={index}>{name}</option>)}
+            {['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'].map((name, index) => <option key={name} value={index}>{name}</option>)}
           </select>
           <select
             aria-label="Scale mode"
-            value={scaleMode}
-            onChange={e => setScaleMode(e.target.value as typeof scaleMode)}
+            value={showScale ? keySignature.scale : 'off'}
+            onChange={e => {
+              const value = e.target.value;
+              if (value === 'off') setShowScale(false);
+              else { setShowScale(true); setKeySignature({ scale: value as ScaleType }); }
+            }}
             className="bg-neutral-100 dark:bg-neutral-700 border border-neutral-400 dark:border-neutral-600 rounded px-1 py-0.5"
           >
             <option value="off">Off</option>
-            <option value="major">Major</option>
-            <option value="minor">Minor</option>
+            {(Object.keys(SCALE_LABELS) as ScaleType[]).map(scale => <option key={scale} value={scale}>{SCALE_LABELS[scale]}</option>)}
           </select>
+          <button
+            type="button"
+            title="Snap selected notes to the nearest note in the project key"
+            aria-label="Snap selected notes to key"
+            disabled={!clip || selectedNoteIds.length === 0}
+            onClick={() => {
+              if (!clip || selectedNoteIds.length === 0) return;
+              const pitchClasses = scalePitchClasses(keySignature);
+              const selected = clip.notes.filter(note => selectedNoteSet.has(note.id));
+              if (selected.length === 0) return;
+              beginGesture('Snap notes to key');
+              for (const note of selected) {
+                const original = noteMidi(note);
+                let nearest = original;
+                for (let delta = 0; delta <= 6; delta++) {
+                  if (pitchClasses.includes(((original - delta) % 12 + 12) % 12)) { nearest = original - delta; break; }
+                  if (pitchClasses.includes((original + delta) % 12)) { nearest = original + delta; break; }
+                }
+                if (nearest !== original) updateNote(clip.id, note.id, { note: midiToNoteName(clamp(nearest, 0, 127)) });
+              }
+              commitGesture();
+            }}
+            className="px-1.5 py-0.5 rounded border border-neutral-400 dark:border-neutral-600 hover:border-emerald-500 hover:text-emerald-500 disabled:opacity-40"
+          >
+            To Key
+          </button>
         </label>
         <label className="flex items-center gap-1 text-neutral-600 dark:text-neutral-300 cursor-pointer">
           <input type="checkbox" checked={showGhosts} onChange={e => setShowGhosts(e.target.checked)} className="accent-emerald-500" />
@@ -880,7 +905,7 @@ export function PianoRoll() {
             }}
           >
              {/* Scale row highlight bands */}
-             {scaleMode !== 'off' && Array.from({ length: visibleEndRow - visibleStartRow }).map((_, offset) => {
+             {showScale && Array.from({ length: visibleEndRow - visibleStartRow }).map((_, offset) => {
                const rowIndex = visibleStartRow + offset;
                if (!isInScale(keyIndexToMidi(rowIndex))) return null;
                return (

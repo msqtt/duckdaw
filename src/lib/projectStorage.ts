@@ -382,7 +382,11 @@ export async function createDuckDawPackage(
     buses: store.buses,
     masterInserts: store.masterInserts,
     automation: store.automationLanes,
-    tempoTrack: [{ position: 0, bpm: store.bpm, curve: 'linear' }],
+    tempoTrack: store.tempoEvents ?? [{ position: 0, bpm: store.bpm, curve: 'linear' }],
+    tempoEvents: store.tempoEvents ?? [{ beat: 0, bpm: store.bpm }],
+    timeSignatureEvents: store.timeSignatureEvents ?? [{ beat: 0, numerator: store.timeSignature[0], denominator: store.timeSignature[1] }],
+    swing: store.swing ?? { grid: '8th', amount: 0 },
+    keySignature: store.keySignature ?? { root: 0, scale: 'minor' },
     arrangements,
     activeArrangementId
   };
@@ -510,6 +514,14 @@ export async function loadDuckDawPackage(file: File | Blob): Promise<ProjectPack
     projectName: manifest.name ?? 'New Project',
     bpm: transport.bpm ?? manifest.bpm ?? 120,
     timeSignature: transport.timeSignature ?? manifest.timeSignature ?? [4, 4],
+    tempoEvents: Array.isArray(project.tempoEvents)
+      ? project.tempoEvents
+      : Array.isArray(project.tempoTrack)
+        ? project.tempoTrack.map((event: { position?: number; beat?: number; bpm?: number }) => ({ beat: event.beat ?? event.position ?? 0, bpm: event.bpm ?? 120 }))
+        : undefined,
+    timeSignatureEvents: Array.isArray(project.timeSignatureEvents) ? project.timeSignatureEvents : undefined,
+    swing: project.swing && typeof project.swing === 'object' ? project.swing : undefined,
+    keySignature: project.keySignature && typeof project.keySignature === 'object' ? project.keySignature : undefined,
     isLooping: transport.isLooping ?? false,
     loopStart: transport.loopStart ?? 0,
     loopEnd: transport.loopEnd ?? 16,

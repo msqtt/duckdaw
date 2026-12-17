@@ -1,16 +1,18 @@
 import React, { useState, useEffect } from 'react';
 import * as Tone from 'tone';
-import { Play, Square, Circle, Settings2, Download, Mic, LayoutGrid, Sliders, Undo2, Redo2, Repeat, Bell, ChevronDown, Crosshair } from 'lucide-react';
+import { Play, Square, Circle, Settings2, Download, Mic, Music, LayoutGrid, Sliders, Undo2, Redo2, Repeat, Bell, ChevronDown, Crosshair } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { useDAWStore, useTemporalStore, beginGesture, commitGesture, getUndoLabel, getRedoLabel } from '../../store/dawStore';
 import { engine } from '../../lib/audioEngine';
 import { SettingsModal } from './SettingsModal';
 import { RecordSettingsModal } from './RecordSettingsModal';
+import { TimingPanel } from './TimingPanel';
 import { ConfirmModal } from '../ui/ConfirmModal';
 import { PromptModal } from '../ui/PromptModal';
 import { Dropdown } from '../ui/Dropdown';
 import { SNAP_MODES, beatsToTransportPosition, transportPositionToBeats, type SnapMode } from '../../lib/time';
-import { TapTempoTracker, formatBarsBeats, parsePositionInput } from '../../lib/navigation';
+import { TapTempoTracker, parsePositionInput } from '../../lib/navigation';
+import { formatMappedBarsBeats, parseMappedPositionInput, PITCH_CLASS_NAMES } from '../../lib/timing';
 import { subscribeFrame } from '../../lib/ticker';
 import { MasterVisualizer } from './MasterVisualizer';
 import { createNewProject, deleteTemplate, saveProject, openProject, getRecentProjects, openRecentProject, RecentProject, saveAsTemplate, getTemplates, openTemplate, ProjectTemplate } from '../../lib/projectStorage';
@@ -28,7 +30,7 @@ export function TopBar() {
     getTemplates().then(setTemplates).catch(error => toast.error(`Failed to load templates: ${error instanceof Error ? error.message : String(error)}`));
   }, []);
 
-  const { projectName, tracks, selectedTrackId, isDirty, isPlaying, isRecording, isMicRecording, toggleMicRecording, togglePlay, stop, toggleRecording, bpm, setBpm, timeSignature, setTimeSignature, snapToGrid, setSnapToGrid, snapGridSize, setSnapGridSize, snapMode, setSnapMode, bottomPanel, setBottomPanel, theme, toggleTheme, setExportModalOpen, isLooping, toggleLoop, followPlayhead, setFollowPlayhead, metronomeOn, toggleMetronome, metronomeSound, setMetronomeSound, metronomeVolume, setMetronomeVolume, metronomeSubdivisions, setMetronomeSubdivisions, arrangements, activeArrangementId, setArrangement, addArrangement, deleteArrangement, undo: undoAction, redo: redoAction } = useDAWStore(useShallow(state => ({
+  const { projectName, tracks, selectedTrackId, isDirty, isPlaying, isRecording, isMicRecording, toggleMicRecording, togglePlay, stop, toggleRecording, bpm, setBpm, timeSignature, setTimeSignature, timeSignatureEvents, keySignature, swing, snapToGrid, setSnapToGrid, snapGridSize, setSnapGridSize, snapMode, setSnapMode, bottomPanel, setBottomPanel, theme, toggleTheme, setExportModalOpen, isLooping, toggleLoop, followPlayhead, setFollowPlayhead, metronomeOn, toggleMetronome, metronomeSound, setMetronomeSound, metronomeVolume, setMetronomeVolume, metronomeSubdivisions, setMetronomeSubdivisions, arrangements, activeArrangementId, setArrangement, addArrangement, deleteArrangement, undo: undoAction, redo: redoAction } = useDAWStore(useShallow(state => ({
       projectName: state.projectName,
       tracks: state.tracks,
       selectedTrackId: state.selectedTrackId,
@@ -44,6 +46,9 @@ export function TopBar() {
       setBpm: state.setBpm,
       timeSignature: state.timeSignature,
       setTimeSignature: state.setTimeSignature,
+      timeSignatureEvents: state.timeSignatureEvents,
+      keySignature: state.keySignature,
+      swing: state.swing,
       snapToGrid: state.snapToGrid,
       setSnapToGrid: state.setSnapToGrid,
       snapGridSize: state.snapGridSize,
@@ -86,12 +91,17 @@ export function TopBar() {
   
   const [showSettings, setShowSettings] = useState(false);
   const [showRecordSettings, setShowRecordSettings] = useState(false);
+  const [showTimingPanel, setShowTimingPanel] = useState(false);
   const [showMetronomeMenu, setShowMetronomeMenu] = useState(false);
   const [confirmDeleteArrangement, setConfirmDeleteArrangement] = useState(false);
   const [namePrompt, setNamePrompt] = useState<null | { kind: 'template' } | { kind: 'arrangement'; duplicate: boolean }>(null);
   const metronomeRef = React.useRef<HTMLDivElement>(null);
   const midiInputRef = React.useRef<HTMLInputElement>(null);
   
+  useEffect(() => {
+    setBpmInput(bpm.toString());
+  }, [bpm]);
+
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
         if (metronomeRef.current && !metronomeRef.current.contains(e.target as Node)) {
@@ -158,7 +168,7 @@ export function TopBar() {
         : transportPositionToBeats(Tone.Transport.position.toString(), useDAWStore.getState().timeSignature);
       let text: string;
       if (timeMode === 'bars') {
-        text = formatBarsBeats(beats, useDAWStore.getState().timeSignature);
+        text = formatMappedBarsBeats(useDAWStore.getState().timeSignatureEvents, beats);
       } else {
         const time = Tone.Transport.seconds;
         const mins = Math.floor(time / 60);
@@ -566,11 +576,21 @@ export function TopBar() {
                onChange={(val) => {
                    const [num, den] = (val as string).split('/').map(Number);
                    setTimeSignature([num, den]);
-                   Tone.Transport.timeSignature = [num, den];
                }}
                triggerClassName="bg-transparent font-mono text-neutral-900 dark:text-white text-sm cursor-pointer hover:text-emerald-500 transition-colors focus:outline-none flex items-center gap-1"
              />
           </div>
+          <button
+            type="button"
+            onClick={() => setShowTimingPanel(true)}
+            title={`Tempo map, meter, swing (${Math.round(swing.amount * 100)}%) and key (${PITCH_CLASS_NAMES[keySignature.root]} ${keySignature.scale})`}
+            aria-label="Open tempo, meter, swing and key panel"
+            className="flex items-center gap-1 text-[10px] font-bold px-1.5 py-1 rounded bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 hover:border-emerald-500 hover:text-emerald-500 transition-colors"
+          >
+            <Music size={12} />
+            <span className="hidden lg:inline">{PITCH_CLASS_NAMES[keySignature.root]} {keySignature.scale}</span>
+            {swing.amount > 0 && <span className="text-emerald-500">S{Math.round(swing.amount * 100)}</span>}
+          </button>
           <div className="w-px h-6 bg-neutral-400 dark:bg-neutral-700" />
           <div className="flex items-center gap-1.5">
              <button
@@ -607,7 +627,9 @@ export function TopBar() {
             onChange={(e) => setPositionInput(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
-                const beat = parsePositionInput(positionInput, useDAWStore.getState().timeSignature);
+                const currentState = useDAWStore.getState();
+                const beat = parseMappedPositionInput(positionInput, currentState.timeSignatureEvents)
+                  ?? parsePositionInput(positionInput, currentState.timeSignature);
                 if (beat !== null) {
                   seekToBeat(beat);
                   setPositionInput('');
@@ -670,6 +692,7 @@ export function TopBar() {
       </div>
       {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
       <RecordSettingsModal isOpen={showRecordSettings} onClose={() => setShowRecordSettings(false)} />
+      <TimingPanel isOpen={showTimingPanel} onClose={() => setShowTimingPanel(false)} />
       <ConfirmModal
         isOpen={confirmDeleteArrangement}
         onClose={() => setConfirmDeleteArrangement(false)}
