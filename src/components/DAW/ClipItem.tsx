@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import * as Tone from 'tone';
 import { Trash2 } from 'lucide-react';
-import { dawStore, useDAWStore, Clip } from '../../store/dawStore';
+import { useDAWStore, beginGesture, commitGesture, cancelGesture, Clip } from '../../store/dawStore';
 import { AudioWaveform } from './AudioWaveform';
 import { useShallow } from 'zustand/react/shallow';
 
@@ -158,7 +158,7 @@ function ClipItemComponent({ clip, trackColor, onContextMenu, onDeletePrompt }: 
                 const startBeat = clip.start;
                 const startDur = clip.duration;
                 const startOffset = clip.offset ?? 0;
-                dawStore.temporal.getState().pause();
+                beginGesture('Trim clip');
 
                 const onMove = (moveEvent: PointerEvent) => {
                     const diffPx = moveEvent.clientX - startX;
@@ -189,15 +189,18 @@ function ClipItemComponent({ clip, trackColor, onContextMenu, onDeletePrompt }: 
                     window.removeEventListener('pointermove', onMove);
                     window.removeEventListener('pointerup', finish);
                     window.removeEventListener('pointercancel', finish);
-                    const finalClip = dawStore.getState().clips.find(candidate => candidate.id === clip.id);
-                    updateClip(clip.id, { start: startBeat, duration: startDur, offset: startOffset });
-                    dawStore.temporal.getState().resume();
-                    if (finalClip) updateClip(clip.id, { start: finalClip.start, duration: finalClip.duration, offset: finalClip.offset });
+                    commitGesture();
+                };
+                const cancel = () => {
+                    window.removeEventListener('pointermove', onMove);
+                    window.removeEventListener('pointerup', finish);
+                    window.removeEventListener('pointercancel', cancel);
+                    cancelGesture();
                 };
 
                 window.addEventListener('pointermove', onMove);
                 window.addEventListener('pointerup', finish);
-                window.addEventListener('pointercancel', finish);
+                window.addEventListener('pointercancel', cancel);
             }}
         />
         <div 
@@ -209,7 +212,7 @@ function ClipItemComponent({ clip, trackColor, onContextMenu, onDeletePrompt }: 
                 e.currentTarget.setPointerCapture(e.pointerId);
                 const startX = e.clientX;
                 const startDur = clip.duration;
-                dawStore.temporal.getState().pause();
+                beginGesture('Resize clip');
 
                 const onMove = (moveEvent: PointerEvent) => {
                     const diffPx = moveEvent.clientX - startX;
@@ -225,15 +228,18 @@ function ClipItemComponent({ clip, trackColor, onContextMenu, onDeletePrompt }: 
                     window.removeEventListener('pointermove', onMove);
                     window.removeEventListener('pointerup', finish);
                     window.removeEventListener('pointercancel', finish);
-                    const finalDur = dawStore.getState().clips.find(candidate => candidate.id === clip.id)?.duration ?? startDur;
-                    updateClip(clip.id, { duration: startDur });
-                    dawStore.temporal.getState().resume();
-                    updateClip(clip.id, { duration: finalDur });
+                    commitGesture();
+                };
+                const cancel = () => {
+                    window.removeEventListener('pointermove', onMove);
+                    window.removeEventListener('pointerup', finish);
+                    window.removeEventListener('pointercancel', cancel);
+                    cancelGesture();
                 };
 
                 window.addEventListener('pointermove', onMove);
                 window.addEventListener('pointerup', finish);
-                window.addEventListener('pointercancel', finish);
+                window.addEventListener('pointercancel', cancel);
             }}
         />
     </div>

@@ -2,6 +2,7 @@ import React from 'react';
 import { Dropdown } from '../ui/Dropdown';
 import { normToParam, paramToNorm } from '../../lib/plugins/params';
 import type { ParamSpec, ParamValue } from '../../lib/plugins/types';
+import { beginGesture, commitGesture, cancelGesture } from '../../store/dawStore';
 
 interface ParamControlProps {
   spec: ParamSpec;
@@ -79,6 +80,10 @@ export function ParamControl({ spec, value, onChange, disabled = false }: ParamC
         value={norm}
         disabled={disabled}
         onChange={event => onChange(normToParam(spec, Number(event.target.value)))}
+        onPointerDown={() => beginGesture(`Adjust ${spec.label}`)}
+        onPointerUp={() => commitGesture()}
+        onPointerCancel={() => cancelGesture()}
+        onBlur={() => commitGesture()}
         className="w-full h-1.5 rounded-full appearance-none cursor-pointer bg-neutral-200 dark:bg-neutral-700 accent-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed"
       />
     </div>

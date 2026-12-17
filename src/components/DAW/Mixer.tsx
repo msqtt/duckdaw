@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { useDAWStore, Track, Bus, MASTER_BUS_ID } from '../../store/dawStore';
+import { useDAWStore, Track, Bus, MASTER_BUS_ID, beginGesture, commitGesture, cancelGesture } from '../../store/dawStore';
 import { Plus, Trash2, X } from 'lucide-react';
 import { engine } from '../../lib/audioEngine';
 import { useShallow } from 'zustand/react/shallow';
@@ -24,6 +24,13 @@ function useMeterAnimation(getLevel: () => number, meterRef: React.RefObject<HTM
   }, deps);
 }
 
+const sliderGesture = (label: string) => ({
+  onPointerDown: () => beginGesture(label),
+  onPointerUp: () => commitGesture(),
+  onPointerCancel: () => cancelGesture(),
+  onBlur: () => commitGesture(),
+});
+
 const ACCENT = {
   emerald: { accent: 'accent-emerald-500', thumb: '[&::-webkit-slider-thumb]:bg-emerald-500 [&::-moz-range-thumb]:bg-emerald-500' },
   red: { accent: 'accent-red-500', thumb: '[&::-webkit-slider-thumb]:bg-red-500 [&::-moz-range-thumb]:bg-red-500' },
@@ -40,6 +47,7 @@ function FaderMeter({ value, onChange, meterRef, accent }: { value: number; onCh
         type="range" min="0" max="1" step="0.01" value={value}
         aria-label="Channel fader"
         onChange={(e) => onChange(parseFloat(e.target.value))}
+        {...sliderGesture('Adjust fader')}
         className={`h-full hover:cursor-ns-resize ${theme.accent} bg-neutral-200 dark:bg-neutral-800 rounded-full appearance-none w-1.5 absolute right-6 top-0 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-5 [&::-webkit-slider-thumb]:h-3 ${theme.thumb} [&::-webkit-slider-thumb]:border [&::-webkit-slider-thumb]:border-neutral-400 dark:[&::-webkit-slider-thumb]:border-neutral-600 [&::-webkit-slider-thumb]:rounded-sm [&::-webkit-slider-thumb]:shadow [&::-moz-range-thumb]:appearance-none [&::-moz-range-thumb]:w-5 [&::-moz-range-thumb]:h-3 [&::-moz-range-thumb]:border [&::-moz-range-thumb]:border-neutral-400 dark:[&::-moz-range-thumb]:border-neutral-600 [&::-moz-range-thumb]:rounded-sm`}
         style={{ writingMode: 'vertical-rl', transform: 'rotate(180deg)' }}
       />
@@ -54,6 +62,7 @@ function PanKnob({ value, onChange }: { value: number; onChange: (v: number) => 
       <input
         type="range" min="-1" max="1" step="0.01" value={value} aria-label="Pan"
         onChange={(e) => onChange(parseFloat(e.target.value))}
+        {...sliderGesture('Adjust pan')}
         className={`w-full accent-blue-500 h-1 bg-neutral-200 dark:bg-neutral-700 rounded appearance-none cursor-ew-resize ${sliderThumb} [&::-webkit-slider-thumb]:bg-blue-500 [&::-moz-range-thumb]:bg-blue-500`}
       />
     </div>
@@ -112,6 +121,7 @@ function TrackSends({ track, buses }: { track: Track; buses: Bus[] }) {
             <input
               type="range" min="0" max="1" step="0.01" value={send.level} aria-label={`Send to ${bus?.name ?? 'bus'}`}
               onChange={(e) => updateSend(track.id, send.id, { level: parseFloat(e.target.value) })}
+              {...sliderGesture('Adjust send level')}
               className={`w-full h-1 accent-emerald-500 bg-neutral-200 dark:bg-neutral-700 rounded appearance-none cursor-ew-resize ${sliderThumb} [&::-webkit-slider-thumb]:bg-emerald-500 [&::-moz-range-thumb]:bg-emerald-500`}
             />
           </div>
@@ -152,11 +162,15 @@ function MixerChannel({ track, buses }: { track: Track; buses: Bus[]; key?: Reac
         <div className="flex flex-col gap-1">
           <div className="flex justify-between items-center text-[9px] text-emerald-600">
             <span>REV</span>
-            <input type="range" min="0" max="1" step="0.05" value={track.reverb || 0} aria-label="Reverb send" onChange={(e) => updateTrack(track.id, { reverb: parseFloat(e.target.value) })} className={`w-16 h-1 accent-emerald-500 bg-neutral-200 dark:bg-neutral-700 rounded appearance-none cursor-ew-resize ${sliderThumb} [&::-webkit-slider-thumb]:bg-emerald-500 [&::-moz-range-thumb]:bg-emerald-500`} />
+            <input type="range" min="0" max="1" step="0.05" value={track.reverb || 0} aria-label="Reverb send" onChange={(e) => updateTrack(track.id, { reverb: parseFloat(e.target.value) })}
+               {...sliderGesture('Adjust reverb send')}
+               className={`w-16 h-1 accent-emerald-500 bg-neutral-200 dark:bg-neutral-700 rounded appearance-none cursor-ew-resize ${sliderThumb} [&::-webkit-slider-thumb]:bg-emerald-500 [&::-moz-range-thumb]:bg-emerald-500`} />
           </div>
           <div className="flex justify-between items-center text-[9px] text-blue-500">
             <span>DLY</span>
-            <input type="range" min="0" max="1" step="0.05" value={track.delay || 0} aria-label="Delay send" onChange={(e) => updateTrack(track.id, { delay: parseFloat(e.target.value) })} className={`w-16 h-1 accent-blue-500 bg-neutral-200 dark:bg-neutral-700 rounded appearance-none cursor-ew-resize ${sliderThumb} [&::-webkit-slider-thumb]:bg-blue-500 [&::-moz-range-thumb]:bg-blue-500`} />
+            <input type="range" min="0" max="1" step="0.05" value={track.delay || 0} aria-label="Delay send" onChange={(e) => updateTrack(track.id, { delay: parseFloat(e.target.value) })}
+               {...sliderGesture('Adjust delay send')}
+               className={`w-16 h-1 accent-blue-500 bg-neutral-200 dark:bg-neutral-700 rounded appearance-none cursor-ew-resize ${sliderThumb} [&::-webkit-slider-thumb]:bg-blue-500 [&::-moz-range-thumb]:bg-blue-500`} />
           </div>
         </div>
       </div>

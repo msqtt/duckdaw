@@ -1,4 +1,4 @@
-import { useDAWStore, Track, Clip } from '../../store/dawStore';
+import { useDAWStore, beginGesture, commitGesture, cancelGesture, Track, Clip } from '../../store/dawStore';
 import { Volume2, VolumeX, Headphones, Plus, Trash2, Edit2, Music, Mic, ChevronLeft, ChevronRight } from 'lucide-react';
 import React, { useRef, useState, useEffect } from 'react';
 import * as Tone from 'tone';
@@ -473,6 +473,7 @@ export function ArrangeView() {
                   const maxB = Math.max(startBeat, currentBeat);
                   const snappedMin = Math.round(minB / SNAP) * SNAP;
                   const snappedMax = Math.max(snappedMin + SNAP, Math.round(maxB / SNAP) * SNAP);
+                  if (!isDragging) beginGesture('Edit loop region');
                   setLoopRegion(snappedMin, snappedMax);
                   if (!loopEnabled) {
                       toggleLoop();
@@ -483,7 +484,9 @@ export function ArrangeView() {
               const onUp = (upEvent: PointerEvent) => {
                   window.removeEventListener('pointermove', onMove);
                   window.removeEventListener('pointerup', onUp);
-                  if (!isDragging) {
+                  if (isDragging) {
+                     commitGesture();
+                  } else {
                      const clickX = upEvent.clientX - rect.left;
                      const beat = Math.max(0, clickX / PIXELS_PER_BEAT);
                      // Set playback position
@@ -509,10 +512,10 @@ export function ArrangeView() {
                     onPointerDown={(e) => {
                        e.stopPropagation();
                        e.currentTarget.setPointerCapture(e.pointerId);
-                       const rect = e.currentTarget.parentElement!.parentElement!.getBoundingClientRect();
                        const loopWidthBeats = loopEnd - loopStart;
                        const startX = e.clientX;
                        const initialLoopStart = loopStart;
+                       beginGesture('Move loop region');
                        
                        const onMove = (moveEvent: PointerEvent) => {
                            const deltaX = moveEvent.clientX - startX;
@@ -524,9 +527,18 @@ export function ArrangeView() {
                        const onUp = () => {
                            window.removeEventListener('pointermove', onMove);
                            window.removeEventListener('pointerup', onUp);
+                           window.removeEventListener('pointercancel', onCancel);
+                           commitGesture();
+                       };
+                       const onCancel = () => {
+                           window.removeEventListener('pointermove', onMove);
+                           window.removeEventListener('pointerup', onUp);
+                           window.removeEventListener('pointercancel', onCancel);
+                           cancelGesture();
                        };
                        window.addEventListener('pointermove', onMove);
                        window.addEventListener('pointerup', onUp);
+                       window.addEventListener('pointercancel', onCancel);
                     }}
                 />
                 <div className="absolute inset-y-0 left-0 w-px bg-emerald-500" />
@@ -538,6 +550,7 @@ export function ArrangeView() {
                        e.stopPropagation();
                        e.currentTarget.setPointerCapture(e.pointerId);
                        const rect = e.currentTarget.parentElement!.parentElement!.getBoundingClientRect();
+                       beginGesture('Resize loop region');
                        const onMove = (moveEvent: PointerEvent) => {
                            const currentX = moveEvent.clientX - rect.left;
                            const currentBeat = Math.max(0, currentX / PIXELS_PER_BEAT);
@@ -549,9 +562,11 @@ export function ArrangeView() {
                        const onUp = () => {
                            window.removeEventListener('pointermove', onMove);
                            window.removeEventListener('pointerup', onUp);
+                           commitGesture();
                        };
                        window.addEventListener('pointermove', onMove);
                        window.addEventListener('pointerup', onUp);
+                       window.addEventListener('pointercancel', () => cancelGesture());
                    }}
                 />
                 
@@ -561,6 +576,7 @@ export function ArrangeView() {
                        e.stopPropagation();
                        e.currentTarget.setPointerCapture(e.pointerId);
                        const rect = e.currentTarget.parentElement!.parentElement!.getBoundingClientRect();
+                       beginGesture('Resize loop region');
                        const onMove = (moveEvent: PointerEvent) => {
                            const currentX = moveEvent.clientX - rect.left;
                            const currentBeat = Math.max(0, currentX / PIXELS_PER_BEAT);
@@ -572,9 +588,11 @@ export function ArrangeView() {
                        const onUp = () => {
                            window.removeEventListener('pointermove', onMove);
                            window.removeEventListener('pointerup', onUp);
+                           commitGesture();
                        };
                        window.addEventListener('pointermove', onMove);
                        window.addEventListener('pointerup', onUp);
+                       window.addEventListener('pointercancel', () => cancelGesture());
                    }}
                 />
              </div>

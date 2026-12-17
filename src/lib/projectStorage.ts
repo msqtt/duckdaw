@@ -4,6 +4,7 @@ import {
   dawStore,
   useDAWStore,
   createDefaultBuses,
+  resetHistory,
   type Clip,
   type MetronomeSound,
   type PersistedProjectState,
@@ -631,7 +632,7 @@ export async function openTemplate(templateData: ArrayBuffer) {
     projectName: pkg.manifest.name || 'New Project',
   });
   useDAWStore.getState().setDirty(true);
-  dawStore.temporal.getState().clear();
+  resetHistory();
   
   // A template instance is always a new unsaved project.
   await idb.del(FILE_HANDLE_KEY);
@@ -753,7 +754,7 @@ export async function openProject() {
     useDAWStore.getState().setProjectName(pkg.manifest.name || file.name.replace('.duckdaw', ''));
   }
   
-  dawStore.temporal.getState().clear();
+  resetHistory();
   if (isLegacy) {
     await idb.del(FILE_HANDLE_KEY);
     useDAWStore.getState().setDirty(true);
@@ -789,7 +790,7 @@ export async function openRecentProject(handle: any) {
     useDAWStore.getState().setProjectName(pkg.manifest.name || file.name.replace('.duckdaw', ''));
   }
   
-  dawStore.temporal.getState().clear();
+  resetHistory();
   if (isLegacy) {
     await idb.del(FILE_HANDLE_KEY);
     useDAWStore.getState().setDirty(true);
@@ -824,6 +825,6 @@ export async function createNewProject(): Promise<boolean> {
     activeArrangementId: 'main',
   });
   useDAWStore.getState().setDirty(true);
-  dawStore.temporal.getState().clear();
+  resetHistory();
   return true;
 }

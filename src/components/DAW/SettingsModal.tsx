@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { dawStore, useDAWStore } from '../../store/dawStore';
+import { dawStore, useDAWStore, resetHistory } from '../../store/dawStore';
 import { Github, FileDown, FileUp, Moon, Sun, X } from 'lucide-react';
 import { Dropdown } from '../ui/Dropdown';
 import { createDuckDawPackage, loadDuckDawPackage, saveProject, clearSavedFileHandle, confirmDiscardChanges, validatePersistedProjectState } from '../../lib/projectStorage';
@@ -54,7 +54,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         loadProject(json);
         useDAWStore.getState().setDirty(true);
       }
-      dawStore.temporal.getState().clear();
+      resetHistory();
       await clearSavedFileHandle();
       toast.success('Project loaded successfully');
       onClose();
@@ -175,7 +175,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
            loadProject(pkg.project);
         }
 
-        dawStore.temporal.getState().clear();
+        resetHistory();
         await clearSavedFileHandle();
         toast.success('Project loaded from GitHub successfully');
         onClose();

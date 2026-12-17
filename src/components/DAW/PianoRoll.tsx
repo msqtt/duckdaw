@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import * as Tone from 'tone';
-import { dawStore, useDAWStore, Clip, Note } from '../../store/dawStore';
+import { useDAWStore, beginGesture, commitGesture, cancelGesture, Clip, Note } from '../../store/dawStore';
 import { engine } from '../../lib/audioEngine';
 import { beatsPerBar, isBeatBoundary } from '../../lib/time';
 
@@ -363,7 +363,7 @@ export function PianoRoll() {
             className="relative bg-repeat"
             style={{ 
                 backgroundImage: `url('data:image/svg+xml;utf8,${gridSVG}')`,
-                backgroundSize: `${PIXELS_PER_BEAT * 4}px ${ROW_HEIGHT}px`,
+                backgroundSize: `${BAR_WIDTH}px ${ROW_HEIGHT}px`,
                 height: KEYS.length * ROW_HEIGHT,
                 width: clip.duration * BEAT_WIDTH
             }}
@@ -411,7 +411,7 @@ export function PianoRoll() {
                                 .filter(n => movingIds.includes(n.id))
                                 .map(n => ({ id: n.id, start: n.start, duration: n.duration, note: n.note, keyIndex: KEYS.findIndex(k => k.note === n.note) }))
                                 .filter(n => n.keyIndex !== -1);
-                            dawStore.temporal.getState().pause();
+                            beginGesture('Move notes');
 
                             const onMove = (moveEvent: PointerEvent) => {
                                 const diffX = moveEvent.clientX - startX;
@@ -441,18 +441,7 @@ export function PianoRoll() {
                                 window.removeEventListener('pointermove', onMove);
                                 window.removeEventListener('pointerup', finish);
                                 window.removeEventListener('pointercancel', finish);
-                                const currentClip = useDAWStore.getState().clips.find(candidate => candidate.id === clip.id);
-                                const finals = initialNotes.map(n => ({
-                                    id: n.id,
-                                    ...(currentClip?.notes.find(candidate => candidate.id === n.id) ?? { start: n.start, note: n.note }),
-                                }));
-                                for (const n of initialNotes) {
-                                    updateNote(clip.id, n.id, { start: n.start, note: n.note });
-                                }
-                                dawStore.temporal.getState().resume();
-                                for (const f of finals) {
-                                    updateNote(clip.id, f.id, { start: f.start, note: f.note });
-                                }
+                                commitGesture();
                             };
 
                             window.addEventListener('pointermove', onMove);
@@ -468,7 +457,7 @@ export function PianoRoll() {
                                 const startX = e.clientX;
                                 const initialDuration = note.duration;
                                 const noteStart = note.start;
-                                dawStore.temporal.getState().pause();
+                                beginGesture('Resize note');
 
                                 const onMove = (moveEvent: PointerEvent) => {
                                     const diffX = moveEvent.clientX - startX;
@@ -478,15 +467,13 @@ export function PianoRoll() {
                                     updateNote(clip.id, note.id, { duration: newDuration });
                                 };
 
-                                const finish = (upEvent: PointerEvent) => {
+                                const finish = () => {
                                     window.removeEventListener('pointermove', onMove);
                                     window.removeEventListener('pointerup', finish);
                                     window.removeEventListener('pointercancel', finish);
                                     const currentClip = useDAWStore.getState().clips.find(candidate => candidate.id === clip.id);
                                     const finalDuration = currentClip?.notes.find(candidate => candidate.id === note.id)?.duration ?? initialDuration;
-                                    updateNote(clip.id, note.id, { duration: initialDuration });
-                                    dawStore.temporal.getState().resume();
-                                    updateNote(clip.id, note.id, { duration: finalDuration });
+                                    commitGesture();
                                     setLastNoteDuration(finalDuration);
                                 };
 
@@ -545,7 +532,7 @@ export function PianoRoll() {
                     e.currentTarget.setPointerCapture(e.pointerId);
                     const startY = e.clientY;
                     const initialVelocity = note.velocity;
-                    dawStore.temporal.getState().pause();
+                    beginGesture('Edit velocity');
 
                     const onMove = (moveEvent: PointerEvent) => {
                       const dv = (startY - moveEvent.clientY) / 56;
@@ -555,11 +542,7 @@ export function PianoRoll() {
                       window.removeEventListener('pointermove', onMove);
                       window.removeEventListener('pointerup', finish);
                       window.removeEventListener('pointercancel', finish);
-                      const currentClip = useDAWStore.getState().clips.find(candidate => candidate.id === clip.id);
-                      const finalVelocity = currentClip?.notes.find(candidate => candidate.id === note.id)?.velocity ?? initialVelocity;
-                      updateNote(clip.id, note.id, { velocity: initialVelocity });
-                      dawStore.temporal.getState().resume();
-                      updateNote(clip.id, note.id, { velocity: finalVelocity });
+                      commitGesture();
                     };
                     window.addEventListener('pointermove', onMove);
                     window.addEventListener('pointerup', finish);

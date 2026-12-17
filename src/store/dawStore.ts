@@ -181,6 +181,8 @@ export interface DAWState extends PersistedProjectState {
   addClip: (trackId: string, start: number, bufferUrl?: string, duration?: number, mimeType?: string) => void;
   duplicateClip: (clipId: string) => void;
   deleteClip: (clipId: string) => void;
+  deleteClips: (clipIds: string[]) => void;
+  duplicateClips: (clipIds: string[]) => void;
   selectTrack: (id: string | null) => void;
   selectClip: (id: string | null, multi?: boolean) => void;
   selectNote: (id: string | null, multi?: boolean) => void;
@@ -203,6 +205,8 @@ export interface DAWState extends PersistedProjectState {
   setBusOutput: (busId: string, outputBus: string) => void;
   updateClip: (id: string, updates: Partial<Clip>) => void;
   addNote: (clipId: string, note: Note) => void;
+  addNotes: (clipId: string, notes: Note[]) => void;
+  pasteNotes: (clipId: string, notes: Note[]) => void;
   updateNote: (clipId: string, noteId: string, updates: Partial<Note>) => void;
   deleteNote: (clipId: string, noteId: string) => void;
   deleteNotes: (clipId: string, noteIds: string[]) => void;
@@ -212,6 +216,9 @@ export interface DAWState extends PersistedProjectState {
   toggleMicRecording: () => void;
   undo: () => void;
   redo: () => void;
+  beginGesture: (label?: string) => void;
+  commitGesture: () => void;
+  cancelGesture: () => void;
 
   // Markers & Arrangements
   addMarker: (position: number, name?: string) => void;
@@ -264,6 +271,115 @@ function withEffects(state: DAWState, target: EffectTarget, fn: (list: EffectIns
   if (target.kind === 'master') return { masterInserts: fn(state.masterInserts) };
   if (target.kind === 'bus') return { buses: state.buses.map(bus => bus.id === target.id ? { ...bus, insertEffects: fn(bus.insertEffects) } : bus) };
   return { tracks: state.tracks.map(track => track.id === target.id ? { ...track, insertEffects: fn(track.insertEffects ?? []) } : track) };
+}
+
+export const HISTORY_LIMIT = 100;
+const undoLabels: string[] = [];
+const redoLabels: string[] = [];
+let pendingHistoryLabel: string | null = null;
+let activeGesture: { initial: TrackedSnapshot; label: string } | null = null;
+
+type TrackedSnapshot = Pick<DAWState,
+  | 'projectName' | 'bpm' | 'timeSignature' | 'isLooping' | 'loopStart' | 'loopEnd'
+  | 'metronomeOn' | 'metronomeVolume' | 'metronomeSound' | 'metronomeSubdivisions' | 'masterVolume'
+  | 'tracks' | 'clips' | 'buses' | 'masterInserts' | 'markers' | 'arrangements' | 'activeArrangementId'
+  | 'selectedTrackId' | 'selectedClipIds' | 'selectedNoteIds'>;
+
+function pickTracked(state: DAWState): TrackedSnapshot {
+  const { projectName, bpm, timeSignature, isLooping, loopStart, loopEnd,
+    metronomeOn, metronomeVolume, metronomeSound, metronomeSubdivisions, masterVolume,
+    tracks, clips, buses, masterInserts, markers, arrangements, activeArrangementId,
+    selectedTrackId, selectedClipIds, selectedNoteIds } = state;
+  return { projectName, bpm, timeSignature, isLooping, loopStart, loopEnd,
+    metronomeOn, metronomeVolume, metronomeSound, metronomeSubdivisions, masterVolume,
+    tracks, clips, buses, masterInserts, markers, arrangements, activeArrangementId,
+    selectedTrackId, selectedClipIds, selectedNoteIds };
+}
+
+// Wrap a continuous interaction (drag, slider, loop resize) so the whole
+// sequence produces one undo entry.
+export function beginGesture(label = 'Edit') {
+  if (activeGesture) return;
+  activeGesture = { initial: pickTracked(dawStore.getState()), label };
+  dawStore.temporal.getState().pause();
+}
+
+export function commitGesture() {
+  if (!activeGesture) return;
+  const { initial, label } = activeGesture;
+  activeGesture = null;
+  const final = pickTracked(dawStore.getState());
+  dawStore.setState(initial);
+  dawStore.temporal.getState().resume();
+  pendingHistoryLabel = label;
+  dawStore.setState(final);
+  pendingHistoryLabel = null;
+  dawStore.setState({ isDirty: true });
+}
+
+export function cancelGesture() {
+  if (!activeGesture) return;
+  const { initial } = activeGesture;
+  activeGesture = null;
+  dawStore.setState(initial);
+  dawStore.temporal.getState().resume();
+}
+
+export function isGestureActive() {
+  return activeGesture !== null;
+}
+
+export function getUndoLabel(): string | null {
+  if (dawStore.temporal.getState().pastStates.length === 0) return null;
+  return undoLabels[undoLabels.length - 1] ?? null;
+}
+
+export function getRedoLabel(): string | null {
+  if (dawStore.temporal.getState().futureStates.length === 0) return null;
+  return redoLabels[redoLabels.length - 1] ?? null;
+}
+
+export function resetHistory() {
+  activeGesture = null;
+  undoLabels.length = 0;
+  redoLabels.length = 0;
+  pendingHistoryLabel = null;
+  dawStore.temporal.getState().clear();
+}
+
+function inferHistoryLabel(past: Partial<TrackedSnapshot>, current: Partial<TrackedSnapshot>): string {
+  if (past.projectName !== current.projectName) return 'Rename project';
+  if (past.bpm !== current.bpm) return 'Change BPM';
+  if (past.timeSignature !== current.timeSignature) return 'Change time signature';
+  if (past.loopStart !== current.loopStart || past.loopEnd !== current.loopEnd) return 'Edit loop region';
+  if (past.isLooping !== current.isLooping) return 'Toggle loop';
+  if (past.masterVolume !== current.masterVolume) return 'Adjust master volume';
+  if (past.masterInserts !== current.masterInserts || past.buses !== current.buses) return 'Edit mixer';
+  if (past.tracks !== current.tracks) return 'Edit track';
+  if (past.clips !== current.clips) {
+    const pastClips = past.clips ?? [];
+    const currentClips = current.clips ?? [];
+    if (pastClips.length !== currentClips.length) {
+      return currentClips.length > pastClips.length ? 'Add clip' : 'Delete clip';
+    }
+    const changed = currentClips.find(clip => {
+      const before = pastClips.find(candidate => candidate.id === clip.id);
+      return before && before.notes !== clip.notes;
+    });
+    if (changed) {
+      const before = pastClips.find(candidate => candidate.id === changed.id)!;
+      if ((before.notes?.length ?? 0) !== (changed.notes?.length ?? 0)) {
+        return (changed.notes?.length ?? 0) > (before.notes?.length ?? 0) ? 'Add notes' : 'Delete notes';
+      }
+      return 'Edit notes';
+    }
+    return 'Edit clip';
+  }
+  if (past.markers !== current.markers) return 'Edit markers';
+  if (past.arrangements !== current.arrangements || past.activeArrangementId !== current.activeArrangementId) return 'Change arrangement';
+  if (past.metronomeOn !== current.metronomeOn) return 'Toggle metronome';
+  if (past.metronomeVolume !== current.metronomeVolume || past.metronomeSound !== current.metronomeSound || past.metronomeSubdivisions !== current.metronomeSubdivisions) return 'Edit metronome';
+  return 'Edit';
 }
 
 export const dawStore = createStore<DAWState>()(
@@ -605,6 +721,32 @@ export const dawStore = createStore<DAWState>()(
             isDirty: true
           };
       }),
+      deleteClips: (clipIds) => set((state) => {
+        const ids = new Set(clipIds);
+        const removedNoteIds = new Set(state.clips.filter(clip => ids.has(clip.id)).flatMap(clip => clip.notes?.map(n => n.id) ?? []));
+        return {
+          clips: state.clips.filter(clip => !ids.has(clip.id)),
+          selectedClipIds: state.selectedClipIds.filter(id => !ids.has(id)),
+          selectedNoteIds: state.selectedNoteIds.filter(id => !removedNoteIds.has(id)),
+          isDirty: true,
+        };
+      }),
+      duplicateClips: (clipIds) => set((state) => {
+        const ids = new Set(clipIds);
+        const sources = state.clips.filter(clip => ids.has(clip.id));
+        if (sources.length === 0) return state;
+        const copies = sources.map(clip => ({
+          ...clip,
+          id: generateId(),
+          start: clip.start + clip.duration,
+          notes: clip.notes ? clip.notes.map(n => ({ ...n, id: generateId() })) : [],
+        }));
+        return {
+          clips: [...state.clips, ...copies],
+          selectedClipIds: copies.map(clip => clip.id),
+          isDirty: true,
+        };
+      }),
       selectTrack: (id) => set({ selectedTrackId: id }),
       selectClip: (id, multi = false) => set((state) => {
         if (!id) return { selectedClipIds: [] };
@@ -756,6 +898,22 @@ export const dawStore = createStore<DAWState>()(
         clips: state.clips.map(c => c.id === clipId ? { ...c, notes: [...(c.notes || []), clampNote(note)] } : c),
         isDirty: true
       })),
+      addNotes: (clipId, notes) => set((state) => {
+        if (notes.length === 0) return state;
+        return {
+          clips: state.clips.map(c => c.id === clipId ? { ...c, notes: [...(c.notes || []), ...notes.map(clampNote)] } : c),
+          isDirty: true,
+        };
+      }),
+      pasteNotes: (clipId, notes) => set((state) => {
+        if (notes.length === 0) return state;
+        const pasted = notes.map(note => clampNote({ ...note, id: generateId() }));
+        return {
+          clips: state.clips.map(c => c.id === clipId ? { ...c, notes: [...(c.notes || []), ...pasted] } : c),
+          selectedNoteIds: pasted.map(note => note.id),
+          isDirty: true,
+        };
+      }),
       updateNote: (clipId, noteId, updates) => set((state) => ({
         clips: state.clips.map(c => {
           if (c.id === clipId) {
@@ -835,15 +993,22 @@ export const dawStore = createStore<DAWState>()(
       undo: () => {
         const temporalState = dawStore.temporal.getState();
         if (temporalState.pastStates.length === 0) return;
+        const label = undoLabels.pop();
+        if (label) redoLabels.push(label);
         temporalState.undo();
         set({ isDirty: true });
       },
       redo: () => {
         const temporalState = dawStore.temporal.getState();
         if (temporalState.futureStates.length === 0) return;
+        const label = redoLabels.pop();
+        if (label) undoLabels.push(label);
         temporalState.redo();
         set({ isDirty: true });
       },
+      beginGesture: (label) => beginGesture(label),
+      commitGesture: () => commitGesture(),
+      cancelGesture: () => cancelGesture(),
       
       addMarker: (position, name = 'Marker') => set((state) => ({
         markers: [...state.markers, { id: generateId(), name, position, color: getRandomColor() }],
@@ -921,6 +1086,14 @@ export const dawStore = createStore<DAWState>()(
         selectedClipIds: state.selectedClipIds,
         selectedNoteIds: state.selectedNoteIds,
       }),
+      limit: HISTORY_LIMIT,
+      onSave: (pastState, currentState) => {
+        const label = pendingHistoryLabel ?? inferHistoryLabel(pastState as Partial<TrackedSnapshot>, currentState as Partial<TrackedSnapshot>);
+        pendingHistoryLabel = null;
+        if (undoLabels.length >= HISTORY_LIMIT) undoLabels.shift();
+        undoLabels.push(label);
+        redoLabels.length = 0;
+      },
       // Selection rides along with data changes so undo restores what was
       // selected, but selection-only changes must not create undo entries.
       equality: (a, b) => {

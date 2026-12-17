@@ -101,12 +101,12 @@ export default function DAWApp() {
                  state.deleteNotes(currentClipId, state.selectedNoteIds);
              }
          } else if (state.selectedClipIds.length > 0) {
-             state.selectedClipIds.forEach(id => state.deleteClip(id));
+             state.deleteClips(state.selectedClipIds);
          }
       } else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyD') {
           e.preventDefault(); // Duplicate
           if (state.selectedClipIds.length > 0 && state.bottomPanel !== 'piano-roll') {
-              state.selectedClipIds.forEach(id => state.duplicateClip(id));
+              state.duplicateClips(state.selectedClipIds);
           }
           if (state.selectedNoteIds.length > 0 && state.bottomPanel === 'piano-roll') {
               const currentClip = state.clips.find(c => c.id === state.selectedClipIds[0]);
@@ -116,10 +116,10 @@ export default function DAWApp() {
                   const minStart = Math.min(...selectedNotes.map(n => n.start));
                   const maxEnd = Math.max(...selectedNotes.map(n => n.start + n.duration));
                   const shift = maxEnd - minStart;
-                  selectedNotes.forEach(note => {
-                      const start = Math.max(0, Math.min(note.start + shift, currentClip.duration - note.duration));
-                      state.addNote(currentClip.id, { ...note, id: Math.random().toString(36).substr(2, 9), start });
-                  });
+                  state.addNotes(currentClip.id, selectedNotes.map(note => ({
+                      ...note,
+                      start: Math.max(0, Math.min(note.start + shift, currentClip.duration - note.duration)),
+                  })));
               }
           }
       } else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyC') {
@@ -139,13 +139,13 @@ export default function DAWApp() {
           if (state.selectedClipIds.length > 0 && state.bottomPanel !== 'piano-roll') {
               const copiedClips = state.clips.filter(c => state.selectedClipIds.includes(c.id));
               state.setClipboard('clips', copiedClips);
-              state.selectedClipIds.forEach(id => state.deleteClip(id));
+              state.deleteClips(state.selectedClipIds);
           } else if (state.selectedNoteIds.length > 0 && state.bottomPanel === 'piano-roll') {
               const currentClip = state.clips.find(c => c.id === state.selectedClipIds[0]);
               if (currentClip && currentClip.notes) {
                   const copiedNotes = currentClip.notes.filter(n => state.selectedNoteIds.includes(n.id));
                   state.setClipboard('notes', copiedNotes);
-                  state.selectedNoteIds.forEach(noteId => state.deleteNote(currentClip.id, noteId));
+                  state.deleteNotes(currentClip.id, state.selectedNoteIds);
               }
           }
       } else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyV') {
@@ -160,10 +160,10 @@ export default function DAWApp() {
                   const playheadBeat = Tone.Transport.ticks / Tone.Transport.PPQ;
                   const anchor = Math.max(0, playheadBeat - currentClip.start);
                   const minStart = Math.min(...state.clipboardNotes.map(n => n.start));
-                  state.clipboardNotes.forEach(note => {
-                      const start = Math.max(0, Math.min(anchor + note.start - minStart, currentClip.duration - note.duration));
-                      state.addNote(currentClip.id, { ...note, id: Math.random().toString(36).substr(2, 9), start });
-                  });
+                  state.pasteNotes(currentClip.id, state.clipboardNotes.map(note => ({
+                      ...note,
+                      start: Math.max(0, Math.min(anchor + note.start - minStart, currentClip.duration - note.duration)),
+                  })));
               }
           }
       }

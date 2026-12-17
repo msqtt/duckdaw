@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import * as Tone from 'tone';
 import { Play, Square, Circle, Settings2, Download, Mic, LayoutGrid, Sliders, Undo2, Redo2, Repeat, Bell, ChevronDown } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { useDAWStore, useTemporalStore } from '../../store/dawStore';
+import { useDAWStore, useTemporalStore, beginGesture, commitGesture, getUndoLabel, getRedoLabel } from '../../store/dawStore';
 import { engine } from '../../lib/audioEngine';
 import { SettingsModal } from './SettingsModal';
 import { ConfirmModal } from '../ui/ConfirmModal';
@@ -74,6 +74,9 @@ export function TopBar() {
   const canRecordMidi = selectedTrack?.type === 'midi';
   const canRecordMic = selectedTrack?.type === 'audio';
   const { pastStates, futureStates } = useTemporalStore((state) => state);
+  const undoLabel = getUndoLabel();
+  const redoLabel = getRedoLabel();
+  const bpmWheelTimer = React.useRef<number | null>(null);
   
   const [showSettings, setShowSettings] = useState(false);
   const [showMetronomeMenu, setShowMetronomeMenu] = useState(false);
@@ -295,8 +298,8 @@ export function TopBar() {
             className="p-2 hover:bg-neutral-300 dark:hover:bg-neutral-700 rounded transition-colors disabled:opacity-30 disabled:hover:bg-transparent"
             onClick={() => undoAction()}
             disabled={pastStates.length === 0}
-            title="Undo"
-            aria-label="Undo"
+            title={undoLabel ? `Undo ${undoLabel} (Ctrl+Z)` : 'Undo (Ctrl+Z)'}
+            aria-label={undoLabel ? `Undo ${undoLabel}` : 'Undo'}
           >
             <Undo2 size={18} />
           </button>
@@ -304,8 +307,8 @@ export function TopBar() {
             className="p-2 hover:bg-neutral-300 dark:hover:bg-neutral-700 rounded transition-colors disabled:opacity-30 disabled:hover:bg-transparent"
             onClick={() => redoAction()}
             disabled={futureStates.length === 0}
-            title="Redo"
-            aria-label="Redo"
+            title={redoLabel ? `Redo ${redoLabel} (Ctrl+Shift+Z)` : 'Redo (Ctrl+Shift+Z)'}
+            aria-label={redoLabel ? `Redo ${redoLabel}` : 'Redo'}
           >
             <Redo2 size={18} />
           </button>
@@ -449,9 +452,12 @@ export function TopBar() {
                }}
                onWheel={(e) => {
                  const newBpm = Math.max(20, Math.min(300, bpm - Math.sign(e.deltaY)));
+                 beginGesture('Change BPM');
                  setBpm(newBpm);
                  setBpmInput(newBpm.toString());
                  engine.setBpm(newBpm);
+                 if (bpmWheelTimer.current) window.clearTimeout(bpmWheelTimer.current);
+                 bpmWheelTimer.current = window.setTimeout(() => { commitGesture(); bpmWheelTimer.current = null; }, 400);
                }}
             />
           </div>
