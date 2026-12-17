@@ -200,6 +200,14 @@ interface SubLayer {
 // A dubstep-style voice: a fat MonoSynth stack through drive → tone filter →
 // bitcrush, with an optional parallel sine sub layer and a tempo-synced LFO
 // that wobbles the filter cutoff or tremolos the amplitude.
+export interface SynthVoiceLiveNodes {
+  filter?: Tone.Filter;
+  drive?: Tone.Distortion;
+  lfo?: Tone.LFO;
+}
+
+const LIVE_SYNTH_PARAMS = new Set(['cutoff', 'q', 'drive', 'level', 'lfoRate', 'attack', 'decay', 'sustain', 'release']);
+
 export class SynthVoice implements InstrumentInstance {
   private nodes: Tone.ToneAudioNode[];
   private out: Tone.Volume;
@@ -210,6 +218,7 @@ export class SynthVoice implements InstrumentInstance {
     private sub: SubLayer | null,
     disposables: Tone.ToneAudioNode[],
     level: number,
+    private live: SynthVoiceLiveNodes = {},
   ) {
     this.out = new Tone.Volume(level === 1 ? 0 : 20 * Math.log10(level));
     mainOut.connect(this.out);
@@ -243,6 +252,48 @@ export class SynthVoice implements InstrumentInstance {
     this.main.set({ envelope: env });
   }
 
+  supportsLiveParam(key: string) {
+    return LIVE_SYNTH_PARAMS.has(key);
+  }
+
+  setParam(key: string, value: string | number | boolean) {
+    switch (key) {
+      case 'cutoff': {
+        const filter = this.live.filter;
+        if (!filter) return;
+        const next = Number(value);
+        if (Number.isFinite(next)) {
+          const frequency = filter.frequency as unknown as { rampTo?: (v: number, t: number) => void; value: number };
+          if (typeof frequency.rampTo === 'function') frequency.rampTo(next, 0.02);
+          else frequency.value = next;
+        }
+        return;
+      }
+      case 'q':
+        if (this.live.filter) this.live.filter.Q.value = Number(value);
+        return;
+      case 'drive':
+        if (this.live.drive) this.live.drive.distortion = Number(value);
+        return;
+      case 'level': {
+        const next = Number(value);
+        this.out.volume.value = next <= 0 ? -Infinity : 20 * Math.log10(next);
+        return;
+      }
+      case 'lfoRate': {
+        const frequency = this.live.lfo?.frequency as unknown as { value: string | number } | undefined;
+        if (frequency) frequency.value = value as string | number;
+        return;
+      }
+      case 'attack':
+      case 'decay':
+      case 'sustain':
+      case 'release':
+        this.main.set({ envelope: { [key]: Number(value) } });
+        return;
+    }
+  }
+
   dispose() {
     for (const node of this.nodes) node.dispose();
   }
@@ -263,12 +314,15 @@ export function buildSynthVoice(p: SynthVoiceParams, _ctx: PluginContext): Synth
 
   const disposables: Tone.ToneAudioNode[] = [];
   let cursor: Tone.ToneAudioNode = main;
+  let driveNode: Tone.Distortion | undefined;
+  let lfoNode: Tone.LFO | undefined;
 
   if (p.drive > 0) {
     const drive = new Tone.Distortion(p.drive);
     drive.wet.value = 1;
     cursor.connect(drive);
     cursor = drive;
+    driveNode = drive;
     disposables.push(drive);
   }
 
@@ -304,6 +358,7 @@ export function buildSynthVoice(p: SynthVoiceParams, _ctx: PluginContext): Synth
       filter.frequency.value = lo;
       const lfo = new Tone.LFO({ frequency: p.lfoRate, min: 0, max: hi - lo }).start();
       lfo.connect(filter.frequency);
+      lfoNode = lfo;
       disposables.push(lfo);
     }
   }
@@ -320,5 +375,5 @@ export function buildSynthVoice(p: SynthVoiceParams, _ctx: PluginContext): Synth
     sub = { poly, out, oct: Math.max(1, Math.round(p.subOct)) };
   }
 
-  return new SynthVoice(main, cursor, sub, disposables, p.level);
+  return new SynthVoice(main, cursor, sub, disposables, p.level, { filter, drive: driveNode, lfo: lfoNode });
 }

@@ -3,6 +3,7 @@ import { Bus, Clip, EffectInstanceData, Track } from '../store/dawStore';
 import { beatsToTransportPosition, type TimeSignature } from './time';
 import { MicRecorder } from './recorder';
 import { createInstrument, type Instrument } from './instruments';
+import type { ParamValue } from './plugins/types';
 import { MixerGraph } from './mixGraph';
 
 class AudioEngine {
@@ -10,7 +11,10 @@ class AudioEngine {
   audioPlayers: Map<string, Tone.Player>;
   partMap: Map<string, Tone.Part>;
   clipSignatures: Map<string, string>;
+  clipRefs: Map<string, Clip>;
+  clipTransportKey: string;
   instrumentMap: Map<string, string>;
+  instrumentParamsMap: Map<string, Record<string, ParamValue>>;
   mixer: MixerGraph;
   metronome: Tone.MembraneSynth | null = null;
   cuteSynth: Tone.Synth | null = null;
@@ -23,7 +27,10 @@ class AudioEngine {
     this.audioPlayers = new Map();
     this.partMap = new Map();
     this.clipSignatures = new Map();
+    this.clipRefs = new Map();
+    this.clipTransportKey = '';
     this.instrumentMap = new Map();
+    this.instrumentParamsMap = new Map();
     this.micRecorder = new MicRecorder();
     this.timeSignature = [4, 4];
 
@@ -171,25 +178,46 @@ class AudioEngine {
       this.synths.get(trackId)?.dispose();
       this.synths.delete(trackId);
       this.instrumentMap.delete(trackId);
+      this.instrumentParamsMap.delete(trackId);
     }
 
     tracks.forEach(track => {
       if (track.type !== 'midi') return;
+      const instrumentId = track.instrument ?? 'synth';
+      const nextParams = track.instrumentParams ?? {};
       const existing = this.synths.get(track.id);
-      const signature = `${track.instrument}:${JSON.stringify(track.instrumentParams ?? null)}`;
-      if (existing && this.instrumentMap.get(track.id) !== signature) {
+
+      if (existing && this.instrumentMap.get(track.id) === instrumentId) {
+        // Apply continuous parameter edits in place; only structural changes
+        // (oscillator type, FX topology, unsupported params) rebuild the voice.
+        const previousParams = this.instrumentParamsMap.get(track.id) ?? {};
+        const changedKeys = [...new Set([...Object.keys(previousParams), ...Object.keys(nextParams)])]
+          .filter(key => previousParams[key] !== nextParams[key]);
+        const canLiveUpdate = changedKeys.length === 0 || changedKeys.every(key => existing.supportsLiveParam?.(key));
+        if (canLiveUpdate) {
+          for (const key of changedKeys) existing.setParam?.(key, nextParams[key]);
+          this.instrumentParamsMap.set(track.id, { ...nextParams });
+          if (track.env) existing.setEnvelope?.(track.env);
+          return;
+        }
         existing.dispose();
         this.synths.delete(track.id);
+        this.instrumentParamsMap.delete(track.id);
+      } else if (existing) {
+        existing.dispose();
+        this.synths.delete(track.id);
+        this.instrumentParamsMap.delete(track.id);
       }
+
       if (!this.synths.has(track.id)) {
         const input = this.mixer.getTrackInput(track.id);
         if (!input) return;
         const synth = createInstrument(track);
         synth.connect(input);
         this.synths.set(track.id, synth);
-        this.instrumentMap.set(track.id, signature);
-      } else if (track.env) {
-        this.synths.get(track.id)?.setEnvelope?.(track.env);
+        this.instrumentMap.set(track.id, instrumentId);
+        this.instrumentParamsMap.set(track.id, { ...nextParams });
+        if (track.env) synth.setEnvelope?.(track.env);
       }
     });
   }
@@ -205,6 +233,7 @@ class AudioEngine {
         part.dispose();
         this.partMap.delete(id);
         this.clipSignatures.delete(id);
+        this.clipRefs.delete(id);
       }
     }
     for (const [id, player] of this.audioPlayers) {
@@ -212,14 +241,25 @@ class AudioEngine {
         player.dispose();
         this.audioPlayers.delete(id);
         this.clipSignatures.delete(id);
+        this.clipRefs.delete(id);
       }
     }
 
+    const bpm = Tone.Transport.bpm.value;
+    const transportKey = `${bpm}:${this.timeSignature[0]}/${this.timeSignature[1]}`;
+    const transportChanged = transportKey !== this.clipTransportKey;
+    this.clipTransportKey = transportKey;
+
     clips.forEach(clip => {
-      // Only rebuild clips whose musical content changed, so unrelated edits
-      // don't restart audio mid-playback.
-      const signature = JSON.stringify([clip.start, clip.duration, clip.trackId, clip.type, clip.bufferUrl, clip.offset, clip.notes, this.timeSignature]);
-      if (this.clipSignatures.get(clip.id) === signature) return;
+      // Fast path: immutable store updates keep untouched clip objects by
+      // reference, so skip serialization entirely unless the clip or transport changed.
+      if (!transportChanged && this.clipRefs.get(clip.id) === clip && this.clipSignatures.has(clip.id)) return;
+
+      const signature = JSON.stringify([clip.start, clip.duration, clip.trackId, clip.type, clip.bufferUrl, clip.offset, clip.notes, transportKey]);
+      if (this.clipSignatures.get(clip.id) === signature) {
+        this.clipRefs.set(clip.id, clip);
+        return;
+      }
 
       this.partMap.get(clip.id)?.dispose();
       this.partMap.delete(clip.id);
@@ -256,12 +296,13 @@ class AudioEngine {
         part.start(startTime);
         this.partMap.set(clip.id, part);
         this.clipSignatures.set(clip.id, signature);
+        this.clipRefs.set(clip.id, clip);
       } else if (clip.type === 'audio' && clip.bufferUrl) {
           const input = this.mixer.getTrackInput(clip.trackId);
           if (!input) return;
 
           try {
-             const offsetSeconds = (clip.offset ?? 0) * 60 / Tone.Transport.bpm.value;
+             const offsetSeconds = (clip.offset ?? 0) * 60 / bpm;
              const player = new Tone.Player({
                  url: clip.bufferUrl,
                  onload: () => {
@@ -271,6 +312,7 @@ class AudioEngine {
              }).connect(input);
              this.audioPlayers.set(clip.id, player);
              this.clipSignatures.set(clip.id, signature);
+             this.clipRefs.set(clip.id, clip);
           } catch(e) { }
       }
     });

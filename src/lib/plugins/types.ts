@@ -48,6 +48,7 @@ export interface InstrumentInstance {
   dispose(): void;
   setEnvelope?(env: EnvConfig): void;
   setParam?(key: string, value: ParamValue): void;
+  supportsLiveParam?(key: string): boolean;
 }
 
 export interface InstrumentPlugin {

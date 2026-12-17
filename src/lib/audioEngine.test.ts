@@ -60,7 +60,7 @@ vi.mock('tone', () => {
     WaveShaper: class extends BaseNode {},
     Gain: class extends BaseNode { gain = { value: 1 }; },
     Filter: class extends BaseNode { Q = param(); frequency = param(); type = 'lowpass'; rolloff = -24; },
-    LFO: class extends BaseNode { start() { return this; } },
+    LFO: class extends BaseNode { frequency = { value: 0 }; start() { return this; } },
     Destination: { connect: vi.fn(), volume: { value: 0 } },
     Transport: {
       bpm: { value: 120 },
@@ -69,15 +69,15 @@ vi.mock('tone', () => {
       loop: false,
       start: vi.fn(), pause: vi.fn(), stop: vi.fn(), cancel: vi.fn(),
     },
-    PolySynth: class extends BaseNode {},
+    PolySynth: class extends BaseNode { set() { return this; } triggerAttackRelease() {} },
     Synth: class extends BaseNode {},
     MonoSynth: class extends BaseNode {},
     FMSynth: class extends BaseNode {},
     NoiseSynth: class extends BaseNode {},
     Sampler: class extends BaseNode {},
     MembraneSynth: class extends BaseNode {},
-    Player: class extends BaseNode {},
-    Part: class extends BaseNode {},
+    Player: class extends BaseNode { url?: string; constructor(opts?: { url?: string }) { super(); this.url = opts?.url; } sync() { return this; } start() { return this; } },
+    Part: class extends BaseNode { events: unknown[]; constructor(events: unknown[]) { super(); this.events = events; } start() { return this; } },
     Loop: class extends BaseNode {},
     getContext: () => ({ sampleRate: 44100, lookAhead: 0 }),
     context: { createMediaStreamDestination: () => ({ stream: {} }) },
@@ -110,5 +110,85 @@ describe('AudioEngine resource lifecycle', () => {
 
     expect(disposed.reverb).toHaveBeenCalledOnce();
     expect(disposed.delay).toHaveBeenCalledOnce();
+  });
+});
+describe('AudioEngine incremental sync', () => {
+  it('keeps the synth instance for live parameter edits and rebuilds for structural edits', () => {
+    const track: Track = {
+      id: 'midi-live', name: 'Wobble', type: 'midi', instrument: 'wobble',
+      instrumentParams: { cutoff: 500 }, volume: 0.8, pan: 0,
+      isMuted: false, isSolo: false, color: '#fff', reverb: 0, delay: 0,
+    };
+    engine.syncMixer([track], [], []);
+    const first = engine.synths.get('midi-live');
+    expect(first).toBeDefined();
+
+    engine.syncMixer([{ ...track, volume: 0.5 }], [], []);
+    expect(engine.synths.get('midi-live')).toBe(first);
+
+    engine.syncMixer([{ ...track, instrumentParams: { cutoff: 900, q: 4 } }], [], []);
+    expect(engine.synths.get('midi-live')).toBe(first);
+
+    engine.syncMixer([{ ...track, instrumentParams: { cutoff: 900, q: 4, osc: 'square' } }], [], []);
+    const rebuilt = engine.synths.get('midi-live');
+    expect(rebuilt).toBeDefined();
+    expect(rebuilt).not.toBe(first);
+
+    engine.syncMixer([], [], []);
+  });
+
+  it('skips re-serializing unchanged clip objects and rebuilds changed clips', () => {
+    const track: Track = {
+      id: 'midi-clips', name: 'Synth', type: 'midi', instrument: 'synth',
+      volume: 0.8, pan: 0, isMuted: false, isSolo: false, color: '#fff', reverb: 0, delay: 0,
+    };
+    engine.syncMixer([track], [], []);
+    const clip = {
+      id: 'clip-cache', trackId: 'midi-clips', arrangementId: 'main', start: 0, duration: 4,
+      type: 'midi' as const, notes: [{ id: 'n1', note: 'C4', start: 0, duration: 1, velocity: 0.8 }],
+    };
+    engine.syncClips([clip]);
+    const firstPart = engine.partMap.get('clip-cache');
+    expect(firstPart).toBeDefined();
+
+    engine.syncClips([clip]);
+    expect(engine.partMap.get('clip-cache')).toBe(firstPart);
+
+    // A new object with identical content still reuses the part after signature check.
+    engine.syncClips([{ ...clip, notes: [...clip.notes] }]);
+    expect(engine.partMap.get('clip-cache')).toBe(firstPart);
+
+    engine.syncClips([{ ...clip, start: 1 }]);
+    expect(engine.partMap.get('clip-cache')).not.toBe(firstPart);
+
+    engine.syncClips([]);
+    engine.syncMixer([], [], []);
+  });
+
+  it('reschedules audio clips with a new offset when BPM changes', () => {
+    const run = (bpm: number) => {
+      engine.setBpm(bpm);
+      return engine;
+    };
+    const track: Track = {
+      id: 'audio-bpm', name: 'Audio', type: 'audio',
+      volume: 0.8, pan: 0, isMuted: false, isSolo: false, color: '#fff', reverb: 0, delay: 0,
+    };
+    engine.syncMixer([track], [], []);
+    const clip = {
+      id: 'clip-bpm', trackId: 'audio-bpm', arrangementId: 'main', start: 0, duration: 4,
+      type: 'audio' as const, notes: [], bufferUrl: 'blob:bpm', offset: 2,
+    };
+    run(120);
+    engine.syncClips([clip]);
+    const firstPlayer = engine.audioPlayers.get('clip-bpm');
+    expect(firstPlayer).toBeDefined();
+
+    run(60);
+    engine.syncClips([clip]);
+    expect(engine.audioPlayers.get('clip-bpm')).not.toBe(firstPlayer);
+    run(120);
+    engine.syncClips([]);
+    engine.syncMixer([], [], []);
   });
 });
