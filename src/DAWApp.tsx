@@ -10,12 +10,15 @@ import { ArrangeView } from './components/DAW/ArrangeView';
 import { PianoRoll } from './components/DAW/PianoRoll';
 import { Mixer } from './components/DAW/Mixer';
 import { ExportModal } from './components/DAW/ExportModal';
+import { MidiImportModal, type MidiImportFileEntry } from './components/DAW/MidiImportModal';
 import { ConfirmModal } from './components/ui/ConfirmModal';
 import { dawStore, useDAWStore, cancelGesture, isGestureActive } from './store/dawStore';
 import { useShallow } from 'zustand/react/shallow';
 import { engine } from './lib/audioEngine';
 import { MidiCapture, connectMidiInputs } from './lib/midiInput';
 import { secondsToBeats, transportPositionToBeats } from './lib/time';
+import { parseMidiFileBlob, isMidiFile } from './lib/midiImport';
+import { subscribeMidiImportFiles } from './lib/midiImportBus';
 import {
   clearRecoverySnapshot,
   getRecoverySnapshot,
@@ -32,12 +35,51 @@ export default function DAWApp() {
   const isMicRecording = useDAWStore(state => state.isMicRecording);
   const [init, setInit] = useState(false);
   const [recoveryAvailable, setRecoveryAvailable] = useState(false);
+  const [midiImportFiles, setMidiImportFiles] = useState<MidiImportFileEntry[]>([]);
+  const [midiImportStartBeat, setMidiImportStartBeat] = useState(0);
   const micRecordingStartBeat = useRef(0);
   const micRecordingTrackId = useRef<string | null>(null);
   const midiCapture = useRef(new MidiCapture());
   const midiDisconnect = useRef<(() => void) | null>(null);
   const midiRecordingTrackId = useRef<string | null>(null);
   const midiRecordingStartBeat = useRef(0);
+
+  useEffect(() => {
+    let active = true;
+    const parseFiles = async (files: File[]) => {
+      const entries: MidiImportFileEntry[] = [];
+      for (const file of files) {
+        try {
+          entries.push({ name: file.name, parsed: await parseMidiFileBlob(file) });
+        } catch (error) {
+          toast.error(`MIDI import failed (${file.name}): ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+      if (!active || entries.length === 0) return;
+      const playheadBeat = Tone.Transport.ticks / Tone.Transport.PPQ;
+      setMidiImportStartBeat(Math.max(0, Math.round(playheadBeat * 4) / 4));
+      setMidiImportFiles(entries);
+    };
+    const unsubscribe = subscribeMidiImportFiles((files) => { void parseFiles(files); });
+    const handleWindowDragOver = (e: DragEvent) => {
+      const types = Array.from(e.dataTransfer?.types ?? []);
+      if (types.includes('Files')) e.preventDefault();
+    };
+    const handleWindowDrop = (e: DragEvent) => {
+      const files = Array.from(e.dataTransfer?.files ?? []).filter(isMidiFile);
+      if (files.length === 0) return;
+      e.preventDefault();
+      void parseFiles(files);
+    };
+    window.addEventListener('dragover', handleWindowDragOver);
+    window.addEventListener('drop', handleWindowDrop);
+    return () => {
+      active = false;
+      unsubscribe();
+      window.removeEventListener('dragover', handleWindowDragOver);
+      window.removeEventListener('drop', handleWindowDrop);
+    };
+  }, []);
 
   useEffect(() => {
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
@@ -430,6 +472,12 @@ export default function DAWApp() {
         {bottomPanel === 'mixer' && <Mixer />}
       </div>
       <ExportModal />
+      <MidiImportModal
+        isOpen={midiImportFiles.length > 0}
+        files={midiImportFiles}
+        initialStartBeat={midiImportStartBeat}
+        onClose={() => setMidiImportFiles([])}
+      />
       <ConfirmModal
         isOpen={recoveryAvailable}
         onClose={() => setRecoveryAvailable(false)}

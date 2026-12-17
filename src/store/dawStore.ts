@@ -41,6 +41,19 @@ export interface Clip {
   pitchSemitones?: number;
 }
 
+export interface MidiImportTrackPlan {
+  name: string;
+  instrument?: InstrumentType;
+  targetTrackId?: string;
+  notes: Note[];
+}
+
+export interface MidiImportOptions {
+  startBeat?: number;
+  bpm?: number;
+  timeSignature?: [number, number];
+}
+
 export interface EnvConfig {
   attack: number;
   decay: number;
@@ -249,6 +262,7 @@ export interface DAWState extends PersistedProjectState {
   quantizeClips: (grid: number, clipIds?: string[]) => void;
   alignClipsToBeat: (beat: number, clipIds?: string[]) => void;
   autoCrossfadeClips: (clipIds?: string[]) => void;
+  importMidiTracks: (plans: MidiImportTrackPlan[], options?: MidiImportOptions) => void;
   addNote: (clipId: string, note: Note) => void;
   addNotes: (clipId: string, notes: Note[]) => void;
   pasteNotes: (clipId: string, notes: Note[]) => void;
@@ -1106,6 +1120,82 @@ export const dawStore = createStore<DAWState>()(
             const fade = fades.get(clip.id);
             return fade ? { ...clip, ...fade } : clip;
           }),
+          isDirty: true,
+        };
+      }),
+      importMidiTracks: (plans, options = {}) => set((state) => {
+        const arrangementId = state.activeArrangementId ?? state.arrangements[0]?.id ?? 'main';
+        const startBeat = Math.max(0, options.startBeat ?? 0);
+        const tracksToAdd: Track[] = [];
+        const clipsToAdd: Clip[] = [];
+        let lastTrackId: string | null = null;
+        for (const plan of plans) {
+          if (!plan.notes || plan.notes.length === 0) continue;
+          let targetTrack = plan.targetTrackId
+            ? state.tracks.find(track => track.id === plan.targetTrackId && track.type === 'midi')
+            : undefined;
+          if (!targetTrack) {
+            const instrument: InstrumentType = plan.instrument ?? 'synth';
+            targetTrack = {
+              id: generateId(),
+              name: plan.name || `MIDI ${state.tracks.length + tracksToAdd.length + 1}`,
+              type: 'midi',
+              volume: 0.8,
+              pan: 0,
+              isMuted: false,
+              isSolo: false,
+              instrument,
+              color: getRandomColor(),
+              reverb: 0,
+              delay: 0,
+              env: undefined,
+            };
+            tracksToAdd.push(targetTrack);
+          }
+          const notes: Note[] = plan.notes
+            .filter(note => Number.isFinite(note.start) && Number.isFinite(note.duration) && note.duration > 0)
+            .map(note => ({
+              ...note,
+              id: generateId(),
+              start: Math.max(0, note.start),
+              duration: Math.max(0.015625, note.duration),
+              velocity: Math.max(0, Math.min(1, note.velocity)),
+            }));
+          if (notes.length === 0) continue;
+          const contentEnd = Math.max(...notes.map(note => note.start + note.duration));
+          const duration = Math.max(contentEnd, beatsPerBar(options.timeSignature ?? state.timeSignature));
+          const clip: Clip = {
+            id: generateId(),
+            name: plan.name || 'MIDI Import',
+            trackId: targetTrack.id,
+            arrangementId,
+            start: startBeat,
+            duration,
+            originalDuration: duration,
+            type: 'midi',
+            notes,
+            color: targetTrack.color,
+          };
+          clipsToAdd.push(clip);
+          lastTrackId = targetTrack.id;
+        }
+        if (clipsToAdd.length === 0) return state;
+        const nextTracks = [...state.tracks, ...tracksToAdd];
+        const nextBpm = options.bpm && Number.isFinite(options.bpm) && options.bpm >= 20 && options.bpm <= 400
+          ? Math.round(options.bpm * 1000) / 1000
+          : state.bpm;
+        const nextTimeSignature = options.timeSignature
+          && Number.isFinite(options.timeSignature[0]) && options.timeSignature[0] > 0
+          && [1, 2, 4, 8, 16, 32].includes(options.timeSignature[1])
+          ? options.timeSignature
+          : state.timeSignature;
+        return {
+          tracks: nextTracks,
+          clips: [...state.clips, ...clipsToAdd],
+          selectedClipIds: clipsToAdd.map(clip => clip.id),
+          selectedTrackId: lastTrackId ?? state.selectedTrackId,
+          bpm: nextBpm,
+          timeSignature: nextTimeSignature,
           isDirty: true,
         };
       }),

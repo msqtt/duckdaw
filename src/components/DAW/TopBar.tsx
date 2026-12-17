@@ -13,6 +13,7 @@ import { subscribeFrame } from '../../lib/ticker';
 import { MasterVisualizer } from './MasterVisualizer';
 import { createNewProject, deleteTemplate, saveProject, openProject, getRecentProjects, openRecentProject, RecentProject, saveAsTemplate, getTemplates, openTemplate, ProjectTemplate } from '../../lib/projectStorage';
 import toast from 'react-hot-toast';
+import { openMidiImportFiles } from '../../lib/midiImportBus';
 
 import { useShallow } from 'zustand/react/shallow';
 
@@ -84,6 +85,7 @@ export function TopBar() {
   const [confirmDeleteArrangement, setConfirmDeleteArrangement] = useState(false);
   const [namePrompt, setNamePrompt] = useState<null | { kind: 'template' } | { kind: 'arrangement'; duplicate: boolean }>(null);
   const metronomeRef = React.useRef<HTMLDivElement>(null);
+  const midiInputRef = React.useRef<HTMLInputElement>(null);
   
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
@@ -167,6 +169,7 @@ export function TopBar() {
             options={[
               { value: 'new', label: 'New Project (Reset)' },
               { value: 'open', label: 'Open... (Ctrl+O)' },
+              { value: 'import_midi', label: 'Import MIDI...' },
               { value: 'save', label: 'Save (Ctrl+S)' },
               { value: 'save_as', label: 'Save As... (Ctrl+Shift+S)' },
               { value: 'save_template', label: 'Save as Template...' },
@@ -222,6 +225,10 @@ export function TopBar() {
                     toast.error(`Failed to load: ${e.message}`);
                   }
                 }
+                return;
+              }
+              if (val === 'import_midi') {
+                midiInputRef.current?.click();
                 return;
               }
               if (val === 'save') {
@@ -577,6 +584,18 @@ export function TopBar() {
           } else if (namePrompt?.kind === 'arrangement') {
             addArrangement(name, namePrompt.duplicate);
           }
+        }}
+      />
+      <input
+        ref={midiInputRef}
+        type="file"
+        accept=".mid,.midi,audio/midi,audio/x-midi"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          const files = Array.from(e.target.files ?? []) as File[];
+          e.target.value = '';
+          if (files.length > 0) openMidiImportFiles(files);
         }}
       />
     </div>
