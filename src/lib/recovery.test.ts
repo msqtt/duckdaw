@@ -34,9 +34,45 @@ describe('project recovery snapshots', () => {
     const stored = await getRecoverySnapshot();
 
     expect(stored).toEqual(snapshot);
-    expect(stored).toMatchObject({ projectId: 'recovery-project' });
+    expect(stored).toMatchObject({ version: 2, projectId: 'recovery-project' });
     expect(stored!.updatedAt).toBeGreaterThan(0);
-    expect(stored!.packageData).toBeInstanceOf(ArrayBuffer);
+    expect(stored!.sampleKeys).toEqual([]);
+  });
+
+  it('reuses cached sample bytes and avoids rewriting unchanged samples', async () => {
+    const fetchMock = vi.fn(async () => new Response(new Uint8Array([1, 2, 3, 4])));
+    vi.stubGlobal('fetch', fetchMock);
+    dawStore.getState().addTrack('audio');
+    const track = dawStore.getState().tracks[0];
+    dawStore.getState().addClip(track.id, 0, 'blob:recovery-audio', 4, 'audio/wav');
+
+    const first = await saveRecoverySnapshot();
+    expect(first.sampleKeys).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(first.project.clips[0].bufferUrl).toMatch(/^recovery-sample:/);
+
+    const second = await saveRecoverySnapshot();
+    expect(second.sampleKeys).toEqual(first.sampleKeys);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('restores audio clips by materializing blob URLs from stored samples', async () => {
+    const bytes = new Uint8Array([9, 8, 7]);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(bytes)));
+    dawStore.getState().addTrack('audio');
+    const track = dawStore.getState().tracks[0];
+    dawStore.getState().addClip(track.id, 0, 'blob:recovery-restore', 4, 'audio/wav');
+    const created: Blob[] = [];
+    const originalCreate = URL.createObjectURL;
+    URL.createObjectURL = vi.fn((blob: Blob) => { created.push(blob); return 'blob:restored'; });
+    const saved = await saveRecoverySnapshot();
+    expect(saved.sampleKeys).toHaveLength(1);
+
+    dawStore.getState().loadProject({ projectId: 'other', projectName: 'Other', bpm: 120, tracks: [], clips: [] });
+    await expect(restoreRecoverySnapshot()).resolves.toBe(true);
+    expect(created).toHaveLength(1);
+    expect(dawStore.getState().clips[0].bufferUrl).toBe('blob:restored');
+    URL.createObjectURL = originalCreate;
   });
 
   it('restores the snapshot as a dirty editable project', async () => {

@@ -543,38 +543,133 @@ const FILE_HANDLE_KEY = 'duckdaw_current_file_handle';
 const RECENT_PROJECTS_KEY = 'duckdaw_recent_projects';
 const TEMPLATES_KEY = 'duckdaw_templates';
 const RECOVERY_SNAPSHOT_KEY = 'duckdaw_recovery_snapshot_v1';
+const RECOVERY_SAMPLE_PREFIX = 'duckdaw_recovery_sample_v2:';
+const RECOVERY_SAMPLE_URL_PREFIX = 'recovery-sample:';
 
-export interface RecoverySnapshot {
+interface LegacyRecoverySnapshot {
   projectId: string;
   updatedAt: number;
   packageData: ArrayBuffer;
 }
 
+export interface RecoverySnapshot {
+  version: 2;
+  projectId: string;
+  updatedAt: number;
+  project: PersistedProjectState;
+  sampleKeys: string[];
+}
+
+type StoredRecoverySnapshot = RecoverySnapshot | LegacyRecoverySnapshot;
+
+interface CachedRecoverySample {
+  key: string;
+  bytes: ArrayBuffer;
+}
+
+// Blob URLs are immutable for the lifetime of a page, so sample bytes only need
+// to be fetched and hashed once per URL; subsequent autosaves reuse this cache.
+const recoverySampleCache = new Map<string, CachedRecoverySample>();
+
+function isLegacySnapshot(snapshot: StoredRecoverySnapshot): snapshot is LegacyRecoverySnapshot {
+  return !('version' in snapshot) || snapshot.version !== 2;
+}
+
+async function fingerprintSample(bytes: ArrayBuffer): Promise<string> {
+  const subtle = globalThis.crypto?.subtle;
+  if (subtle) {
+    const digest = await subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('').slice(0, 40);
+  }
+  const view = new Uint8Array(bytes);
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  const step = view.length > 1_000_000 ? 64 : 1;
+  for (let i = 0; i < view.length; i += step) {
+    h1 = Math.imul(h1 ^ view[i], 0x01000193);
+    h2 = Math.imul(h2 ^ view[i], 0x85ebca6b);
+  }
+  return `${view.length.toString(16)}-${(h1 >>> 0).toString(16)}-${(h2 >>> 0).toString(16)}`;
+}
+
 export async function saveRecoverySnapshot(): Promise<RecoverySnapshot> {
   const state = useDAWStore.getState();
-  const blob = await createDuckDawPackage();
+  const previous = await idb.get<StoredRecoverySnapshot>(RECOVERY_SNAPSHOT_KEY);
+  const previousKeys = new Set(previous && !isLegacySnapshot(previous) ? previous.sampleKeys : []);
+  const project = JSON.parse(JSON.stringify(state.getProjectData())) as PersistedProjectState;
+  const usedKeys = new Set<string>();
+  const writtenKeys = new Set<string>();
+
+  for (const clip of project.clips ?? []) {
+    if (clip.type !== 'audio' || !clip.bufferUrl || !clip.bufferUrl.startsWith('blob:')) continue;
+    let cached = recoverySampleCache.get(clip.bufferUrl);
+    if (!cached) {
+      const response = await fetch(clip.bufferUrl);
+      const bytes = await response.arrayBuffer();
+      cached = { key: await fingerprintSample(bytes), bytes };
+      recoverySampleCache.set(clip.bufferUrl, cached);
+    }
+    const sampleKey = cached.key;
+    usedKeys.add(sampleKey);
+    if (!previousKeys.has(sampleKey) && !writtenKeys.has(sampleKey)) {
+      await idb.set(`${RECOVERY_SAMPLE_PREFIX}${sampleKey}`, cached.bytes);
+      writtenKeys.add(sampleKey);
+    }
+    clip.bufferUrl = `${RECOVERY_SAMPLE_URL_PREFIX}${sampleKey}`;
+  }
+
+  for (const staleKey of previousKeys) {
+    if (!usedKeys.has(staleKey)) {
+      await idb.del(`${RECOVERY_SAMPLE_PREFIX}${staleKey}`);
+    }
+  }
+
   const snapshot: RecoverySnapshot = {
+    version: 2,
     projectId: state.projectId,
     updatedAt: Date.now(),
-    packageData: await blob.arrayBuffer(),
+    project,
+    sampleKeys: [...usedKeys],
   };
   await idb.set(RECOVERY_SNAPSHOT_KEY, snapshot);
   return snapshot;
 }
 
 export async function getRecoverySnapshot(): Promise<RecoverySnapshot | null> {
-  return await idb.get<RecoverySnapshot>(RECOVERY_SNAPSHOT_KEY) ?? null;
+  const snapshot = await idb.get<StoredRecoverySnapshot>(RECOVERY_SNAPSHOT_KEY);
+  if (!snapshot || isLegacySnapshot(snapshot)) return null;
+  return snapshot;
 }
 
 export async function clearRecoverySnapshot(): Promise<void> {
+  const snapshot = await idb.get<StoredRecoverySnapshot>(RECOVERY_SNAPSHOT_KEY);
+  if (snapshot && !isLegacySnapshot(snapshot)) {
+    for (const key of snapshot.sampleKeys) {
+      await idb.del(`${RECOVERY_SAMPLE_PREFIX}${key}`);
+    }
+  }
   await idb.del(RECOVERY_SNAPSHOT_KEY);
 }
 
 export async function restoreRecoverySnapshot(): Promise<boolean> {
-  const snapshot = await getRecoverySnapshot();
+  const snapshot = await idb.get<StoredRecoverySnapshot>(RECOVERY_SNAPSHOT_KEY);
   if (!snapshot) return false;
-  const pkg = await loadDuckDawPackage(new Blob([snapshot.packageData], { type: 'application/zip' }));
-  useDAWStore.getState().loadProject(pkg.project);
+  if (isLegacySnapshot(snapshot)) {
+    const pkg = await loadDuckDawPackage(new Blob([snapshot.packageData], { type: 'application/zip' }));
+    useDAWStore.getState().loadProject(pkg.project);
+  } else {
+    const project = JSON.parse(JSON.stringify(snapshot.project)) as PersistedProjectState;
+    for (const clip of project.clips ?? []) {
+      if (clip.type !== 'audio' || !clip.bufferUrl || !clip.bufferUrl.startsWith(RECOVERY_SAMPLE_URL_PREFIX)) continue;
+      const key = clip.bufferUrl.slice(RECOVERY_SAMPLE_URL_PREFIX.length);
+      const bytes = await idb.get<ArrayBuffer>(`${RECOVERY_SAMPLE_PREFIX}${key}`);
+      if (!bytes) throw new Error(`Recovery audio resource is missing: ${key}`);
+      const mimeType = clip.mimeType || 'audio/wav';
+      clip.bufferUrl = URL.createObjectURL(new Blob([bytes], { type: mimeType }));
+      clip.mimeType = mimeType;
+    }
+    useDAWStore.getState().loadProject(project);
+  }
   useDAWStore.getState().setDirty(true);
   await idb.del(FILE_HANDLE_KEY);
   return true;
