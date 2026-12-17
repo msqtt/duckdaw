@@ -6,6 +6,7 @@ import { resolveParams } from '../../lib/plugins/params';
 import type { ParamSpec, ParamValue } from '../../lib/plugins/types';
 import { ParamControl } from './ParamControl';
 import { PresetControls } from './PresetControls';
+import { EffectVisual } from './pluginVisuals/EffectVisuals';
 import { Dialog } from '../ui/Dialog';
 
 function groupSpecs(specs: ParamSpec[]): [string, ParamSpec[]][] {
@@ -67,6 +68,11 @@ export function EffectEditor({ target, effect, onClose }: { target: EffectTarget
               Effect plugin "{effect.pluginId}" is not installed. Its saved parameters are retained; remove or replace this insert in the rack.
             </div>
           )}
+          <EffectVisual
+            pluginId={effect.pluginId}
+            params={resolved}
+            bypassed={effect.bypass}
+          />
           <PresetControls
             pluginId={effect.pluginId}
             kind="effect"

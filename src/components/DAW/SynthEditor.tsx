@@ -7,6 +7,7 @@ import type { ParamSpec, ParamValue } from '../../lib/plugins/types';
 import { instrumentDefaultEnv } from '../../lib/plugins/instruments';
 import { ParamControl } from './ParamControl';
 import { PresetControls } from './PresetControls';
+import { InstrumentVisual } from './pluginVisuals/InstrumentVisuals';
 import { Dialog } from '../ui/Dialog';
 
 const ADSR: ParamSpec[] = [
@@ -70,6 +71,11 @@ export function SynthEditor({ track, onClose }: { track: Track; onClose: () => v
               Instrument plugin "{track.instrument}" is not installed. Saved parameters were kept intact — choose another instrument from the track header to replace it.
             </div>
           )}
+          <InstrumentVisual
+            pluginId={track.instrument ?? 'synth'}
+            params={resolved}
+            env={supportsEnv ? currentEnv : undefined}
+          />
           <PresetControls
             pluginId={track.instrument ?? 'synth'}
             kind="instrument"

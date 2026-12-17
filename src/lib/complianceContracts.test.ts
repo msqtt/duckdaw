@@ -163,6 +163,16 @@ describe('cross-component compliance contracts', () => {
     expect(dialog).toContain('event.stopPropagation();\n        if (closeOnBackdrop');
   });
 
+  it('renders parameter-reactive visual previews in both plugin editors', () => {
+    const synthEditor = source('../components/DAW/SynthEditor.tsx');
+    const effectEditor = source('../components/DAW/EffectEditor.tsx');
+    expect(synthEditor).toContain('<InstrumentVisual');
+    expect(synthEditor).toContain('env={supportsEnv ? currentEnv : undefined}');
+    expect(effectEditor).toContain('<EffectVisual');
+    expect(effectEditor).toContain('bypassed={effect.bypass}');
+    expect(source('../components/DAW/pluginVisuals/VisualShell.tsx')).toContain('shrink-0');
+  });
+
   it('opens an About window with injected build metadata and author details', () => {
     const settings = source('../components/DAW/SettingsModal.tsx');
     expect(settings).toContain('<AboutModal');
