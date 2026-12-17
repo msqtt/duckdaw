@@ -1,7 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useDAWStore, resetHistory } from '../../store/dawStore';
 import { useShallow } from 'zustand/react/shallow';
-import { Github, FileDown, FileUp, X, RefreshCw, LogOut, CloudUpload, CloudDownload } from 'lucide-react';
+import * as Tone from 'tone';
+import { Github, FileDown, FileUp, X, RefreshCw, LogOut, CloudUpload, CloudDownload, Keyboard } from 'lucide-react';
+import { listMidiInputs, type MidiInputInfo } from '../../lib/midiInput';
+import { listAudioInputDevices, type AudioInputDevice } from '../../lib/recorder';
+import { getUiHandlers } from '../../commands/viewBridge';
 import { createDuckDawPackage, loadDuckDawPackage, saveProject, clearSavedFileHandle, confirmDiscardChanges, validatePersistedProjectState, listRecoverySnapshots, restoreRecoverySnapshot, deleteRecoverySnapshot, clearRecoverySnapshot, clearRecentProjects, getTemplates, deleteTemplate, type RecoverySnapshotSummary } from '../../lib/projectStorage';
 import {
   GitHubConflictError, downloadGitHubPackage, getRemoteFileInfo, uploadGitHubPackage, validateGitHubToken,
@@ -12,7 +16,7 @@ import { Dialog } from '../ui/Dialog';
 
 export function SettingsModal({ onClose }: { onClose: () => void }) {
   const titleId = React.useId();
-  const { theme, toggleTheme, getProjectData, loadProject, projectName, tracks, clips } = useDAWStore(useShallow(state => ({
+  const { theme, toggleTheme, getProjectData, loadProject, projectName, tracks, clips, recordSettings, updateRecordSettings } = useDAWStore(useShallow(state => ({
     theme: state.theme,
     toggleTheme: state.toggleTheme,
     getProjectData: state.getProjectData,
@@ -20,6 +24,8 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     projectName: state.projectName,
     tracks: state.tracks,
     clips: state.clips,
+    recordSettings: state.recordSettings,
+    updateRecordSettings: state.updateRecordSettings,
   })));
   const [githubToken, setGithubToken] = useState(sessionStorage.getItem('github_token') || '');
   const [githubRepo, setGithubRepo] = useState(localStorage.getItem('github_repo') || '');
@@ -35,6 +41,30 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   const [snapshots, setSnapshots] = useState<RecoverySnapshotSummary[]>([]);
   const [templateCount, setTemplateCount] = useState(0);
   const [storageUsage, setStorageUsage] = useState<{ usage: number; quota: number } | null>(null);
+  const [midiInputs, setMidiInputs] = useState<MidiInputInfo[]>([]);
+  const [audioInputs, setAudioInputs] = useState<AudioInputDevice[]>([]);
+  const [audioInfo, setAudioInfo] = useState<{ state: string; sampleRate: number | null; baseLatency: number | null; outputLatency: number | null }>({
+    state: 'unknown', sampleRate: null, baseLatency: null, outputLatency: null,
+  });
+
+  const refreshAudioInfo = React.useCallback(() => {
+    try {
+      const context = Tone.getContext();
+      const raw = context.rawContext as unknown as AudioContext;
+      setAudioInfo({
+        state: context.state ?? raw?.state ?? 'unknown',
+        sampleRate: raw?.sampleRate ?? context.sampleRate ?? null,
+        baseLatency: typeof raw?.baseLatency === 'number' ? raw.baseLatency : null,
+        outputLatency: typeof (raw as { outputLatency?: number })?.outputLatency === 'number'
+          ? (raw as unknown as { outputLatency: number }).outputLatency
+          : null,
+      });
+    } catch {
+      setAudioInfo({ state: 'unavailable', sampleRate: null, baseLatency: null, outputLatency: null });
+    }
+    listMidiInputs().then(setMidiInputs).catch(() => setMidiInputs([]));
+    listAudioInputDevices().then(setAudioInputs).catch(() => setAudioInputs([]));
+  }, []);
 
   const refreshStorageInfo = React.useCallback(() => {
     listRecoverySnapshots().then(setSnapshots).catch(() => setSnapshots([]));
@@ -48,7 +78,8 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     refreshStorageInfo();
-  }, [refreshStorageInfo]);
+    refreshAudioInfo();
+  }, [refreshStorageInfo, refreshAudioInfo]);
 
   const handleExportLocal = async () => {
     try {
@@ -231,7 +262,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     : 0;
 
   return (
-    <Dialog isOpen onClose={onClose} labelledBy={titleId} overlayClassName="bg-black/60 z-50" className="bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-800 rounded-lg shadow-xl w-full max-w-md flex flex-col overflow-hidden text-neutral-800 dark:text-neutral-200">
+    <Dialog isOpen onClose={onClose} labelledBy={titleId} overlayClassName="bg-black/60 z-50" className="bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-800 rounded-lg shadow-xl w-full max-w-md max-h-[88vh] flex flex-col overflow-hidden text-neutral-800 dark:text-neutral-200">
         <div className="flex items-center justify-between p-4 border-b border-neutral-300 dark:border-neutral-800">
           <h2 id={titleId} className="text-lg font-bold">Settings</h2>
           <button aria-label="Close settings" onClick={onClose} className="p-1 hover:bg-neutral-200 dark:hover:bg-neutral-800 rounded">
@@ -248,6 +279,8 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
               <div className="flex items-center gap-1">
                  <button 
                     title="System Theme"
+                    aria-label="System theme"
+                    aria-pressed={theme === 'system'}
                     className={`w-8 h-8 rounded flex flex-col items-center justify-center transition-colors ${theme === 'system' ? 'bg-emerald-500 text-white' : 'bg-neutral-300 dark:bg-neutral-700 text-neutral-500 hover:bg-neutral-400 dark:hover:bg-neutral-600'}`}
                     onClick={() => toggleTheme('system')}
                  >
@@ -255,6 +288,8 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                  </button>
                  <button 
                     title="Light Theme"
+                    aria-label="Light theme"
+                    aria-pressed={theme === 'light'}
                     className={`w-8 h-8 rounded flex items-center justify-center transition-colors ${theme === 'light' ? 'bg-emerald-500 text-white' : 'bg-neutral-300 dark:bg-neutral-700 text-neutral-500 hover:bg-neutral-400 dark:hover:bg-neutral-600'}`}
                     onClick={() => toggleTheme('light')}
                  >
@@ -262,6 +297,8 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                  </button>
                  <button 
                     title="Dark Theme"
+                    aria-label="Dark theme"
+                    aria-pressed={theme === 'dark'}
                     className={`w-8 h-8 rounded flex items-center justify-center transition-colors ${theme === 'dark' ? 'bg-emerald-500 text-white' : 'bg-neutral-300 dark:bg-neutral-700 text-neutral-500 hover:bg-neutral-400 dark:hover:bg-neutral-600'}`}
                     onClick={() => toggleTheme('dark')}
                  >
@@ -288,6 +325,83 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                 <input type="file" accept=".json,.duckdaw,.zip" className="hidden" onChange={handleImportLocal} />
               </label>
             </div>
+          </div>
+
+          {/* Audio & Devices Section */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold uppercase text-neutral-500">Audio &amp; Devices</h3>
+              <button
+                type="button"
+                onClick={refreshAudioInfo}
+                className="inline-flex items-center gap-1 text-xs text-neutral-500 hover:text-emerald-500 transition-colors"
+              >
+                <RefreshCw size={12} /> Refresh
+              </button>
+            </div>
+            <div className="bg-neutral-200 dark:bg-neutral-800 rounded-lg p-3 space-y-2 text-xs">
+              <div className="grid grid-cols-2 gap-x-3 gap-y-1">
+                <span className="text-neutral-500">Engine state</span>
+                <span className={audioInfo.state === 'running' ? 'text-emerald-500 font-semibold' : 'text-amber-500 font-semibold'}>{audioInfo.state}</span>
+                <span className="text-neutral-500">Sample rate</span>
+                <span>{audioInfo.sampleRate ? `${audioInfo.sampleRate} Hz` : '—'}</span>
+                <span className="text-neutral-500">Base latency</span>
+                <span>{audioInfo.baseLatency !== null ? `${(audioInfo.baseLatency * 1000).toFixed(1)} ms` : '—'}</span>
+                <span className="text-neutral-500">Output latency</span>
+                <span>{audioInfo.outputLatency !== null ? `${(audioInfo.outputLatency * 1000).toFixed(1)} ms` : '—'}</span>
+              </div>
+              <div className="space-y-1.5 pt-1">
+                <label className="flex items-center justify-between gap-2">
+                  <span className="text-neutral-500 whitespace-nowrap">Default MIDI input</span>
+                  <select
+                    aria-label="Default MIDI input device"
+                    value={recordSettings.midiDeviceId ?? ''}
+                    onChange={e => updateRecordSettings({ midiDeviceId: e.target.value || null })}
+                    className="flex-1 min-w-0 bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded px-2 py-1 outline-none focus:border-emerald-500"
+                  >
+                    <option value="">First available device</option>
+                    {midiInputs.map(input => (
+                      <option key={input.id} value={input.id}>{input.name}{input.manufacturer ? ` (${input.manufacturer})` : ''}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="flex items-center justify-between gap-2">
+                  <span className="text-neutral-500 whitespace-nowrap">Default microphone</span>
+                  <select
+                    aria-label="Default microphone"
+                    value={recordSettings.micDeviceId ?? ''}
+                    onChange={e => updateRecordSettings({ micDeviceId: e.target.value || null })}
+                    className="flex-1 min-w-0 bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded px-2 py-1 outline-none focus:border-emerald-500"
+                  >
+                    <option value="">System default microphone</option>
+                    {audioInputs.map(device => (
+                      <option key={device.deviceId} value={device.deviceId}>{device.label}</option>
+                    ))}
+                  </select>
+                </label>
+                {midiInputs.length === 0 && (
+                  <p className="text-[11px] text-neutral-500 dark:text-neutral-400">No MIDI inputs detected. Connect a device and refresh, then allow MIDI access when recording.</p>
+                )}
+                {audioInputs.length === 0 && (
+                  <p className="text-[11px] text-neutral-500 dark:text-neutral-400">No microphone detected yet. Microphone labels appear after granting browser access.</p>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Shortcuts Section */}
+          <div className="space-y-3">
+            <h3 className="text-sm font-semibold uppercase text-neutral-500">Keyboard</h3>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                getUiHandlers().openShortcuts();
+              }}
+              className="w-full flex items-center justify-center gap-2 px-3 py-2 bg-neutral-200 dark:bg-neutral-800 hover:bg-neutral-300 dark:hover:bg-neutral-700 rounded transition-colors"
+            >
+              <Keyboard size={16} /> Customize Keyboard Shortcuts…
+            </button>
           </div>
 
           {/* Storage & Recovery Section */}

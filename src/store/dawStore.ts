@@ -230,6 +230,8 @@ export interface DAWState extends PersistedProjectState {
   bottomPanel: BottomPanel;
   panelHeight: number;
   panelFullScreen: boolean;
+  sidebarWidth: number;
+  sidebarCollapsed: boolean;
   exportModalOpen: boolean;
   zoom: number; // Pixels per beat
   followPlayhead: boolean;
@@ -271,6 +273,8 @@ export interface DAWState extends PersistedProjectState {
   setBottomPanel: (panel: BottomPanel) => void;
   setPanelHeight: (height: number) => void;
   setPanelFullScreen: (fs: boolean) => void;
+  setSidebarWidth: (width: number) => void;
+  setSidebarCollapsed: (collapsed: boolean) => void;
   setExportModalOpen: (open: boolean) => void;
   loadProject: (data: Partial<PersistedProjectState>) => void;
   getProjectData: () => PersistedProjectState;
@@ -538,6 +542,8 @@ export const dawStore = createStore<DAWState>()(
       bottomPanel: null,
       panelHeight: 300,
       panelFullScreen: false,
+      sidebarWidth: 256,
+      sidebarCollapsed: false,
       exportModalOpen: false,
       isDirty: false,
       lastNoteDuration: 0.5,
@@ -759,6 +765,8 @@ export const dawStore = createStore<DAWState>()(
       setBottomPanel: (panel) => set({ bottomPanel: panel }),
       setPanelHeight: (height) => set({ panelHeight: height }),
       setPanelFullScreen: (fs) => set({ panelFullScreen: fs }),
+      setSidebarWidth: (width) => set({ sidebarWidth: Math.max(160, Math.min(600, width)) }),
+      setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),
       setExportModalOpen: (open) => set({ exportModalOpen: open }),
       setLastNoteDuration: (duration) => set({ lastNoteDuration: duration }),
       toggleLoop: () => set((state) => ({ isLooping: !state.isLooping, isDirty: true })),

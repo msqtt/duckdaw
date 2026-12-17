@@ -17,11 +17,12 @@ export interface PianoRollHandlers {
 export interface UiHandlers {
   openPalette: () => void;
   openShortcuts: () => void;
+  openWelcome: () => void;
 }
 
 let arrangeHandlers: ArrangeHandlers | null = null;
 let pianoRollHandlers: PianoRollHandlers | null = null;
-let uiHandlers: UiHandlers = { openPalette: () => {}, openShortcuts: () => {} };
+let uiHandlers: UiHandlers = { openPalette: () => {}, openShortcuts: () => {}, openWelcome: () => {} };
 
 export function setArrangeHandlers(handlers: ArrangeHandlers | null): void {
   arrangeHandlers = handlers;

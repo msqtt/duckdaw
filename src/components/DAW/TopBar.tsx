@@ -228,6 +228,7 @@ export function TopBar() {
           <Dropdown
             align="left"
             options={[
+              { value: 'home', label: 'Home / Start Screen…' },
               { value: 'new', label: 'New Project (Reset)' },
               { value: 'open', label: `Open... (${shortcutLabel('open-project')})` },
               { value: 'import_midi', label: 'Import MIDI...' },
@@ -288,6 +289,10 @@ export function TopBar() {
                     toast.error(`Failed to load: ${e.message}`);
                   }
                 }
+                return;
+              }
+              if (val === 'home') {
+                getUiHandlers().openWelcome();
                 return;
               }
               if (val === 'command_palette') {

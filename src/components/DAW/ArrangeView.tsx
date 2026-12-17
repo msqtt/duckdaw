@@ -11,7 +11,7 @@ import { subscribeFrame } from '../../lib/ticker';
 import { decodeAudioFile, primeWaveformFromBuffer } from '../../lib/waveformCache';
 import { ConfirmModal } from '../ui/ConfirmModal';
 import { PromptModal } from '../ui/PromptModal';
-import { setArrangeHandlers } from '../../commands/viewBridge';
+import { getUiHandlers, setArrangeHandlers } from '../../commands/viewBridge';
 import { shortcutLabel } from '../../commands/registry';
 import { ContextMenu, type ContextMenuEntry } from '../ui/ContextMenu';
 
@@ -24,7 +24,7 @@ import { startPointerDrag, resolveClipSnap, collectClipSnapTargets } from '../..
 import { useShallow } from 'zustand/react/shallow';
 
 export function ArrangeView() {
-  const { tracks, clips, addTrack, addClip, selectedTrackId, zoom, setZoom, updateClip, duplicateClip, selectClip, selectedClipIds, deleteClip, deleteTrack, snapGridSize, snapToGrid, timeSignature, timeSignatureEvents, tempoEvents, loopStart, loopEnd, setLoopRegion, isLooping, toggleLoop, followPlayhead, markers, addMarker, updateMarker, deleteMarker, activeArrangementId, splitClipsAt, cropClipsToRange, glueClips, reverseClips, setClipGain, normalizeClips, quantizeClips, alignClipsToBeat, autoCrossfadeClips } = useDAWStore(useShallow(state => ({
+  const { tracks, clips, addTrack, addClip, selectedTrackId, zoom, setZoom, updateClip, duplicateClip, selectClip, selectedClipIds, deleteClip, deleteTrack, snapGridSize, snapToGrid, timeSignature, timeSignatureEvents, tempoEvents, loopStart, loopEnd, setLoopRegion, isLooping, toggleLoop, followPlayhead, markers, addMarker, updateMarker, deleteMarker, activeArrangementId, splitClipsAt, cropClipsToRange, glueClips, reverseClips, setClipGain, normalizeClips, quantizeClips, alignClipsToBeat, autoCrossfadeClips, sidebarWidth, sidebarCollapsed, setSidebarWidth, setSidebarCollapsed } = useDAWStore(useShallow(state => ({
       tracks: state.tracks,
       clips: state.clips,
       addTrack: state.addTrack,
@@ -62,7 +62,11 @@ export function ArrangeView() {
       normalizeClips: state.normalizeClips,
       quantizeClips: state.quantizeClips,
       alignClipsToBeat: state.alignClipsToBeat,
-      autoCrossfadeClips: state.autoCrossfadeClips
+      autoCrossfadeClips: state.autoCrossfadeClips,
+      sidebarWidth: state.sidebarWidth,
+      sidebarCollapsed: state.sidebarCollapsed,
+      setSidebarWidth: state.setSidebarWidth,
+      setSidebarCollapsed: state.setSidebarCollapsed,
   })));
   const PIXELS_PER_BEAT = zoom;
   const activeClips = clips.filter(clip => clip.arrangementId === activeArrangementId);
@@ -209,9 +213,6 @@ export function ArrangeView() {
 
   const [contextMenu, setContextMenu] = useState<{ x: number, y: number, trackId?: string, beat?: number, clipId?: string, markerId?: string } | null>(null);
   const [renameMarkerId, setRenameMarkerId] = useState<string | null>(null);
-
-  const [sidebarWidth, setSidebarWidth] = useState(256);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
   const getPlayheadBeat = () => {
       const running = Tone.context.state === 'running';
@@ -611,6 +612,7 @@ export function ArrangeView() {
                     className="bg-neutral-300 dark:bg-neutral-700 hover:bg-neutral-400 dark:hover:bg-neutral-600 text-neutral-700 dark:text-neutral-300 p-1 rounded transition-colors flex items-center justify-center ml-1"
                     onClick={() => setSidebarCollapsed(true)}
                     title="Collapse Sidebar"
+                    aria-label="Collapse track sidebar"
                 >
                     <ChevronLeft size={14} />
                 </button>
@@ -652,7 +654,18 @@ export function ArrangeView() {
       {/* Sidebar Resizer */}
       {!sidebarCollapsed && (
           <div 
-             className="w-1.5 hover:bg-emerald-500/50 cursor-col-resize z-30 transition-colors relative flex-shrink-0"
+             role="separator"
+             aria-orientation="vertical"
+             aria-label="Resize track sidebar"
+             aria-valuenow={sidebarWidth}
+             aria-valuemin={160}
+             aria-valuemax={600}
+             tabIndex={0}
+             className="w-1.5 hover:bg-emerald-500/50 focus-visible:bg-emerald-500/60 cursor-col-resize z-30 transition-colors relative flex-shrink-0"
+             onKeyDown={(e) => {
+                 if (e.key === 'ArrowLeft') { e.preventDefault(); setSidebarWidth(sidebarWidth - (e.shiftKey ? 40 : 16)); }
+                 if (e.key === 'ArrowRight') { e.preventDefault(); setSidebarWidth(sidebarWidth + (e.shiftKey ? 40 : 16)); }
+             }}
              onPointerDown={(e) => {
                  e.stopPropagation();
                  e.currentTarget.setPointerCapture(e.pointerId);
@@ -680,6 +693,7 @@ export function ArrangeView() {
                  className="w-6 h-12 bg-neutral-200 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 rounded-r shadow-md flex items-center justify-center text-neutral-500 hover:text-emerald-500 transition-colors"
                  onClick={() => setSidebarCollapsed(false)}
                  title="Expand Sidebar"
+                 aria-label="Expand track sidebar"
              >
                  <ChevronRight size={16} />
              </button>
@@ -1024,6 +1038,40 @@ export function ArrangeView() {
             <AutomationTrackLanes trackId={t.id} timelineWidth={totalBeats * PIXELS_PER_BEAT} />
             </React.Fragment>
           ))}
+          {tracks.length === 0 && (
+            <div className="absolute inset-0 flex items-center justify-center pointer-events-none p-6">
+              <div className="pointer-events-auto max-w-md w-full rounded-2xl border border-dashed border-neutral-300 dark:border-neutral-700 bg-white/90 dark:bg-neutral-900/90 backdrop-blur px-6 py-6 text-center shadow-lg">
+                <div className="text-2xl mb-2" aria-hidden="true">🎛️</div>
+                <h2 className="text-sm font-bold text-neutral-800 dark:text-neutral-100">This project is empty</h2>
+                <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1 mb-4">
+                  Add a MIDI or audio track to start, drop audio files onto a lane, or pick a starter template.
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => addTrack('midi')}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-semibold transition-colors"
+                  >
+                    Add MIDI Track
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => addTrack('audio')}
+                    className="px-3 py-1.5 rounded-lg bg-neutral-200 dark:bg-neutral-800 hover:bg-neutral-300 dark:hover:bg-neutral-700 text-xs font-medium transition-colors"
+                  >
+                    Add Audio Track
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => getUiHandlers().openWelcome()}
+                    className="px-3 py-1.5 rounded-lg border border-neutral-300 dark:border-neutral-700 hover:border-emerald-500 text-xs font-medium transition-colors"
+                  >
+                    Browse Templates…
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
         
         {/* Context Menu */}

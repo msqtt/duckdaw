@@ -15,6 +15,8 @@ import { ConfirmModal } from './components/ui/ConfirmModal';
 import { ConfirmHost } from './components/ui/ConfirmHost';
 import { ShortcutOverlay } from './components/ui/ShortcutOverlay';
 import { CommandPalette } from './components/ui/CommandPalette';
+import { WelcomeScreen, WELCOME_SEEN_KEY } from './components/DAW/WelcomeScreen';
+import { loadProjectView, loadWorkspacePrefs, prefsFromState, saveProjectView, saveWorkspacePrefs, type WorkspacePrefs } from './lib/workspacePrefs';
 import { installGlobalShortcuts } from './commands/registry';
 import { setUiHandlers } from './commands/viewBridge';
 import { dawStore, useDAWStore } from './store/dawStore';
@@ -73,6 +75,7 @@ export default function DAWApp() {
   const [midiImportStartBeat, setMidiImportStartBeat] = useState(0);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
+  const [showWelcome, setShowWelcome] = useState(false);
   const micRecordingStartBeat = useRef(0);
   const micRecordingTrackId = useRef<string | null>(null);
   const midiCapture = useRef(new MidiCapture());
@@ -134,19 +137,84 @@ export default function DAWApp() {
 
   useEffect(() => {
     setUiHandlers({
-      openPalette: () => { setShowPalette(true); setShowShortcuts(false); },
-      openShortcuts: () => { setShowShortcuts(true); setShowPalette(false); },
+      openPalette: () => { setShowPalette(true); setShowShortcuts(false); setShowWelcome(false); },
+      openShortcuts: () => { setShowShortcuts(true); setShowPalette(false); setShowWelcome(false); },
+      openWelcome: () => { setShowWelcome(true); setShowPalette(false); setShowShortcuts(false); },
     });
   }, []);
 
   useEffect(() => {
     let active = true;
     getRecoverySnapshot().then((snapshot) => {
-      if (active && snapshot) setRecoveryAvailable(true);
+      if (!active) return;
+      if (snapshot) {
+        setRecoveryAvailable(true);
+        try { localStorage.setItem(WELCOME_SEEN_KEY, '1'); } catch { /* ignore */ }
+        return;
+      }
+      let seen = true;
+      try { seen = localStorage.getItem(WELCOME_SEEN_KEY) === '1'; } catch { /* ignore */ }
+      if (!seen) setShowWelcome(true);
     }).catch((error) => {
       if (active) toast.error(`Recovery check failed: ${error instanceof Error ? error.message : String(error)}`);
     });
     return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    const applyPrefs = (prefs: WorkspacePrefs) => {
+      useDAWStore.setState({
+        zoom: prefs.zoom,
+        followPlayhead: prefs.followPlayhead,
+        snapToGrid: prefs.snapToGrid,
+        snapMode: prefs.snapMode,
+        snapGridSize: prefs.snapGridSize,
+        panelHeight: prefs.panelHeight,
+        panelFullScreen: prefs.panelFullScreen,
+        bottomPanel: prefs.bottomPanel,
+        sidebarWidth: prefs.sidebarWidth,
+        sidebarCollapsed: prefs.sidebarCollapsed,
+      });
+    };
+    const initial = useDAWStore.getState();
+    const globalPrefs = loadWorkspacePrefs();
+    const projectView = loadProjectView(initial.projectId);
+    applyPrefs(projectView ? { ...globalPrefs, ...projectView } : globalPrefs);
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const persist = () => {
+      if (timer) { clearTimeout(timer); timer = undefined; }
+      const state = useDAWStore.getState();
+      const prefs = prefsFromState(state);
+      saveWorkspacePrefs(prefs);
+      saveProjectView(state.projectId, prefs);
+    };
+    const unsubscribe = dawStore.subscribe((state, previous) => {
+      if (state.projectId !== previous.projectId) {
+        saveProjectView(previous.projectId, prefsFromState(previous));
+        const view = loadProjectView(state.projectId);
+        if (view) applyPrefs({ ...prefsFromState(state), ...view });
+      }
+      const prefsChanged = state.zoom !== previous.zoom
+        || state.followPlayhead !== previous.followPlayhead
+        || state.snapToGrid !== previous.snapToGrid
+        || state.snapMode !== previous.snapMode
+        || state.snapGridSize !== previous.snapGridSize
+        || state.panelHeight !== previous.panelHeight
+        || state.panelFullScreen !== previous.panelFullScreen
+        || state.bottomPanel !== previous.bottomPanel
+        || state.sidebarWidth !== previous.sidebarWidth
+        || state.sidebarCollapsed !== previous.sidebarCollapsed;
+      if (!prefsChanged) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(persist, 250);
+    });
+    window.addEventListener('beforeunload', persist);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('beforeunload', persist);
+      persist();
+    };
   }, []);
 
   // Save an independent recovery snapshot shortly after each persisted edit.
@@ -480,6 +548,14 @@ export default function DAWApp() {
       <ConfirmHost />
       <ShortcutOverlay isOpen={showShortcuts} onClose={() => setShowShortcuts(false)} />
       <CommandPalette isOpen={showPalette} onClose={() => setShowPalette(false)} />
+      {showWelcome && (
+        <WelcomeScreen
+          onClose={() => {
+            try { localStorage.setItem(WELCOME_SEEN_KEY, '1'); } catch { /* ignore */ }
+            setShowWelcome(false);
+          }}
+        />
+      )}
       <Toaster position="bottom-right" toastOptions={{ className: 'dark:bg-neutral-800 dark:text-neutral-100', style: { borderRadius: '8px', background: '#333', color: '#fff' } }} />
     </div>
   );

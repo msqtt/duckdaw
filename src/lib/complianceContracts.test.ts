@@ -74,4 +74,29 @@ describe('cross-component compliance contracts', () => {
       expect(modal).toContain('labelledBy=');
     }
   });
+
+  it('offers first-run welcome flow, starter templates and workspace persistence', () => {
+    const app = source('../DAWApp.tsx');
+    const welcome = source('../components/DAW/WelcomeScreen.tsx');
+    const arrange = source('../components/DAW/ArrangeView.tsx');
+    const settings = source('../components/DAW/SettingsModal.tsx');
+    expect(app).toContain('loadWorkspacePrefs');
+    expect(app).toContain('saveProjectView');
+    expect(app).toContain('WELCOME_SEEN_KEY');
+    expect(app).toContain('<WelcomeScreen');
+    expect(app).toContain('openWelcome');
+    expect(welcome).toContain('STARTER_TEMPLATES');
+    expect(welcome).toContain('openTemplate');
+    expect(welcome).toContain('getRecentProjects');
+    expect(welcome).toContain('openMidiImportFiles');
+    expect(welcome).toContain('labelledBy={titleId}');
+    expect(welcome).toContain('Load demo project');
+    expect(arrange).toContain('This project is empty');
+    expect(arrange).toContain('Browse Templates');
+    expect(arrange).toContain('setSidebarWidth');
+    expect(settings).toContain('Default MIDI input');
+    expect(settings).toContain('Default microphone');
+    expect(settings).toContain('Customize Keyboard Shortcuts');
+    expect(settings).toContain('Audio &amp; Devices');
+  });
 });

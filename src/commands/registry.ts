@@ -298,6 +298,7 @@ export const COMMANDS: CommandDef[] = [
 
   { id: 'command-palette', title: 'Open Command Palette', category: 'General', defaultKeys: ['Mod+KeyK'], scope: 'global', allowInInput: true, allowRepeat: true, run: () => getUiHandlers().openPalette() },
   { id: 'show-shortcuts', title: 'Show Keyboard Shortcuts', category: 'General', defaultKeys: ['Shift+Slash'], scope: 'global', run: () => getUiHandlers().openShortcuts() },
+  { id: 'show-welcome', title: 'Open Home / Start Screen', category: 'Project', defaultKeys: [], scope: 'global', run: () => getUiHandlers().openWelcome() },
 ];
 
 const COMMAND_MAP = new Map(COMMANDS.map(command => [command.id, command]));

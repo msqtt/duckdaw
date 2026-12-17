@@ -8,7 +8,7 @@ import { startPointerDrag } from '../../lib/pointerDrag';
 import { midiToNoteName, noteNameToMidi } from '../../lib/noteUtils';
 import { useShallow } from 'zustand/react/shallow';
 import { SCALE_LABELS, isPitchInKey, scalePitchClasses, type ScaleType } from '../../lib/timing';
-import { setPianoRollHandlers } from '../../commands/viewBridge';
+import { getUiHandlers, setPianoRollHandlers } from '../../commands/viewBridge';
 import { shortcutLabel } from '../../commands/registry';
 import { ContextMenu, type ContextMenuEntry } from '../ui/ContextMenu';
 
@@ -299,9 +299,39 @@ export function PianoRoll() {
   }, [clip, pxPerBeat]);
 
   if (!clip || clip.type !== 'midi') {
+    const createMidiClip = () => {
+      const state = useDAWStore.getState();
+      const target = state.tracks.find(t => t.type === 'midi' && t.id === state.selectedTrackId)
+        ?? state.tracks.find(t => t.type === 'midi');
+      let trackId = target?.id;
+      if (!trackId) {
+        state.addTrack('midi');
+        trackId = useDAWStore.getState().tracks.at(-1)?.id;
+      }
+      if (trackId) useDAWStore.getState().addClip(trackId, 0);
+    };
     return (
-      <div className="h-64 sm:h-80 bg-neutral-100 dark:bg-neutral-900 border-t border-neutral-300 dark:border-neutral-800 flex items-center justify-center text-neutral-500 select-none">
-        Select a MIDI clip to edit
+      <div className="h-64 sm:h-80 bg-neutral-100 dark:bg-neutral-900 border-t border-neutral-300 dark:border-neutral-800 flex flex-col items-center justify-center gap-3 text-neutral-500 select-none px-4 text-center">
+        <div>
+          <div className="text-sm font-medium text-neutral-700 dark:text-neutral-300">No MIDI clip selected</div>
+          <div className="text-xs text-neutral-500 mt-1">Create a MIDI clip on a MIDI track, or double-click a lane in the arrangement to add one.</div>
+        </div>
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <button
+            type="button"
+            onClick={createMidiClip}
+            className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-semibold transition-colors"
+          >
+            Create MIDI Clip
+          </button>
+          <button
+            type="button"
+            onClick={() => getUiHandlers().openWelcome()}
+            className="px-3 py-1.5 rounded-lg border border-neutral-300 dark:border-neutral-700 hover:border-emerald-500 text-xs font-medium transition-colors"
+          >
+            Browse Templates…
+          </button>
+        </div>
       </div>
     );
   }
