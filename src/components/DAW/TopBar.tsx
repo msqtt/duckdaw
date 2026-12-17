@@ -5,6 +5,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { useDAWStore, useTemporalStore, beginGesture, commitGesture, getUndoLabel, getRedoLabel } from '../../store/dawStore';
 import { engine } from '../../lib/audioEngine';
 import { SettingsModal } from './SettingsModal';
+import { RecordSettingsModal } from './RecordSettingsModal';
 import { ConfirmModal } from '../ui/ConfirmModal';
 import { PromptModal } from '../ui/PromptModal';
 import { Dropdown } from '../ui/Dropdown';
@@ -76,14 +77,15 @@ export function TopBar() {
   })));
 
   const selectedTrack = tracks.find(track => track.id === selectedTrackId);
-  const canRecordMidi = selectedTrack?.type === 'midi';
-  const canRecordMic = selectedTrack?.type === 'audio';
+  const canRecordMidi = selectedTrack?.type === 'midi' || tracks.some(track => track.type === 'midi' && track.armed);
+  const canRecordMic = selectedTrack?.type === 'audio' || tracks.some(track => track.type === 'audio' && track.armed);
   const { pastStates, futureStates } = useTemporalStore((state) => state);
   const undoLabel = getUndoLabel();
   const redoLabel = getRedoLabel();
   const bpmWheelTimer = React.useRef<number | null>(null);
   
   const [showSettings, setShowSettings] = useState(false);
+  const [showRecordSettings, setShowRecordSettings] = useState(false);
   const [showMetronomeMenu, setShowMetronomeMenu] = useState(false);
   const [confirmDeleteArrangement, setConfirmDeleteArrangement] = useState(false);
   const [namePrompt, setNamePrompt] = useState<null | { kind: 'template' } | { kind: 'arrangement'; duplicate: boolean }>(null);
@@ -417,6 +419,14 @@ export function TopBar() {
           >
             <Mic size={20} className={isMicRecording ? 'stroke-red-600 dark:stroke-red-500 fill-red-600/20 dark:fill-red-500/20' : 'fill-neutral-600 dark:fill-neutral-300'} />
           </button>
+          <button
+            className="p-2 rounded transition-colors hover:bg-neutral-300 dark:hover:bg-neutral-700"
+            onClick={() => setShowRecordSettings(true)}
+            title="Recording settings"
+            aria-label="Open recording settings"
+          >
+            <Settings2 size={16} />
+          </button>
           
           <div className="w-px h-6 bg-neutral-400 dark:bg-neutral-700 mx-1" />
           
@@ -659,6 +669,7 @@ export function TopBar() {
         </button>
       </div>
       {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
+      <RecordSettingsModal isOpen={showRecordSettings} onClose={() => setShowRecordSettings(false)} />
       <ConfirmModal
         isOpen={confirmDeleteArrangement}
         onClose={() => setConfirmDeleteArrangement(false)}

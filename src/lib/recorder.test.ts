@@ -4,16 +4,35 @@ const close = vi.hoisted(() => vi.fn());
 const open = vi.hoisted(() => vi.fn(async () => undefined));
 const connect = vi.hoisted(() => vi.fn());
 
-vi.mock('tone', () => ({
-  UserMedia: class {
-    open = open;
+const stopTrack = vi.hoisted(() => vi.fn());
+
+vi.mock('tone', () => {
+  class FakeNode {
     connect = connect;
+    disconnect() { return this; }
+    dispose() { return this; }
+    toDestination() { return this; }
+  }
+  class UserMedia extends FakeNode {
+    open = open;
     close = close;
-  },
-  context: {
-    createMediaStreamDestination: () => ({ stream: {} }),
-  },
-}));
+  }
+  class Gain extends FakeNode {
+    gain = { value: 1, rampTo: vi.fn() };
+    constructor(public initialGain = 1) { super(); }
+  }
+  class Meter extends FakeNode {
+    getValue() { return 0.5; }
+  }
+  return {
+    UserMedia,
+    Gain,
+    Meter,
+    context: {
+      createMediaStreamDestination: () => ({ stream: { getTracks: () => [{ stop: stopTrack }] } }),
+    },
+  };
+});
 
 class FakeMediaRecorder {
   state = 'inactive';
@@ -43,6 +62,7 @@ describe('MicRecorder', () => {
     open.mockClear();
     connect.mockClear();
     close.mockClear();
+    stopTrack.mockClear();
     vi.stubGlobal('URL', { createObjectURL: vi.fn(() => 'blob:recording') });
   });
 
@@ -60,8 +80,9 @@ describe('MicRecorder', () => {
       durationSeconds: 2.5,
     });
     expect(open).toHaveBeenCalledOnce();
-    expect(connect).toHaveBeenCalledOnce();
+    expect(connect).toHaveBeenCalledTimes(3);
     expect(close).toHaveBeenCalledOnce();
+    expect(stopTrack).toHaveBeenCalledOnce();
     now.mockRestore();
   });
 

@@ -1,6 +1,7 @@
 import { createStore } from 'zustand/vanilla';
 import { resolveSnapBeats, beatsPerBar, type SnapMode } from '../lib/time';
 import { splitClipAt, cropClipToRange, glueClipList, quantizeClipStart } from '../lib/clipEdits';
+import { DEFAULT_RECORD_SETTINGS, normalizeRecordSettings, quantizeRecordedNotes, applyPunchToNotes, nextTakeName, type RecordSettings } from '../lib/recording';
 import { useStore } from 'zustand';
 import { temporal } from 'zundo';
 
@@ -138,6 +139,7 @@ export interface Track {
   insertEffects?: EffectInstanceData[];
   sends?: Send[];
   outputBus?: string; // defaults to 'master'
+  armed?: boolean;
 }
 
 export interface Marker {
@@ -176,9 +178,11 @@ export interface PersistedProjectState {
   buses: Bus[];
   masterInserts: EffectInstanceData[];
   automationLanes: AutomationLane[];
+  recordSettings?: RecordSettings;
 }
 
 export interface DAWState extends PersistedProjectState {
+  recordSettings: RecordSettings;
   theme: ThemeMode;
   isPlaying: boolean;
   snapGridSize: number;
@@ -219,6 +223,7 @@ export interface DAWState extends PersistedProjectState {
   setMetronomeSound: (sound: 'cute' | 'click' | 'woodblock' | 'electronic') => void;
   setMetronomeSubdivisions: (subdivisions: number) => void;
   setMasterVolume: (volume: number) => void;
+  updateRecordSettings: (updates: Partial<RecordSettings>) => void;
   toggleTheme: (mode?: ThemeMode) => void;
   setBottomPanel: (panel: BottomPanel) => void;
   setPanelHeight: (height: number) => void;
@@ -484,6 +489,7 @@ export const dawStore = createStore<DAWState>()(
       metronomeSound: 'cute',
       metronomeSubdivisions: 1,
       masterVolume: 0.8,
+      recordSettings: { ...DEFAULT_RECORD_SETTINGS },
       isRecording: false,
       isMicRecording: false,
       selectedClipIds: ['clip-1'],
@@ -614,6 +620,7 @@ export const dawStore = createStore<DAWState>()(
       setMetronomeSound: (sound) => set({ metronomeSound: sound, isDirty: true }),
       setMetronomeSubdivisions: (subdivisions) => set({ metronomeSubdivisions: subdivisions, isDirty: true }),
       setMasterVolume: (volume) => set({ masterVolume: volume, isDirty: true }),
+      updateRecordSettings: (updates) => set(state => ({ recordSettings: normalizeRecordSettings({ ...state.recordSettings, ...updates }), isDirty: true })),
       toggleTheme: (mode) => set((state) => {
         let newTheme = mode;
         if (!newTheme) {
@@ -665,6 +672,7 @@ export const dawStore = createStore<DAWState>()(
           metronomeSound: data.metronomeSound ?? 'cute',
           metronomeSubdivisions: data.metronomeSubdivisions ?? 1,
           masterVolume: data.masterVolume ?? 0.8,
+          recordSettings: normalizeRecordSettings(data.recordSettings),
           tracks: data.tracks ?? [],
           clips,
           buses: data.buses ?? createDefaultBuses(),
@@ -701,6 +709,7 @@ export const dawStore = createStore<DAWState>()(
           metronomeSound: state.metronomeSound,
           metronomeSubdivisions: state.metronomeSubdivisions,
           masterVolume: state.masterVolume,
+          recordSettings: state.recordSettings,
           tracks: state.tracks,
           clips: state.clips,
           buses: state.buses,
@@ -1281,19 +1290,73 @@ export const dawStore = createStore<DAWState>()(
       commitMidiRecording: (trackId, start, duration, notes) => set((state) => {
         const track = state.tracks.find(candidate => candidate.id === trackId);
         if (!track || track.type !== 'midi' || notes.length === 0) return state;
+        const settings = normalizeRecordSettings(state.recordSettings);
+        let processedNotes = notes;
+        if (settings.quantizeOnRecord) {
+          processedNotes = quantizeRecordedNotes(processedNotes, settings.quantizeGrid);
+        }
+        const punched = applyPunchToNotes(processedNotes, Math.max(0, start), {
+          enabled: settings.punchEnabled,
+          punchIn: settings.punchIn,
+          punchOut: settings.punchOut,
+        });
+        if (punched.notes.length === 0) return state;
+        const arrangementId = state.activeArrangementId ?? state.arrangements[0]?.id ?? 'main';
+        const clipStart = punched.startBeat;
+        const clipEnd = Math.max(
+          punched.endBeat,
+          clipStart + duration,
+          ...punched.notes.map(note => clipStart + note.start + note.duration),
+        );
+        const clipDuration = Math.max(1 / 4, clipEnd - clipStart);
+        const overlapping = state.clips.filter(candidate =>
+          candidate.trackId === trackId
+          && candidate.type === 'midi'
+          && candidate.arrangementId === arrangementId
+          && candidate.start < clipStart + clipDuration
+          && candidate.start + candidate.duration > clipStart,
+        );
+
+        if (!settings.loopTakes && settings.mode === 'overdub' && overlapping.length > 0) {
+          const target = overlapping[0];
+          const added = punched.notes.map(note => ({
+            ...note,
+            id: generateId(),
+            start: Math.max(0, clipStart + note.start - target.start),
+          }));
+          const existingNotes = target.notes ?? [];
+          const nextDuration = Math.max(
+            target.duration,
+            ...added.map(note => note.start + note.duration),
+          );
+          return {
+            clips: state.clips.map(candidate => candidate.id === target.id
+              ? { ...candidate, notes: [...existingNotes, ...added], duration: nextDuration }
+              : candidate),
+            selectedClipIds: [target.id],
+            isDirty: true,
+          };
+        }
+
+        const baseClips = !settings.loopTakes && settings.mode === 'replace'
+          ? state.clips.filter(candidate => !overlapping.some(overlap => overlap.id === candidate.id))
+          : state.clips;
+        const sameTrackNames = state.clips
+          .filter(candidate => candidate.trackId === trackId && candidate.arrangementId === arrangementId && candidate.name)
+          .map(candidate => candidate.name!);
         const clip: Clip = {
           id: generateId(),
           trackId,
-          arrangementId: state.activeArrangementId ?? state.arrangements[0]?.id ?? 'main',
-          start: Math.max(0, start),
-          duration: Math.max(duration, ...notes.map(note => note.start + note.duration)),
+          arrangementId,
+          start: clipStart,
+          duration: clipDuration,
           type: 'midi',
-          notes: notes.map(note => ({ ...note, id: generateId() })),
+          notes: punched.notes.map(note => ({ ...note, id: generateId() })),
           color: track.color,
-          name: 'MIDI Recording',
+          name: settings.loopTakes ? nextTakeName(sameTrackNames) : 'MIDI Recording',
         };
         return {
-          clips: [...state.clips, clip],
+          clips: [...baseClips, clip],
           selectedClipIds: [clip.id],
           isDirty: true,
         };
@@ -1449,6 +1512,7 @@ export const dawStore = createStore<DAWState>()(
         metronomeSound: state.metronomeSound,
         metronomeSubdivisions: state.metronomeSubdivisions,
         masterVolume: state.masterVolume,
+        recordSettings: state.recordSettings,
         tracks: state.tracks,
         clips: state.clips,
         buses: state.buses,

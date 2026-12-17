@@ -59,6 +59,23 @@ const fullProject: PersistedProjectState = {
     outputBus: 'master',
   }],
   masterInserts: [{ id: 'master-fx', pluginId: 'limiter', params: { threshold: -1 }, bypass: false }],
+  recordSettings: {
+    countInBars: 0,
+    punchEnabled: false,
+    punchIn: 0,
+    punchOut: 0,
+    mode: 'overdub',
+    quantizeOnRecord: false,
+    quantizeGrid: 0.25,
+    latencyMs: 0,
+    loopTakes: false,
+    autoMetronome: false,
+    midiDeviceId: null,
+    midiChannel: null,
+    micDeviceId: null,
+    micGain: 1,
+    micMonitor: false,
+  },
   automationLanes: [{ id: 'auto-1', target: { scope: 'track', trackId: 'track-a', param: 'volume' }, points: [{ id: 'p1', beat: 0, value: 0.2, curve: 'linear' }, { id: 'p2', beat: 4, value: 1, curve: 'hold' }], visible: true, armed: true }],
 };
 
@@ -151,3 +168,64 @@ describe('dawStore project replacement', () => {
       expect(dawStore.getState().isDirty).toBe(true);
     }
   });
+
+describe('commitMidiRecording workflows', () => {
+  const setupMidiTrack = () => {
+    dawStore.getState().loadProject({
+      projectName: 'Recording',
+      bpm: 120,
+      tracks: [],
+      clips: [],
+    });
+    dawStore.getState().addTrack('midi');
+    return dawStore.getState().tracks[0].id;
+  };
+  const note = (start: number, id = `n-${start}`) => ({ id, note: 'C4', start, duration: 0.5, velocity: 0.9 });
+
+  it('merges overdub recordings into an overlapping clip', () => {
+    const trackId = setupMidiTrack();
+    dawStore.getState().commitMidiRecording(trackId, 0, 4, [note(0)]);
+    dawStore.getState().commitMidiRecording(trackId, 0, 2, [note(1)]);
+    const clips = dawStore.getState().clips;
+    expect(clips).toHaveLength(1);
+    expect(clips[0].notes).toHaveLength(2);
+    expect(clips[0].notes?.map(item => item.start).sort()).toEqual([0, 1]);
+  });
+
+  it('replaces overlapping clips in replace mode', () => {
+    const trackId = setupMidiTrack();
+    dawStore.getState().commitMidiRecording(trackId, 0, 4, [note(0)]);
+    dawStore.getState().updateRecordSettings({ mode: 'replace' });
+    dawStore.getState().commitMidiRecording(trackId, 0, 2, [note(1, 'fresh')]);
+    const clips = dawStore.getState().clips;
+    expect(clips).toHaveLength(1);
+    expect(clips[0].notes).toHaveLength(1);
+    expect(clips[0].notes?.[0].start).toBe(1);
+  });
+
+  it('keeps loop takes as separately named clips', () => {
+    const trackId = setupMidiTrack();
+    dawStore.getState().updateRecordSettings({ loopTakes: true });
+    dawStore.getState().commitMidiRecording(trackId, 0, 4, [note(0)]);
+    dawStore.getState().commitMidiRecording(trackId, 0, 4, [note(1)]);
+    const clips = dawStore.getState().clips;
+    expect(clips).toHaveLength(2);
+    expect(clips.map(clip => clip.name)).toEqual(['Take 1', 'Take 2']);
+  });
+
+  it('slices and quantizes recorded notes when enabled', () => {
+    const trackId = setupMidiTrack();
+    dawStore.getState().updateRecordSettings({
+      punchEnabled: true,
+      punchIn: 4,
+      punchOut: 8,
+      quantizeOnRecord: true,
+      quantizeGrid: 0.5,
+    });
+    dawStore.getState().commitMidiRecording(trackId, 0, 8, [note(0), note(5.2)]);
+    const clip = dawStore.getState().clips[0];
+    expect(clip.start).toBe(4);
+    expect(clip.notes).toHaveLength(1);
+    expect(clip.notes?.[0].start).toBeCloseTo(1);
+  });
+});

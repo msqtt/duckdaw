@@ -17,7 +17,9 @@ import { dawStore, useDAWStore, cancelGesture, isGestureActive } from './store/d
 import { useShallow } from 'zustand/react/shallow';
 import { engine } from './lib/audioEngine';
 import { MidiCapture, connectMidiInputs } from './lib/midiInput';
-import { secondsToBeats, transportPositionToBeats } from './lib/time';
+import { beatsPerBar, beatsToTransportPosition, secondsToBeats, transportPositionToBeats, type TimeSignature } from './lib/time';
+import { subscribeFrame } from './lib/ticker';
+import { countInBeats, normalizeRecordSettings, timestampToBeat } from './lib/recording';
 import { parseMidiFileBlob, isMidiFile } from './lib/midiImport';
 import { subscribeMidiImportFiles } from './lib/midiImportBus';
 import {
@@ -29,6 +31,35 @@ import {
   saveRecoverySnapshot,
 } from './lib/projectStorage';
 import toast, { Toaster } from 'react-hot-toast';
+
+async function runCountIn(
+  countInBars: number,
+  originalBeat: number,
+  signature: TimeSignature,
+  alreadyPlaying: boolean,
+): Promise<number | null> {
+  if (countInBars <= 0 || alreadyPlaying) return originalBeat;
+  const preRollBeats = countInBeats(countInBars, beatsPerBar(signature));
+  const preStart = Math.max(0, originalBeat - preRollBeats);
+  const targetBeat = preStart + preRollBeats;
+  Tone.Transport.position = beatsToTransportPosition(preStart, signature);
+  engine.play();
+  useDAWStore.getState().togglePlay();
+  return new Promise<number | null>((resolve) => {
+    const unsubscribe = subscribeFrame(() => {
+      if (!useDAWStore.getState().isRecording) {
+        unsubscribe();
+        resolve(null);
+        return;
+      }
+      const beat = Tone.Transport.ticks / Tone.Transport.PPQ;
+      if (beat >= targetBeat - 0.01) {
+        unsubscribe();
+        resolve(beat);
+      }
+    });
+  });
+}
 
 export default function DAWApp() {
   const bottomPanel = useDAWStore(state => state.bottomPanel);
@@ -43,8 +74,10 @@ export default function DAWApp() {
   const micRecordingTrackId = useRef<string | null>(null);
   const midiCapture = useRef(new MidiCapture());
   const midiDisconnect = useRef<(() => void) | null>(null);
-  const midiRecordingTrackId = useRef<string | null>(null);
+  const midiRecordingTrackIds = useRef<string[]>([]);
   const midiRecordingStartBeat = useRef(0);
+  const midiCaptureActive = useRef(false);
+  const metronomeAutoEnabled = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -357,54 +390,98 @@ export default function DAWApp() {
     });
   }, []);
 
+  const enableAutoMetronome = () => {
+    const state = useDAWStore.getState();
+    if (state.recordSettings.autoMetronome && !state.metronomeOn) {
+      state.toggleMetronome();
+      metronomeAutoEnabled.current = true;
+    }
+  };
+  const restoreAutoMetronome = () => {
+    if (!metronomeAutoEnabled.current) return;
+    metronomeAutoEnabled.current = false;
+    const state = useDAWStore.getState();
+    if (state.metronomeOn) state.toggleMetronome();
+  };
+
   useEffect(() => {
     const handleMidiRecording = async () => {
       const state = useDAWStore.getState();
       if (state.isRecording) {
-        const track = state.tracks.find(candidate => candidate.id === state.selectedTrackId);
-        if (!track || track.type !== 'midi') {
-          toast.error('Select a MIDI track before recording');
+        const armedTargets = state.tracks.filter(track => track.type === 'midi' && track.armed).map(track => track.id);
+        const selected = state.tracks.find(track => track.id === state.selectedTrackId);
+        const targets = armedTargets.length > 0
+          ? armedTargets
+          : selected?.type === 'midi' ? [selected.id] : [];
+        if (targets.length === 0) {
+          toast.error('Arm or select a MIDI track before recording');
           state.toggleRecording();
           return;
         }
-        const startBeat = transportPositionToBeats(Tone.Transport.position.toString(), state.timeSignature);
-        midiRecordingTrackId.current = track.id;
-        midiRecordingStartBeat.current = startBeat;
-        midiCapture.current.start(startBeat);
+        const settings = normalizeRecordSettings(state.recordSettings);
+        const originalBeat = transportPositionToBeats(Tone.Transport.position.toString(), state.timeSignature);
+        enableAutoMetronome();
+        midiCapture.current = new MidiCapture(settings.midiChannel);
         try {
-          midiDisconnect.current = await connectMidiInputs(data => {
+          midiDisconnect.current = await connectMidiInputs((data, timeStampMs) => {
+            if (!midiCaptureActive.current) return;
             const current = useDAWStore.getState();
-            const beat = transportPositionToBeats(Tone.Transport.position.toString(), current.timeSignature);
+            const nowMs = performance.now();
+            const nowBeat = Tone.Transport.ticks / Tone.Transport.PPQ;
+            const beat = timestampToBeat({
+              eventTimeMs: timeStampMs ?? nowMs,
+              nowMs,
+              nowBeat,
+              bpm: current.bpm,
+              latencyMs: normalizeRecordSettings(current.recordSettings).latencyMs,
+              isPlaying: current.isPlaying,
+            });
             midiCapture.current.handleMessage(data, beat);
-          });
-          if (!state.isPlaying) {
-            engine.play();
-            state.togglePlay();
-          }
+          }, { deviceId: settings.midiDeviceId ?? undefined });
         } catch (error) {
-          midiRecordingTrackId.current = null;
+          restoreAutoMetronome();
           toast.error(`MIDI recording unavailable: ${error instanceof Error ? error.message : String(error)}`);
           state.toggleRecording();
+          return;
+        }
+        const targetBeat = await runCountIn(settings.countInBars, originalBeat, state.timeSignature, useDAWStore.getState().isPlaying);
+        if (targetBeat === null || !useDAWStore.getState().isRecording) {
+          midiDisconnect.current?.();
+          midiDisconnect.current = null;
+          restoreAutoMetronome();
+          return;
+        }
+        midiRecordingTrackIds.current = targets;
+        midiRecordingStartBeat.current = targetBeat;
+        midiCapture.current.start(targetBeat);
+        midiCaptureActive.current = true;
+        const latest = useDAWStore.getState();
+        if (!latest.isPlaying) {
+          engine.play();
+          latest.togglePlay();
         }
       } else if (midiDisconnect.current) {
         midiDisconnect.current();
         midiDisconnect.current = null;
+        midiCaptureActive.current = false;
         const endBeat = transportPositionToBeats(Tone.Transport.position.toString(), state.timeSignature);
         const notes = midiCapture.current.stop(endBeat);
-        const trackId = midiRecordingTrackId.current;
-        midiRecordingTrackId.current = null;
-        if (trackId && notes.length > 0) {
-          state.commitMidiRecording(
-            trackId,
-            midiRecordingStartBeat.current,
-            Math.max(1 / 4, endBeat - midiRecordingStartBeat.current),
-            notes,
-          );
+        const trackIds = midiRecordingTrackIds.current;
+        midiRecordingTrackIds.current = [];
+        restoreAutoMetronome();
+        if (trackIds.length > 0 && notes.length > 0) {
+          const duration = Math.max(1 / 4, endBeat - midiRecordingStartBeat.current);
+          for (const trackId of trackIds) {
+            if (useDAWStore.getState().tracks.some(track => track.id === trackId)) {
+              useDAWStore.getState().commitMidiRecording(trackId, midiRecordingStartBeat.current, duration, notes);
+            }
+          }
         }
       }
     };
     void handleMidiRecording();
     return () => {
+      midiCaptureActive.current = false;
       midiDisconnect.current?.();
     };
   }, [isRecording]);
@@ -414,35 +491,66 @@ export default function DAWApp() {
       const state = useDAWStore.getState();
 
       if (state.isMicRecording) {
-        const track = state.tracks.find(candidate => candidate.id === state.selectedTrackId);
-        if (!track || track.type !== 'audio') {
-          toast.error('Select an Audio track before recording');
+        const armedTargets = state.tracks.filter(track => track.type === 'audio' && track.armed);
+        const selected = state.tracks.find(track => track.id === state.selectedTrackId);
+        const targetTrack = selected?.type === 'audio' && selected.armed
+          ? selected
+          : armedTargets[0] ?? (selected?.type === 'audio' ? selected : undefined);
+        if (!targetTrack) {
+          toast.error('Arm or select an Audio track before recording');
           state.toggleMicRecording();
           return;
         }
+        const settings = normalizeRecordSettings(state.recordSettings);
+        const originalBeat = transportPositionToBeats(Tone.Transport.position.toString(), state.timeSignature);
+        enableAutoMetronome();
         try {
-          micRecordingTrackId.current = track.id;
-          micRecordingStartBeat.current = transportPositionToBeats(
-            Tone.Transport.position.toString(),
-            state.timeSignature,
-          );
-          await engine.micRecorder.start();
-          if (!state.isPlaying) {
-             engine.play();
-             state.togglePlay();
-          }
+          await engine.micRecorder.prepare({
+            deviceId: settings.micDeviceId ?? undefined,
+            gain: settings.micGain,
+            monitor: settings.micMonitor,
+          });
         } catch (error) {
-          micRecordingTrackId.current = null;
+          restoreAutoMetronome();
           toast.error(`Microphone access failed: ${error instanceof Error ? error.message : String(error)}`);
           state.toggleMicRecording();
+          return;
+        }
+        const targetBeat = await runCountIn(settings.countInBars, originalBeat, state.timeSignature, useDAWStore.getState().isPlaying);
+        if (targetBeat === null || !useDAWStore.getState().isMicRecording) {
+          await engine.micRecorder.teardown();
+          restoreAutoMetronome();
+          return;
+        }
+        micRecordingTrackId.current = targetTrack.id;
+        micRecordingStartBeat.current = targetBeat;
+        try {
+          engine.micRecorder.beginCapture();
+        } catch (error) {
+          await engine.micRecorder.teardown();
+          restoreAutoMetronome();
+          micRecordingTrackId.current = null;
+          toast.error(`Microphone recording failed: ${error instanceof Error ? error.message : String(error)}`);
+          state.toggleMicRecording();
+          return;
+        }
+        const latest = useDAWStore.getState();
+        if (!latest.isPlaying) {
+          engine.play();
+          latest.togglePlay();
         }
       } else if (engine.micRecorder.mediaRecorder?.state !== 'inactive') {
         const recording = await engine.micRecorder.stop();
+        restoreAutoMetronome();
         const trackId = micRecordingTrackId.current;
         micRecordingTrackId.current = null;
+        const latest = useDAWStore.getState();
         if (recording && trackId) {
-          const durationBeats = secondsToBeats(recording.durationSeconds, state.bpm);
-          state.addClip(trackId, micRecordingStartBeat.current, recording.url, durationBeats, recording.mimeType);
+          const settings = normalizeRecordSettings(latest.recordSettings);
+          const latencyBeats = Math.max(0, settings.latencyMs) / 1000 * (latest.bpm / 60);
+          const rawStart = Math.max(0, micRecordingStartBeat.current - latencyBeats);
+          const durationBeats = Math.max(1 / 16, secondsToBeats(recording.durationSeconds, latest.bpm) - latencyBeats);
+          latest.addClip(trackId, rawStart, recording.url, durationBeats, recording.mimeType);
         }
       }
     };

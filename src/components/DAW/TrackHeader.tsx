@@ -137,6 +137,15 @@ function TrackHeaderComponent({ track, index, onDeletePrompt, dragTargetIndex, s
                 onTouchStart={() => setCanDrag(false)}
                 onTouchEnd={() => setCanDrag(true)}
             >
+                <button
+                  className={`w-6 h-6 flex items-center justify-center rounded transition-colors ${track.armed ? 'bg-red-500 text-white hover:bg-red-600' : 'bg-neutral-300 dark:bg-neutral-700 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-400 dark:hover:bg-neutral-600'}`}
+                  onClick={(e) => { e.stopPropagation(); updateTrack(track.id, { armed: !track.armed }); }}
+                  title={track.armed ? 'Disarm track' : 'Arm track for recording'}
+                  aria-label={track.armed ? `Disarm ${track.name}` : `Arm ${track.name}`}
+                  aria-pressed={Boolean(track.armed)}
+                >
+                    <span className={`w-2 h-2 rounded-full ${track.armed ? 'bg-white' : 'bg-red-500/80'}`} />
+                </button>
                 <button 
                   className={`w-6 h-6 flex items-center justify-center rounded transition-colors ${track.isMuted ? 'bg-red-500/20 text-red-500 hover:bg-red-500/30' : 'bg-neutral-300 dark:bg-neutral-700 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-400 dark:hover:bg-neutral-600'}`}
                   onClick={(e) => { e.stopPropagation(); updateTrack(track.id, { isMuted: !track.isMuted }); }}
