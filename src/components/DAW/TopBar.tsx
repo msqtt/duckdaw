@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import * as Tone from 'tone';
-import { Play, Square, Circle, Settings2, Download, Mic, Music, LayoutGrid, Sliders, Undo2, Redo2, Repeat, Bell, ChevronDown, Crosshair } from 'lucide-react';
+import { Play, Square, Circle, Settings2, Download, Mic, Music, LayoutGrid, Sliders, Undo2, Redo2, Repeat, Bell, ChevronDown, Crosshair, MoreHorizontal, Check } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { useDAWStore, useTemporalStore, beginGesture, commitGesture, getUndoLabel, getRedoLabel } from '../../store/dawStore';
 import { engine } from '../../lib/audioEngine';
@@ -97,9 +98,14 @@ export function TopBar() {
   const [showTimingPanel, setShowTimingPanel] = useState(false);
   const [showProjectSettings, setShowProjectSettings] = useState(false);
   const [showMetronomeMenu, setShowMetronomeMenu] = useState(false);
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [morePositionInput, setMorePositionInput] = useState('');
   const [confirmDeleteArrangement, setConfirmDeleteArrangement] = useState(false);
   const [namePrompt, setNamePrompt] = useState<null | { kind: 'template' } | { kind: 'arrangement'; duplicate: boolean }>(null);
   const metronomeRef = React.useRef<HTMLDivElement>(null);
+  const moreTriggerRef = React.useRef<HTMLButtonElement>(null);
+  const moreMenuRef = React.useRef<HTMLDivElement>(null);
+  const moreGoToId = React.useId();
   const midiInputRef = React.useRef<HTMLInputElement>(null);
   
   useEffect(() => {
@@ -116,6 +122,29 @@ export function TopBar() {
     return () => document.removeEventListener('mousedown', handleOutside);
   }, []);
 
+  useEffect(() => {
+    if (!showMoreMenu) return;
+    const handleOutside = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (moreTriggerRef.current?.contains(target) || moreMenuRef.current?.contains(target)) return;
+      setShowMoreMenu(false);
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setShowMoreMenu(false);
+      moreTriggerRef.current?.focus();
+    };
+    const closeOnResize = () => setShowMoreMenu(false);
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    window.addEventListener('resize', closeOnResize);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+      window.removeEventListener('resize', closeOnResize);
+    };
+  }, [showMoreMenu]);
+
   const timeDisplayRef = React.useRef<HTMLSpanElement>(null);
   const [bpmInput, setBpmInput] = useState(bpm.toString());
   const [timeMode, setTimeMode] = useState<'time' | 'bars'>('time');
@@ -128,6 +157,24 @@ export function TopBar() {
     const state = useDAWStore.getState();
     const clamped = Math.max(0, Number.isFinite(beat) ? beat : 0);
     Tone.Transport.position = beatsToTransportPosition(clamped, state.timeSignature);
+  };
+
+  const jumpToPosition = (raw: string): boolean => {
+    const currentState = useDAWStore.getState();
+    const trimmed = raw.trim();
+    const beat = parseMappedPositionInput(trimmed, currentState.timeSignatureEvents)
+      ?? parsePositionInput(trimmed, currentState.timeSignature);
+    if (beat === null) {
+      toast.error('Enter a bar (33) or bar:beat (17:2)');
+      return false;
+    }
+    seekToBeat(beat);
+    return true;
+  };
+
+  const closeMoreMenu = (restoreFocus = false) => {
+    setShowMoreMenu(false);
+    if (restoreFocus) moreTriggerRef.current?.focus();
   };
 
   const tapTempo = () => {
@@ -220,6 +267,7 @@ export function TopBar() {
     { value: '12/8', label: '12/8' }
   ];
 
+  const moreItemClass = "w-full flex items-center justify-between gap-2 px-2 py-1.5 text-sm rounded-md transition-colors text-left text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-700/50";
 
   return (
     <div className="h-14 bg-neutral-100 dark:bg-neutral-900 border-b border-neutral-300 dark:border-neutral-800 flex items-center justify-between gap-2 px-2 text-neutral-700 dark:text-neutral-300 select-none overflow-x-auto overflow-y-hidden">
@@ -349,7 +397,7 @@ export function TopBar() {
             }
           />
           <div className="h-4 w-px bg-neutral-300 dark:bg-neutral-700 mx-2" />
-          <div className="hidden min-[1440px]:flex items-center gap-2 shrink-0">
+          <div className="hidden min-[1510px]:flex items-center gap-2 shrink-0">
             <button
               onClick={() => setShowProjectSettings(true)}
               className="text-sm font-medium text-neutral-600 dark:text-neutral-400 hover:text-emerald-500 dark:hover:text-emerald-400 cursor-pointer truncate max-w-36 min-w-0 shrink-0 py-1 transition-colors"
@@ -361,7 +409,7 @@ export function TopBar() {
             </button>
             <div className="h-4 w-px bg-neutral-300 dark:bg-neutral-700 mx-1" />
           </div>
-          <div className="hidden min-[1100px]:block shrink-0">
+          <div className="hidden min-[1250px]:block shrink-0">
           <Dropdown
             align="left"
             options={[
@@ -451,7 +499,7 @@ export function TopBar() {
             <Mic size={20} className={isMicRecording ? 'stroke-red-600 dark:stroke-red-500 fill-red-600/20 dark:fill-red-500/20' : 'fill-neutral-600 dark:fill-neutral-300'} />
           </button>
           <button
-            className="hidden min-[1200px]:inline-flex p-1.5 rounded transition-colors hover:bg-neutral-300 dark:hover:bg-neutral-700"
+            className="hidden min-[1270px]:inline-flex p-1.5 rounded transition-colors hover:bg-neutral-300 dark:hover:bg-neutral-700"
             onClick={() => setShowRecordSettings(true)}
             title="Recording settings"
             aria-label="Open recording settings"
@@ -470,7 +518,7 @@ export function TopBar() {
             <Repeat size={18} />
           </button>
           <button
-            className={`hidden min-[1150px]:inline-flex p-1.5 rounded transition-colors ${followPlayhead ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-500' : 'hover:bg-neutral-300 dark:hover:bg-neutral-700'}`}
+            className={`hidden min-[1300px]:inline-flex p-1.5 rounded transition-colors ${followPlayhead ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-500' : 'hover:bg-neutral-300 dark:hover:bg-neutral-700'}`}
             onClick={() => setFollowPlayhead(!followPlayhead)}
             title="Follow Playhead"
             aria-label="Toggle follow playhead"
@@ -587,7 +635,7 @@ export function TopBar() {
               onClick={tapTempo}
               title={`Tap tempo (${shortcutLabel('tap-tempo')})`}
               aria-label="Tap tempo"
-              className="hidden min-[1480px]:inline-flex text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 hover:border-emerald-500 hover:text-emerald-500 transition-colors"
+              className="hidden min-[1340px]:inline-flex text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 hover:border-emerald-500 hover:text-emerald-500 transition-colors"
             >Tap</button>
           </div>
           <div className="w-px h-6 bg-neutral-400 dark:bg-neutral-700" />
@@ -608,7 +656,7 @@ export function TopBar() {
             onClick={() => setShowTimingPanel(true)}
             title={`Tempo map, meter, swing (${Math.round(swing.amount * 100)}%) and key (${PITCH_CLASS_NAMES[keySignature.root]} ${keySignature.scale})`}
             aria-label="Open tempo, meter, swing and key panel"
-            className="hidden min-[1520px]:inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-1 rounded bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 hover:border-emerald-500 hover:text-emerald-500 transition-colors"
+            className="hidden min-[1550px]:inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-1 rounded bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 hover:border-emerald-500 hover:text-emerald-500 transition-colors"
           >
             <Music size={12} />
             <span className="hidden min-[1700px]:inline">{PITCH_CLASS_NAMES[keySignature.root]} {keySignature.scale}</span>
@@ -650,14 +698,8 @@ export function TopBar() {
             onChange={(e) => setPositionInput(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
-                const currentState = useDAWStore.getState();
-                const beat = parseMappedPositionInput(positionInput, currentState.timeSignatureEvents)
-                  ?? parsePositionInput(positionInput, currentState.timeSignature);
-                if (beat !== null) {
-                  seekToBeat(beat);
+                if (jumpToPosition(positionInput)) {
                   setPositionInput('');
-                } else {
-                  toast.error('Enter a bar (33) or bar:beat (17:2)');
                 }
                 e.currentTarget.blur();
               } else if (e.key === 'Escape') {
@@ -677,7 +719,7 @@ export function TopBar() {
         </div>
 
         {/* Panel Toggles */}
-        <div className="hidden min-[1100px]:flex items-center bg-neutral-200 dark:bg-neutral-800 rounded-md p-1 mr-2">
+        <div className="hidden min-[1110px]:flex items-center bg-neutral-200 dark:bg-neutral-800 rounded-md p-1 mr-2">
             <button 
                 title="Toggle Piano Roll"
                 aria-label="Toggle piano roll"
@@ -712,7 +754,211 @@ export function TopBar() {
         >
           <Settings2 size={20} />
         </button>
+        <button
+          ref={moreTriggerRef}
+          type="button"
+          onClick={() => setShowMoreMenu(open => !open)}
+          aria-label="More controls"
+          aria-haspopup="menu"
+          aria-expanded={showMoreMenu}
+          title="More controls"
+          className="min-[1600px]:hidden inline-flex items-center justify-center p-1.5 bg-neutral-200 dark:bg-neutral-800 hover:bg-neutral-300 dark:hover:bg-neutral-700 rounded transition-colors"
+        >
+          <MoreHorizontal size={18} />
+        </button>
       </div>
+      {showMoreMenu && createPortal(
+        <div
+          ref={moreMenuRef}
+          role="menu"
+          aria-label="More controls"
+          style={{ position: 'fixed', top: 60, right: 8, maxHeight: 'calc(100vh - 72px)' }}
+          className="z-[1100] w-72 max-w-[calc(100vw-1rem)] overflow-y-auto custom-scrollbar rounded-lg bg-white dark:bg-neutral-800 shadow-xl ring-1 ring-black/5 dark:ring-white/10 p-2 text-neutral-700 dark:text-neutral-200"
+        >
+          <div className="flex items-center justify-between gap-2 px-2 py-1.5 border-b border-neutral-200 dark:border-neutral-700 mb-1">
+            <span className="text-xs font-semibold uppercase tracking-wider text-neutral-500">More controls</span>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => { closeMoreMenu(); setShowProjectSettings(true); }}
+              className="text-xs font-medium text-neutral-500 hover:text-emerald-500 truncate max-w-40"
+              title={`${projectName} — project settings`}
+            >
+              {projectName}
+              {isDirty && <span className="text-emerald-500 ml-0.5 font-bold">*</span>}
+            </button>
+          </div>
+
+          <form
+            className="flex items-center gap-1 px-1 py-1"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (jumpToPosition(morePositionInput)) {
+                setMorePositionInput('');
+                closeMoreMenu(true);
+              }
+            }}
+          >
+            <label htmlFor={moreGoToId} className="sr-only">Go to position</label>
+            <input
+              id={moreGoToId}
+              aria-label="Go to position"
+              placeholder="Go to bar or bar:beat…"
+              value={morePositionInput}
+              onChange={(e) => setMorePositionInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.stopPropagation();
+                  closeMoreMenu(true);
+                }
+              }}
+              className="flex-1 min-w-0 bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded px-2 py-1.5 font-mono text-xs outline-none focus:border-emerald-500"
+            />
+            <button
+              type="submit"
+              className="px-2.5 py-1.5 text-xs font-semibold rounded bg-emerald-500 hover:bg-emerald-600 text-white transition-colors"
+            >
+              Go
+            </button>
+          </form>
+
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => { closeMoreMenu(); setShowTimingPanel(true); }}
+            title={`${bpm} BPM · ${PITCH_CLASS_NAMES[keySignature.root]} ${keySignature.scale}${swing.amount > 0 ? ` · Swing ${Math.round(swing.amount * 100)}%` : ''}`}
+            className={moreItemClass}
+          >
+            <span className="flex items-center gap-2">
+              <Music size={14} className="opacity-70" />
+              Tempo, Meter, Swing &amp; Key…
+            </span>
+            <span className="text-[10px] font-mono text-neutral-500">{bpm} BPM</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={followPlayhead}
+            onClick={() => setFollowPlayhead(!followPlayhead)}
+            className={moreItemClass}
+          >
+            <span className="flex items-center gap-2">
+              <Crosshair size={14} className="opacity-70" />
+              Follow Playhead
+            </span>
+            <span className={`flex items-center gap-1 text-xs ${followPlayhead ? 'text-emerald-500 font-semibold' : 'text-neutral-500'}`}>
+              {followPlayhead && <Check size={13} />}
+              {followPlayhead ? 'On' : 'Off'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            onClick={tapTempo}
+            className={moreItemClass}
+          >
+            <span>Tap Tempo</span>
+            <span className="text-[10px] font-mono text-neutral-500">Tap repeatedly · {bpm} BPM</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => { closeMoreMenu(); setShowRecordSettings(true); }}
+            className={moreItemClass}
+          >
+            <span className="flex items-center gap-2">
+              <Mic size={14} className="opacity-70" />
+              Recording Settings…
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => { closeMoreMenu(); setShowProjectSettings(true); }}
+            className={moreItemClass}
+          >
+            <span className="flex items-center gap-2">
+              <Settings2 size={14} className="opacity-70" />
+              Project Settings…
+            </span>
+          </button>
+
+          <div className="border-t border-neutral-200 dark:border-neutral-700 mt-1 pt-1">
+            <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-neutral-500">Arrangement</div>
+            <div className="px-1 pb-1">
+              <select
+                aria-label="Active arrangement"
+                value={activeArrangementId ?? ''}
+                onChange={(e) => { setArrangement(e.target.value); closeMoreMenu(); }}
+                className="w-full bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded px-2 py-1.5 text-xs outline-none focus:border-emerald-500"
+              >
+                {arrangements.map(a => (
+                  <option key={a.id} value={a.id}>{a.name}</option>
+                ))}
+              </select>
+              <div className="flex flex-wrap gap-1 mt-1">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => { closeMoreMenu(); setNamePrompt({ kind: 'arrangement', duplicate: false }); }}
+                  className="flex-1 px-2 py-1 text-[11px] font-medium rounded bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 hover:border-emerald-500 hover:text-emerald-500 transition-colors"
+                >
+                  New…
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => { closeMoreMenu(); setNamePrompt({ kind: 'arrangement', duplicate: true }); }}
+                  className="flex-1 px-2 py-1 text-[11px] font-medium rounded bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 hover:border-emerald-500 hover:text-emerald-500 transition-colors"
+                >
+                  Duplicate…
+                </button>
+                {arrangements.length > 1 && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => { closeMoreMenu(); setConfirmDeleteArrangement(true); }}
+                    className="flex-1 px-2 py-1 text-[11px] font-medium rounded bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 hover:border-red-400 hover:text-red-500 transition-colors"
+                  >
+                    Delete
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="border-t border-neutral-200 dark:border-neutral-700 mt-1 pt-1">
+            <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-neutral-500">Panels</div>
+            <div className="grid grid-cols-2 gap-1 px-1 pb-1">
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={bottomPanel === 'piano-roll'}
+                onClick={() => { setBottomPanel(bottomPanel === 'piano-roll' ? null : 'piano-roll'); closeMoreMenu(); }}
+                className={`flex items-center justify-center gap-1.5 px-2 py-1.5 text-xs font-medium rounded border transition-colors ${bottomPanel === 'piano-roll' ? 'bg-emerald-500/10 border-emerald-500 text-emerald-600 dark:text-emerald-400' : 'bg-neutral-100 dark:bg-neutral-900 border-neutral-300 dark:border-neutral-700 hover:border-emerald-500'}`}
+              >
+                <LayoutGrid size={14} />
+                Piano Roll
+              </button>
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={bottomPanel === 'mixer'}
+                onClick={() => { setBottomPanel(bottomPanel === 'mixer' ? null : 'mixer'); closeMoreMenu(); }}
+                className={`flex items-center justify-center gap-1.5 px-2 py-1.5 text-xs font-medium rounded border transition-colors ${bottomPanel === 'mixer' ? 'bg-emerald-500/10 border-emerald-500 text-emerald-600 dark:text-emerald-400' : 'bg-neutral-100 dark:bg-neutral-900 border-neutral-300 dark:border-neutral-700 hover:border-emerald-500'}`}
+              >
+                <Sliders size={14} />
+                Mixer
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
       {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
       <RecordSettingsModal isOpen={showRecordSettings} onClose={() => setShowRecordSettings(false)} />
       <TimingPanel isOpen={showTimingPanel} onClose={() => setShowTimingPanel(false)} />

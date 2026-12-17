@@ -104,6 +104,14 @@ describe('cross-component compliance contracts', () => {
     expect(source('../index.css')).toContain('@custom-variant dark');
   });
 
+  it('keeps narrow-screen TopBar controls reachable from the More menu', () => {
+    const topBar = source('../components/DAW/TopBar.tsx');
+    expect(topBar).toContain('aria-label="More controls"');
+    expect(topBar).toContain('aria-label="Go to position"');
+    expect(topBar).toContain('Follow Playhead');
+    expect(topBar).toContain('setShowTimingPanel');
+  });
+
   it('keeps useShallow selectors reference-stable to avoid infinite render loops', () => {
     const lanes = source('../components/DAW/AutomationLanes.tsx');
     expect(lanes).not.toContain('lanesCtx: {');
