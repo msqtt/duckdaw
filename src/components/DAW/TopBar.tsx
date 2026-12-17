@@ -229,6 +229,7 @@ export function TopBar() {
             align="left"
             options={[
               { value: 'home', label: 'Home / Start Screen…' },
+              { value: 'project_settings', label: 'Project Settings...' },
               { value: 'new', label: 'New Project (Reset)' },
               { value: 'open', label: `Open... (${shortcutLabel('open-project')})` },
               { value: 'import_midi', label: 'Import MIDI...' },
@@ -291,6 +292,10 @@ export function TopBar() {
                 }
                 return;
               }
+              if (val === 'project_settings') {
+                setShowProjectSettings(true);
+                return;
+              }
               if (val === 'home') {
                 getUiHandlers().openWelcome();
                 return;
@@ -344,16 +349,19 @@ export function TopBar() {
             }
           />
           <div className="h-4 w-px bg-neutral-300 dark:bg-neutral-700 mx-2" />
-          <button
-            onClick={() => setShowProjectSettings(true)}
-            className="text-sm font-medium text-neutral-600 dark:text-neutral-400 hover:text-emerald-500 dark:hover:text-emerald-400 cursor-pointer truncate max-w-48 min-w-24 shrink-0 py-1 transition-colors"
-            title={`${projectName} — project settings`}
-            aria-label="Open project settings"
-          >
-            {projectName}
-            {isDirty && <span className="text-emerald-500 ml-1 font-bold">*</span>}
-          </button>
-          <div className="h-4 w-px bg-neutral-300 dark:bg-neutral-700 mx-1" />
+          <div className="hidden min-[1440px]:flex items-center gap-2 shrink-0">
+            <button
+              onClick={() => setShowProjectSettings(true)}
+              className="text-sm font-medium text-neutral-600 dark:text-neutral-400 hover:text-emerald-500 dark:hover:text-emerald-400 cursor-pointer truncate max-w-36 min-w-0 shrink-0 py-1 transition-colors"
+              title={`${projectName} — project settings`}
+              aria-label="Open project settings"
+            >
+              {projectName}
+              {isDirty && <span className="text-emerald-500 ml-1 font-bold">*</span>}
+            </button>
+            <div className="h-4 w-px bg-neutral-300 dark:bg-neutral-700 mx-1" />
+          </div>
+          <div className="hidden min-[1100px]:block shrink-0">
           <Dropdown
             align="left"
             options={[
@@ -383,6 +391,7 @@ export function TopBar() {
               </div>
             }
           />
+          </div>
         </div>
         
         {/* Transport Controls */}
@@ -442,7 +451,7 @@ export function TopBar() {
             <Mic size={20} className={isMicRecording ? 'stroke-red-600 dark:stroke-red-500 fill-red-600/20 dark:fill-red-500/20' : 'fill-neutral-600 dark:fill-neutral-300'} />
           </button>
           <button
-            className="p-1.5 rounded transition-colors hover:bg-neutral-300 dark:hover:bg-neutral-700"
+            className="hidden min-[1200px]:inline-flex p-1.5 rounded transition-colors hover:bg-neutral-300 dark:hover:bg-neutral-700"
             onClick={() => setShowRecordSettings(true)}
             title="Recording settings"
             aria-label="Open recording settings"
@@ -461,7 +470,7 @@ export function TopBar() {
             <Repeat size={18} />
           </button>
           <button
-            className={`p-1.5 rounded transition-colors ${followPlayhead ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-500' : 'hover:bg-neutral-300 dark:hover:bg-neutral-700'}`}
+            className={`hidden min-[1150px]:inline-flex p-1.5 rounded transition-colors ${followPlayhead ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-500' : 'hover:bg-neutral-300 dark:hover:bg-neutral-700'}`}
             onClick={() => setFollowPlayhead(!followPlayhead)}
             title="Follow Playhead"
             aria-label="Toggle follow playhead"
@@ -578,7 +587,7 @@ export function TopBar() {
               onClick={tapTempo}
               title={`Tap tempo (${shortcutLabel('tap-tempo')})`}
               aria-label="Tap tempo"
-              className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 hover:border-emerald-500 hover:text-emerald-500 transition-colors"
+              className="hidden min-[1480px]:inline-flex text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 hover:border-emerald-500 hover:text-emerald-500 transition-colors"
             >Tap</button>
           </div>
           <div className="w-px h-6 bg-neutral-400 dark:bg-neutral-700" />
@@ -599,7 +608,7 @@ export function TopBar() {
             onClick={() => setShowTimingPanel(true)}
             title={`Tempo map, meter, swing (${Math.round(swing.amount * 100)}%) and key (${PITCH_CLASS_NAMES[keySignature.root]} ${keySignature.scale})`}
             aria-label="Open tempo, meter, swing and key panel"
-            className="flex items-center gap-1 text-[10px] font-bold px-1.5 py-1 rounded bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 hover:border-emerald-500 hover:text-emerald-500 transition-colors"
+            className="hidden min-[1520px]:inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-1 rounded bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 hover:border-emerald-500 hover:text-emerald-500 transition-colors"
           >
             <Music size={12} />
             <span className="hidden min-[1700px]:inline">{PITCH_CLASS_NAMES[keySignature.root]} {keySignature.scale}</span>
@@ -656,7 +665,7 @@ export function TopBar() {
                 e.currentTarget.blur();
               }
             }}
-            className="w-16 bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded px-1.5 py-0.5 font-mono text-[11px] outline-none focus:border-emerald-500"
+            className="hidden min-[1600px]:block w-16 bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded px-1.5 py-0.5 font-mono text-[11px] outline-none focus:border-emerald-500"
           />
         </div>
       </div>
@@ -668,7 +677,7 @@ export function TopBar() {
         </div>
 
         {/* Panel Toggles */}
-        <div className="flex items-center bg-neutral-200 dark:bg-neutral-800 rounded-md p-1 mr-2">
+        <div className="hidden min-[1100px]:flex items-center bg-neutral-200 dark:bg-neutral-800 rounded-md p-1 mr-2">
             <button 
                 title="Toggle Piano Roll"
                 aria-label="Toggle piano roll"
