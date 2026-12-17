@@ -360,7 +360,8 @@ export function PianoRoll() {
       const keyIndex = noteKeyIndex(note);
       if (keyIndex < visibleStartRow || keyIndex > visibleEndRow) return [];
       if (start + duration < visibleStartBeat || start > visibleEndBeat) return [];
-      return [{ key: `${other.id}:${note.id}`, start, duration, keyIndex }];
+      const trackColor = other.color ?? tracks.find(track => track.id === other.trackId)?.color ?? '#94a3b8';
+      return [{ key: `${other.id}:${note.id}`, start, duration, keyIndex, color: trackColor }];
     });
   }) : [];
 
@@ -952,12 +953,14 @@ export function PianoRoll() {
              {ghostNotes.map(ghost => (
                <div
                  key={ghost.key}
-                 className="absolute rounded-sm border border-dashed border-neutral-400/50 dark:border-neutral-500/50 bg-neutral-400/15 dark:bg-neutral-400/10 pointer-events-none z-[2]"
+                 className="absolute rounded-sm border border-dashed pointer-events-none z-[2]"
                  style={{
                    left: ghost.start * pxPerBeat,
                    top: ghost.keyIndex * rowHeight + 1,
                    width: Math.max(2, ghost.duration * pxPerBeat - 1),
                    height: Math.max(2, rowHeight - 3),
+                   borderColor: `color-mix(in srgb, ${ghost.color} 70%, transparent)`,
+                   backgroundColor: `color-mix(in srgb, ${ghost.color} 20%, transparent)`,
                  }}
                />
              ))}

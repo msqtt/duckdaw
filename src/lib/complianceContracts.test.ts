@@ -116,6 +116,12 @@ describe('cross-component compliance contracts', () => {
     expect(source('../components/ui/ConfirmModal.tsx')).toContain('overlayClassName="z-[200]"');
   });
 
+  it('tints ghost notes with their source track color', () => {
+    const pianoRoll = source('../components/DAW/PianoRoll.tsx');
+    expect(pianoRoll).toContain('tracks.find(track => track.id === other.trackId)?.color');
+    expect(pianoRoll).toContain('color-mix(in srgb, ${ghost.color} 70%, transparent)');
+  });
+
   it('keeps useShallow selectors reference-stable to avoid infinite render loops', () => {
     const lanes = source('../components/DAW/AutomationLanes.tsx');
     expect(lanes).not.toContain('lanesCtx: {');
