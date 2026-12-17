@@ -100,6 +100,10 @@ describe('cross-component compliance contracts', () => {
     expect(settings).toContain('Audio &amp; Devices');
   });
 
+  it('keeps theme switching class-based', () => {
+    expect(source('../index.css')).toContain('@custom-variant dark');
+  });
+
   it('keeps useShallow selectors reference-stable to avoid infinite render loops', () => {
     const lanes = source('../components/DAW/AutomationLanes.tsx');
     expect(lanes).not.toContain('lanesCtx: {');
