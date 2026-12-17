@@ -1,73 +1,98 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useDAWStore } from '../../store/dawStore';
-import { Download, X, Film, CheckCircle2, Loader2, Music } from 'lucide-react';
+import { Download, X, CheckCircle2, Loader2 } from 'lucide-react';
 import * as Tone from 'tone';
 import { Dropdown } from '../ui/Dropdown';
 import toast from 'react-hot-toast';
-import { createExportPlan } from '../../lib/exportPlan';
+import { createExportPlan, type ExportPlan } from '../../lib/exportPlan';
 import { MixerGraph } from '../../lib/mixGraph';
 import { createInstrument } from '../../lib/instruments';
 import { buildMidiBlob } from '../../lib/midiExport';
+import { encodeWav } from '../../lib/wavEncoder';
+import JSZip from 'jszip';
 
 import { FFmpeg } from '@ffmpeg/ffmpeg';
-import { fetchFile } from '@ffmpeg/util';
-// Bundled worker URL: ffmpeg's default new URL("./worker.js", import.meta.url)
-// breaks under Vite pre-bundling and Rollup asset emission.
 import ffmpegClassWorkerURL from '@ffmpeg/ffmpeg/worker?worker&url';
 
 let ffmpeg: FFmpeg | null = null;
 
-// Simple WAV encoder for the MVP
-function audioBufferToWav(buffer: AudioBuffer) {
-  const numChannels = buffer.numberOfChannels;
-  const sampleRate = buffer.sampleRate;
-  const format = 1; // PCM
-  const bitDepth = 16;
-  
-  const result = new Float32Array(buffer.length * numChannels);
-  for (let channel = 0; channel < numChannels; channel++) {
-    const channelData = buffer.getChannelData(channel);
-    for (let i = 0; i < buffer.length; i++) {
-        result[i * numChannels + channel] = channelData[i];
+interface RenderArgs {
+  tracks: ReturnType<typeof useDAWStore.getState>['tracks'];
+  clips: ReturnType<typeof useDAWStore.getState>['clips'];
+  buses: ReturnType<typeof useDAWStore.getState>['buses'];
+  masterInserts: ReturnType<typeof useDAWStore.getState>['masterInserts'];
+  bpm: number;
+  masterVolume: number;
+  plan: ExportPlan;
+}
+
+async function renderMixedAudio(args: RenderArgs): Promise<AudioBuffer> {
+  const { tracks, clips: renderClips, buses, masterInserts, bpm, masterVolume, plan } = args;
+  const rendered = await Tone.Offline(async ({ transport, destination }) => {
+    transport.bpm.value = bpm;
+    Tone.getContext().lookAhead = 0;
+
+    const mixer = new MixerGraph(destination, { sampleRate: plan.sampleRate, bpm, isOffline: true });
+    mixer.sync({ tracks, buses, masterInserts });
+    mixer.setMasterVolume(masterVolume);
+
+    const synths = new Map<string, ReturnType<typeof createInstrument>>();
+    const players = new Map<string, Tone.Player>();
+    for (const track of tracks) {
+      if (track.type !== 'midi') continue;
+      const input = mixer.getTrackInput(track.id);
+      if (!input) continue;
+      const synth = createInstrument(track);
+      synth.connect(input);
+      synths.set(track.id, synth);
     }
-  }
 
-  const dataLength = result.length * (bitDepth / 8);
-  const bufferLength = 44 + dataLength;
-  const arrayBuffer = new ArrayBuffer(bufferLength);
-  const view = new DataView(arrayBuffer);
-
-  const writeString = (view: DataView, offset: number, string: string) => {
-    for (let i = 0; i < string.length; i++) {
-      view.setUint8(offset + i, string.charCodeAt(i));
+    const beatTime = 60 / bpm;
+    const audioClips = renderClips.filter(c => c.type === 'audio' && c.bufferUrl);
+    for (const clip of audioClips) {
+      const input = mixer.getTrackInput(clip.trackId);
+      if (input) {
+        const player = new Tone.Player({ url: clip.bufferUrl! });
+        await player.load(clip.bufferUrl!);
+        player.connect(input);
+        players.set(clip.id, player);
+      }
     }
-  };
 
-  writeString(view, 0, 'RIFF');
-  view.setUint32(4, 36 + dataLength, true);
-  writeString(view, 8, 'WAVE');
-  writeString(view, 12, 'fmt ');
-  view.setUint32(16, 16, true);
-  view.setUint16(20, format, true);
-  view.setUint16(22, numChannels, true);
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * numChannels * (bitDepth / 8), true);
-  view.setUint16(32, numChannels * (bitDepth / 8), true);
-  view.setUint16(34, bitDepth, true);
-  writeString(view, 36, 'data');
-  view.setUint32(40, dataLength, true);
+    await mixer.ready();
 
-  // Write PCM samples
-  let offset = 44;
-  for (let i = 0; i < result.length; i++) {
-    let sample = Math.max(-1, Math.min(1, result[i]));
-    sample = sample < 0 ? sample * 0x8000 : sample * 0x7FFF;
-    view.setInt16(offset, sample, true);
-    offset += 2;
-  }
+    for (const clip of renderClips) {
+      if (clip.type === 'midi' && clip.notes) {
+        const synth = synths.get(clip.trackId);
+        if (!synth) continue;
+        clip.notes.forEach(note => {
+          if (note.start >= clip.duration) return;
+          const absoluteNoteStartBeat = clip.start + note.start;
+          if (absoluteNoteStartBeat < plan.startBeat || absoluteNoteStartBeat >= plan.endBeat) return;
+          const noteStartTimeSeconds = (absoluteNoteStartBeat - plan.startBeat) * beatTime;
+          const clampedNoteDur = Math.min(note.duration, clip.duration - note.start);
+          const durationSeconds = Math.min(clampedNoteDur, plan.endBeat - absoluteNoteStartBeat) * beatTime;
+          synth.triggerAttackRelease(note.note, durationSeconds, noteStartTimeSeconds, note.velocity);
+        });
+      } else if (clip.type === 'audio' && clip.bufferUrl) {
+        const player = players.get(clip.id);
+        if (player) {
+          const relativeClipStartBeat = Math.max(0, clip.start - plan.startBeat);
+          const startTimeSeconds = relativeClipStartBeat * beatTime;
+          const offsetBeats = Math.max(0, plan.startBeat - clip.start);
+          const availableBeats = Math.min(
+            clip.duration - offsetBeats,
+            plan.endBeat - Math.max(plan.startBeat, clip.start),
+          );
+          player.start(startTimeSeconds, ((clip.offset ?? 0) + offsetBeats) * beatTime, availableBeats * beatTime);
+        }
+      }
+    }
 
-  return new Blob([view], { type: 'audio/wav' });
+    transport.start(0);
+  }, plan.durationSeconds, 2, plan.sampleRate);
+  return rendered.get();
 }
 
 export function ExportModal() {
@@ -88,13 +113,21 @@ export function ExportModal() {
     projectName: state.projectName,
   })));
   const activeClips = clips.filter(clip => clip.arrangementId === activeArrangementId);
-  
+
   const [format, setFormat] = useState('wav');
   const [sampleRate, setSampleRate] = useState('44100');
   const [region, setRegion] = useState('full');
-  
+  const [bitDepth, setBitDepth] = useState('16');
+  const [dither, setDither] = useState(false);
+  const [normalize, setNormalize] = useState(false);
+  const [tailSeconds, setTailSeconds] = useState('2');
+  const [preRollSeconds, setPreRollSeconds] = useState('0');
+  const [bitrate, setBitrate] = useState('192');
+  const [stems, setStems] = useState(false);
+
   const [status, setStatus] = useState<'idle' | 'rendering' | 'encoding' | 'done'>('idle');
   const [progress, setProgress] = useState(0);
+  const exportTokenRef = useRef(0);
 
   useEffect(() => {
     if (!exportModalOpen) return;
@@ -111,167 +144,168 @@ export function ExportModal() {
 
   if (!exportModalOpen) return null;
 
-  // Calculate project details
   const lastClipEnd = activeClips.reduce((max, clip) => Math.max(max, clip.start + clip.duration), 0);
   const totalDurationSeconds = lastClipEnd / (bpm / 60);
-  
-  const handleExport = async () => {
-    setStatus('rendering');
+  const cancelled = (token: number) => exportTokenRef.current !== token;
+
+  const cancelExport = () => {
+    exportTokenRef.current += 1;
+    if (ffmpeg) {
+      ffmpeg.terminate();
+      ffmpeg = null;
+    }
+    setStatus('idle');
     setProgress(0);
+  };
+
+  const downloadBlob = (blob: Blob, extension: string) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const safeName = (projectName || 'project').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '_') || 'project';
+    a.download = `${safeName}.${extension}`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const encodeWithFfmpeg = async (wavBlob: Blob, token: number): Promise<Blob> => {
+    if (!ffmpeg) {
+      const instance = new FFmpeg();
+      instance.on('progress', ({ progress: p }) => {
+        if (!cancelled(token)) setProgress(60 + Math.min(38, Math.round(p * 38)));
+      });
+      try {
+        await Promise.race([
+          instance.load({
+            classWorkerURL: ffmpegClassWorkerURL,
+            coreURL: 'https://unpkg.com/@ffmpeg/core@0.12.6/dist/esm/ffmpeg-core.js',
+            wasmURL: 'https://unpkg.com/@ffmpeg/core@0.12.6/dist/esm/ffmpeg-core.wasm',
+          }),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('FFmpeg core load timed out. MP3/OGG export needs network access; use WAV instead.')), 60_000)),
+        ]);
+      } catch (error) {
+        instance.terminate();
+        throw error;
+      }
+      ffmpeg = instance;
+    }
+    const inputName = 'input.wav';
+    const outputName = `output.${format}`;
+    const wavData = new Uint8Array(await wavBlob.arrayBuffer());
+    await ffmpeg.writeFile(inputName, wavData);
+    const codecArgs = format === 'mp3'
+      ? ['-b:a', `${bitrate}k`]
+      : ['-c:a', 'libvorbis', '-b:a', `${bitrate}k`];
+    await ffmpeg.exec(['-y', '-i', inputName, ...codecArgs, outputName]);
+    const outputData = await ffmpeg.readFile(outputName);
+    return new Blob([outputData as Uint8Array], { type: `audio/${format}` });
+  };
+
+  const handleExport = async () => {
+    const token = ++exportTokenRef.current;
+    setStatus('rendering');
+    setProgress(5);
+    const transportWasRunning = Tone.Transport.state === 'started';
+    if (transportWasRunning) Tone.Transport.pause();
 
     try {
-        const downloadBlob = (blob: Blob) => {
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            const safeName = (projectName || 'project').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '_') || 'project';
-            a.download = `${safeName}.${format === 'midi' ? 'mid' : format}`;
-            a.click();
-            URL.revokeObjectURL(url);
-        };
-
-        if (format === 'midi') {
-            downloadBlob(buildMidiBlob({ projectName, bpm, timeSignature, tracks, clips: activeClips, activeArrangementId }));
-            setProgress(100);
-            setStatus('done');
-            return;
-        }
-
-        const plan = createExportPlan({
-          clips: activeClips,
-          bpm,
-          region: region as 'full' | 'selection',
-          loopStart,
-          loopEnd,
-          sampleRate: Number(sampleRate),
-        });
-        const renderClips = activeClips.filter(clip =>
-          clip.start < plan.endBeat && clip.start + clip.duration > plan.startBeat
-        );
-
-        // Tone.Destination / Tone.Transport are singletons bound to the live
-        // context; inside Offline we must use the offline context's own nodes.
-        // The same MixerGraph builds the live mix, so topology/params match exactly.
-        const renderedToneBuffer = await Tone.Offline(async ({ transport, destination }) => {
-             transport.bpm.value = bpm;
-             Tone.getContext().lookAhead = 0;
-
-             const mixer = new MixerGraph(destination, { sampleRate: plan.sampleRate, bpm, isOffline: true });
-             mixer.sync({ tracks, buses, masterInserts });
-             mixer.setMasterVolume(masterVolume);
-
-             const synths = new Map();
-             const players = new Map();
-
-             for (const track of tracks) {
-                 if (track.type !== 'midi') continue;
-                 const input = mixer.getTrackInput(track.id);
-                 if (!input) continue;
-                 const synth = createInstrument(track);
-                 synth.connect(input);
-                 synths.set(track.id, synth);
-             }
-
-             const beatTime = 60 / bpm;
-
-             // Pre-load audio buffers for audio tracks (no lazy node creation:
-             // Tone.Offline restores the live context before rendering).
-             const audioClips = renderClips.filter(c => c.type === 'audio' && c.bufferUrl);
-             for (const clip of audioClips) {
-                 const input = mixer.getTrackInput(clip.trackId);
-                 if (input) {
-                     const player = new Tone.Player({ url: clip.bufferUrl! });
-                     await player.load(clip.bufferUrl!);
-                     player.connect(input);
-                     players.set(clip.id, player);
-                 }
-             }
-
-             await mixer.ready();
-
-             for (const clip of renderClips) {
-                 const relativeClipStartBeat = Math.max(0, clip.start - plan.startBeat);
-                 const startTimeSeconds = relativeClipStartBeat * beatTime;
-                 
-                 if (clip.type === 'midi' && clip.notes) {
-                     const synth = synths.get(clip.trackId);
-                     if (!synth) continue;
-                     
-                     clip.notes.forEach(note => {
-                         if (note.start >= clip.duration) return;
-                         const absoluteNoteStartBeat = clip.start + note.start;
-                         if (absoluteNoteStartBeat < plan.startBeat || absoluteNoteStartBeat >= plan.endBeat) return;
-                         const noteStartTimeSeconds = (absoluteNoteStartBeat - plan.startBeat) * beatTime;
-                         const clampedNoteDur = Math.min(note.duration, clip.duration - note.start);
-                         const durationSeconds = Math.min(clampedNoteDur, plan.endBeat - absoluteNoteStartBeat) * beatTime;
-                         synth.triggerAttackRelease(note.note, durationSeconds, noteStartTimeSeconds, note.velocity);
-                     });
-                 } else if (clip.type === 'audio' && clip.bufferUrl) {
-                     const player = players.get(clip.id);
-                     if (player) {
-                         const offsetBeats = Math.max(0, plan.startBeat - clip.start);
-                         const availableBeats = Math.min(
-                           clip.duration - offsetBeats,
-                           plan.endBeat - Math.max(plan.startBeat, clip.start),
-                         );
-                         player.start(startTimeSeconds, ((clip.offset ?? 0) + offsetBeats) * beatTime, availableBeats * beatTime);
-                     }
-                 }
-             }
-             
-             transport.start(0);
-        }, plan.durationSeconds, 2, plan.sampleRate);
-
-        setStatus('encoding');
-
-        const audioBuffer = renderedToneBuffer.get();
-        let finalBlob = audioBufferToWav(audioBuffer);
-
-        if (format !== 'wav') {
-            if (!ffmpeg) {
-                const instance = new FFmpeg();
-                instance.on('progress', ({ progress: p }) => {
-                    setProgress(Math.min(100, Math.round(p * 100)));
-                });
-                try {
-                    // The core is fetched from a CDN; surface network failures
-                    // instead of hanging on "encoding 0%" forever.
-                    await Promise.race([
-                        instance.load({
-                            classWorkerURL: ffmpegClassWorkerURL,
-                            // ESM build: the class worker is a module worker, so the
-                            // UMD core (no default export) fails to import.
-                            coreURL: 'https://unpkg.com/@ffmpeg/core@0.12.6/dist/esm/ffmpeg-core.js',
-                            wasmURL: 'https://unpkg.com/@ffmpeg/core@0.12.6/dist/esm/ffmpeg-core.wasm',
-                        }),
-                        new Promise((_, reject) => setTimeout(() => reject(new Error('FFmpeg core load timed out. MP3/OGG export needs network access; use WAV instead.')), 60_000)),
-                    ]);
-                } catch (error) {
-                    instance.terminate();
-                    throw error;
-                }
-                ffmpeg = instance;
-            }
-
-            const inputName = 'input.wav';
-            const outputName = `output.${format}`;
-            
-            const wavData = new Uint8Array(await finalBlob.arrayBuffer());
-            await ffmpeg.writeFile(inputName, wavData);
-            
-            await ffmpeg.exec(['-i', inputName, outputName]);
-            
-            const outputData = await ffmpeg.readFile(outputName);
-            finalBlob = new Blob([outputData], { type: `audio/${format}` });
-        } else {
-            setProgress(100);
-        }
-
-        downloadBlob(finalBlob);
+      if (format === 'midi') {
+        downloadBlob(buildMidiBlob({ projectName, bpm, timeSignature, tracks, clips: activeClips, activeArrangementId }), 'mid');
+        setProgress(100);
         setStatus('done');
+        return;
+      }
+
+      const danglingAudio = activeClips.filter(clip => clip.type === 'audio' && !clip.bufferUrl);
+      if (danglingAudio.length > 0) throw new Error(`Missing audio samples for ${danglingAudio.length} clip(s)`);
+
+      const plan = createExportPlan({
+        clips: activeClips,
+        bpm,
+        region: region as 'full' | 'selection',
+        loopStart,
+        loopEnd,
+        sampleRate: Number(sampleRate),
+        tailSeconds: Number(tailSeconds) || 0,
+        preRollSeconds: Number(preRollSeconds) || 0,
+      });
+      const renderClips = activeClips.filter(clip =>
+        clip.start < plan.endBeat && clip.start + clip.duration > plan.startBeat
+      );
+
+      if (stems && format === 'wav') {
+        const zip = new JSZip();
+        const renderTracks = tracks.filter(t => renderClips.some(c => c.trackId === t.id));
+        if (renderTracks.length === 0) throw new Error('No tracks with clips to export as stems');
+        for (let i = 0; i < renderTracks.length; i++) {
+          if (cancelled(token)) return;
+          const track = renderTracks[i];
+          const trackClips = renderClips.filter(c => c.trackId === track.id);
+          const rendered = await renderMixedAudio({
+            tracks: [track],
+            clips: trackClips,
+            buses,
+            masterInserts: [],
+            bpm,
+            masterVolume: 1,
+            plan,
+          });
+          if (cancelled(token)) return;
+          const wav = encodeWav(rendered, {
+            bitDepth: Number(bitDepth) as 16 | 24 | 32,
+            dither,
+            normalize,
+          });
+          const safeTrackName = (track.name || `track-${i + 1}`).replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '_') || `track-${i + 1}`;
+          zip.file(`${safeTrackName}.wav`, await wav.arrayBuffer());
+          setProgress(Math.round(((i + 1) / renderTracks.length) * 90));
+        }
+        const zipBlob = await zip.generateAsync({ type: 'blob' });
+        if (cancelled(token)) return;
+        downloadBlob(zipBlob, 'stems.zip');
+        setProgress(100);
+        setStatus('done');
+        return;
+      }
+
+      setProgress(15);
+      const audioBuffer = await renderMixedAudio({
+        tracks,
+        clips: renderClips,
+        buses,
+        masterInserts,
+        bpm,
+        masterVolume,
+        plan,
+      });
+      if (cancelled(token)) return;
+      setStatus('encoding');
+      setProgress(55);
+
+      let finalBlob: Blob;
+      if (format === 'wav') {
+        finalBlob = encodeWav(audioBuffer, {
+          bitDepth: Number(bitDepth) as 16 | 24 | 32,
+          dither,
+          normalize,
+        });
+        setProgress(100);
+      } else {
+        const baseWav = encodeWav(audioBuffer, { bitDepth: 16, normalize });
+        finalBlob = await encodeWithFfmpeg(baseWav, token);
+        if (cancelled(token)) return;
+        setProgress(100);
+      }
+
+      downloadBlob(finalBlob, format);
+      setStatus('done');
     } catch (error) {
-        setStatus('idle');
-        toast.error(`Export failed: ${error instanceof Error ? error.message : String(error)}`);
+      if (cancelled(token)) return;
+      setStatus('idle');
+      setProgress(0);
+      toast.error(`Export failed: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      if (transportWasRunning && !cancelled(token)) Tone.Transport.start();
     }
   };
 
@@ -286,9 +320,8 @@ export function ExportModal() {
         }
       }}
     >
-      <div role="dialog" aria-modal="true" aria-labelledby={titleId} className="bg-neutral-50 dark:bg-neutral-900 w-full max-w-xl rounded-xl shadow-2xl border border-neutral-200 dark:border-neutral-800 overflow-hidden flex flex-col">
-        {/* Header */}
-        <div className="h-14 flex items-center justify-between px-6 border-b border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-950">
+      <div role="dialog" aria-modal="true" aria-labelledby={titleId} className="bg-neutral-50 dark:bg-neutral-900 w-full max-w-2xl max-h-[90vh] overflow-y-auto custom-scrollbar rounded-xl shadow-2xl border border-neutral-200 dark:border-neutral-800 flex flex-col">
+        <div className="h-14 flex items-center justify-between px-6 border-b border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 sticky top-0 z-10">
           <div className="flex items-center gap-3">
             <div className="w-8 h-8 rounded-lg bg-emerald-500/10 flex items-center justify-center text-emerald-600 dark:text-emerald-400">
               <Download size={18} />
@@ -305,9 +338,7 @@ export function ExportModal() {
           </button>
         </div>
 
-        {/* Content */}
-        <div className="p-6 flex flex-col gap-8">
-            
+        <div className="p-6 flex flex-col gap-6">
             <div className="grid grid-cols-2 gap-6">
                 <div className="flex flex-col gap-4">
                     <div className="space-y-1.5">
@@ -344,6 +375,44 @@ export function ExportModal() {
                             triggerClassName="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-md h-10 px-3 flex items-center justify-between text-sm text-neutral-800 dark:text-neutral-200 outline-none hover:border-emerald-500 transition-colors cursor-pointer"
                         />
                     </div>
+
+                    {format === 'wav' && (
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-bold text-neutral-500 uppercase">Bit Depth</label>
+                        <Dropdown
+                          options={[
+                            { value: '16', label: '16-bit PCM' },
+                            { value: '24', label: '24-bit PCM' },
+                            { value: '32', label: '32-bit Float' },
+                          ]}
+                          value={bitDepth}
+                          onChange={v => setBitDepth(v as string)}
+                          disabled={status !== 'idle'}
+                          className="w-full"
+                          align="left"
+                          triggerClassName="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-md h-10 px-3 flex items-center justify-between text-sm text-neutral-800 dark:text-neutral-200 outline-none hover:border-emerald-500 transition-colors cursor-pointer"
+                        />
+                      </div>
+                    )}
+
+                    {(format === 'mp3' || format === 'ogg') && (
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-bold text-neutral-500 uppercase">Bitrate</label>
+                        <Dropdown
+                          options={[
+                            { value: '128', label: '128 kbps' },
+                            { value: '192', label: '192 kbps' },
+                            { value: '320', label: '320 kbps' },
+                          ]}
+                          value={bitrate}
+                          onChange={v => setBitrate(v as string)}
+                          disabled={status !== 'idle'}
+                          className="w-full"
+                          align="left"
+                          triggerClassName="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-md h-10 px-3 flex items-center justify-between text-sm text-neutral-800 dark:text-neutral-200 outline-none hover:border-emerald-500 transition-colors cursor-pointer"
+                        />
+                      </div>
+                    )}
                 </div>
 
                 <div className="flex flex-col gap-4">
@@ -362,12 +431,43 @@ export function ExportModal() {
                             triggerClassName="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-md h-10 px-3 flex items-center justify-between text-sm text-neutral-800 dark:text-neutral-200 outline-none hover:border-emerald-500 transition-colors cursor-pointer"
                         />
                     </div>
-                    
-                    <div className="h-full bg-neutral-100 dark:bg-neutral-800/50 rounded-md border border-neutral-200 dark:border-neutral-700 p-4 flex flex-col justify-center">
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-bold text-neutral-500 uppercase" htmlFor="export-tail">Tail (s)</label>
+                        <input
+                          id="export-tail"
+                          type="number"
+                          min={0}
+                          max={30}
+                          step={0.5}
+                          value={tailSeconds}
+                          onChange={e => setTailSeconds(e.target.value)}
+                          disabled={status !== 'idle' || format === 'midi'}
+                          className="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-md h-10 px-3 text-sm text-neutral-800 dark:text-neutral-200 outline-none focus:border-emerald-500"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-bold text-neutral-500 uppercase" htmlFor="export-preroll">Pre-roll (s)</label>
+                        <input
+                          id="export-preroll"
+                          type="number"
+                          min={0}
+                          max={30}
+                          step={0.5}
+                          value={preRollSeconds}
+                          onChange={e => setPreRollSeconds(e.target.value)}
+                          disabled={status !== 'idle' || format === 'midi'}
+                          className="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-md h-10 px-3 text-sm text-neutral-800 dark:text-neutral-200 outline-none focus:border-emerald-500"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="bg-neutral-100 dark:bg-neutral-800/50 rounded-md border border-neutral-200 dark:border-neutral-700 p-4 flex flex-col justify-center">
                          <div className="text-xs font-bold text-neutral-500 uppercase mb-2">Project Stats</div>
                          <div className="flex justify-between items-center text-sm mb-1">
                              <span className="text-neutral-600 dark:text-neutral-400">Total Length</span>
-                             <span className="font-mono text-neutral-900 dark:text-neutral-100">{totalDurationSeconds.toFixed(2)}s</span>
+                             <span className="font-mono text-neutral-900 dark:text-neutral-100">{(totalDurationSeconds + (Number(tailSeconds) || 0)).toFixed(2)}s</span>
                          </div>
                          <div className="flex justify-between items-center text-sm mb-1">
                              <span className="text-neutral-600 dark:text-neutral-400">Active Tracks</span>
@@ -375,14 +475,35 @@ export function ExportModal() {
                          </div>
                          <div className="flex justify-between items-center text-sm">
                              <span className="text-neutral-600 dark:text-neutral-400">Total Clips</span>
-                             <span className="font-mono text-neutral-900 dark:text-neutral-100">{clips.length}</span>
+                             <span className="font-mono text-neutral-900 dark:text-neutral-100">{activeClips.length}</span>
                          </div>
                     </div>
                 </div>
             </div>
 
+            {format !== 'midi' && (
+              <div className="flex flex-wrap items-center gap-5 text-sm text-neutral-700 dark:text-neutral-300">
+                {format === 'wav' && (
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input type="checkbox" checked={dither} disabled={status !== 'idle' || bitDepth === '32'} onChange={e => setDither(e.target.checked)} className="accent-emerald-500" />
+                    TPDF Dither
+                  </label>
+                )}
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={normalize} disabled={status !== 'idle'} onChange={e => setNormalize(e.target.checked)} className="accent-emerald-500" />
+                  Normalize peak
+                </label>
+                {format === 'wav' && (
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input type="checkbox" checked={stems} disabled={status !== 'idle'} onChange={e => setStems(e.target.checked)} className="accent-emerald-500" />
+                    Export stems (ZIP of per-track WAVs)
+                  </label>
+                )}
+              </div>
+            )}
+
             {/* Progress / Actions */}
-            <div className="pt-6 border-t border-neutral-200 dark:border-neutral-800">
+            <div className="pt-4 border-t border-neutral-200 dark:border-neutral-800">
                 {status === 'idle' ? (
                     <div className="flex justify-end gap-3">
                         <button 
@@ -402,8 +523,7 @@ export function ExportModal() {
                     <div className="flex flex-col gap-4">
                         <div className="flex items-center justify-between text-sm">
                             <span className="font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-widest flex items-center gap-2">
-                                {status === 'rendering' && <Loader2 size={16} className="animate-spin" />}
-                                {status === 'encoding' && <Loader2 size={16} className="animate-spin" />}
+                                {(status === 'rendering' || status === 'encoding') && <Loader2 size={16} className="animate-spin" />}
                                 {status === 'done' && <CheckCircle2 size={16} />}
                                 {status}
                             </span>
@@ -411,10 +531,20 @@ export function ExportModal() {
                         </div>
                         <div className="h-2 bg-neutral-200 dark:bg-neutral-800 rounded-full overflow-hidden">
                             <div
-                                className={`h-full bg-emerald-500 ${status === 'rendering' ? 'w-full animate-pulse' : 'transition-all duration-300 ease-out'}`}
-                                style={status === 'rendering' ? undefined : { width: `${progress}%` }}
+                                className={`h-full bg-emerald-500 ${status === 'rendering' ? 'animate-pulse' : 'transition-all duration-300 ease-out'}`}
+                                style={status === 'rendering' ? { width: `${Math.max(10, progress)}%` } : { width: `${progress}%` }}
                             />
                         </div>
+                        {(status === 'rendering' || status === 'encoding') && (
+                          <div className="flex justify-end">
+                            <button
+                              onClick={cancelExport}
+                              className="px-4 h-9 rounded-md text-sm font-semibold bg-neutral-200 dark:bg-neutral-800 hover:bg-neutral-300 dark:hover:bg-neutral-700 text-neutral-900 dark:text-white transition-colors"
+                            >
+                              Cancel export
+                            </button>
+                          </div>
+                        )}
                         {status === 'done' && (
                              <div className="flex justify-end mt-2">
                                 <button 
@@ -428,7 +558,6 @@ export function ExportModal() {
                     </div>
                 )}
             </div>
-
         </div>
       </div>
     </div>

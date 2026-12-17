@@ -7,6 +7,8 @@ export interface ExportPlanInput {
   loopStart: number;
   loopEnd: number;
   sampleRate: number;
+  tailSeconds?: number;
+  preRollSeconds?: number;
 }
 
 export interface ExportPlan {
@@ -21,6 +23,8 @@ export function createExportPlan(input: ExportPlanInput): ExportPlan {
     throw new Error('Unsupported export sample rate');
   }
 
+  const tailSeconds = Math.max(0, input.tailSeconds ?? 0);
+  const preRollSeconds = Math.max(0, input.preRollSeconds ?? 0);
   let startBeat = 0;
   let endBeat: number;
   if (input.region === 'selection') {
@@ -31,11 +35,12 @@ export function createExportPlan(input: ExportPlanInput): ExportPlan {
     if (input.clips.length === 0) throw new Error('Cannot export an empty project');
     endBeat = Math.max(...input.clips.map(clip => clip.start + clip.duration));
   }
+  startBeat = Math.max(0, startBeat - beatsToSeconds(preRollSeconds, input.bpm));
 
   return {
     startBeat,
     endBeat,
-    durationSeconds: beatsToSeconds(endBeat - startBeat, input.bpm),
+    durationSeconds: beatsToSeconds(endBeat - startBeat, input.bpm) + tailSeconds,
     sampleRate: input.sampleRate,
   };
 }
