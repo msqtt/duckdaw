@@ -1,4 +1,5 @@
 import * as Tone from 'tone';
+import { clipLoopLength, expandClipNotes } from './clipEdits';
 import { AutomationLane, Bus, Clip, EffectInstanceData, Track } from '../store/dawStore';
 import { beatsToTransportPosition, type TimeSignature } from './time';
 import { MicRecorder } from './recorder';
@@ -307,7 +308,7 @@ class AudioEngine {
       // reference, so skip serialization entirely unless the clip or transport changed.
       if (!transportChanged && this.clipRefs.get(clip.id) === clip && this.clipSignatures.has(clip.id)) return;
 
-      const signature = JSON.stringify([clip.start, clip.duration, clip.trackId, clip.type, clip.bufferUrl, clip.offset, clip.notes, transportKey]);
+      const signature = JSON.stringify([clip.start, clip.duration, clip.trackId, clip.type, clip.bufferUrl, clip.offset, clip.notes, clip.originalDuration, clip.fadeIn, clip.fadeOut, clip.gain, clip.loop, clip.loopLength, clip.reverse, clip.stretchRatio, clip.pitchSemitones, transportKey]);
       if (this.clipSignatures.get(clip.id) === signature) {
         this.clipRefs.set(clip.id, clip);
         return;
@@ -323,17 +324,12 @@ class AudioEngine {
       if (clip.type === 'midi' && clip.notes) {
         if (!this.synths.has(clip.trackId)) return;
 
-        const events = clip.notes
-          .filter(n => n.start < clip.duration)
-          .map(note => {
-            const clampedDur = Math.min(note.duration, clip.duration - note.start);
-            return {
-              time: `0:${note.start}`,
-              note: note.note,
-              duration: `0:${clampedDur}`,
-              velocity: note.velocity
-            };
-          });
+        const events = expandClipNotes(clip).map(note => ({
+          time: `0:${note.start}`,
+          note: note.note,
+          duration: `0:${note.duration}`,
+          velocity: note.velocity,
+        }));
 
         const trackId = clip.trackId;
         const part = new Tone.Part((time, value) => {
@@ -354,12 +350,38 @@ class AudioEngine {
           if (!input) return;
 
           try {
-             const offsetSeconds = (clip.offset ?? 0) * 60 / bpm;
+             const secondsPerBeat = 60 / bpm;
+             const loopLength = clipLoopLength(clip);
+             const sourceDuration = clip.originalDuration ?? clip.duration;
+             const sourceOffset = clip.offset ?? 0;
+             const reverse = !!clip.reverse;
+             const loop = !!clip.loop;
+             const sourceDurationSeconds = sourceDuration * secondsPerBeat;
+             const loopSeconds = loopLength * secondsPerBeat;
+             const loopStartSeconds = reverse
+                 ? Math.max(0, sourceDurationSeconds - (sourceOffset * secondsPerBeat + loopSeconds))
+                 : sourceOffset * secondsPerBeat;
+             const loopEndSeconds = Math.min(sourceDurationSeconds, loopStartSeconds + loopSeconds);
+             const playOffsetSeconds = loop
+                 ? loopStartSeconds
+                 : reverse
+                     ? Math.max(0, sourceDurationSeconds - (sourceOffset + clip.duration) * secondsPerBeat)
+                     : sourceOffset * secondsPerBeat;
+             const rate = (clip.pitchSemitones ? Math.pow(2, clip.pitchSemitones / 12) : 1)
+                 / (clip.stretchRatio && clip.stretchRatio > 0 ? clip.stretchRatio : 1);
              const player = new Tone.Player({
                  url: clip.bufferUrl,
+                 loop,
+                 loopStart: loopStartSeconds,
+                 loopEnd: loop ? loopEndSeconds : undefined,
+                 reverse,
+                 fadeIn: Math.max(0, clip.fadeIn ?? 0) * secondsPerBeat,
+                 fadeOut: Math.max(0, clip.fadeOut ?? 0) * secondsPerBeat,
+                 playbackRate: rate,
+                 volume: clip.gain ?? 0,
                  onload: () => {
                     if (player.disposed || this.audioPlayers.get(clip.id) !== player) return;
-                    player.sync().start(startTime, offsetSeconds, `0:${clip.duration}:0`);
+                    player.sync().start(startTime, playOffsetSeconds, `0:${clip.duration}:0`);
                  }
              }).connect(input);
              this.audioPlayers.set(clip.id, player);

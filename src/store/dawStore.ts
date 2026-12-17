@@ -1,5 +1,6 @@
 import { createStore } from 'zustand/vanilla';
-import { resolveSnapBeats, type SnapMode } from '../lib/time';
+import { resolveSnapBeats, beatsPerBar, type SnapMode } from '../lib/time';
+import { splitClipAt, cropClipToRange, glueClipList, quantizeClipStart } from '../lib/clipEdits';
 import { useStore } from 'zustand';
 import { temporal } from 'zundo';
 
@@ -30,6 +31,14 @@ export interface Clip {
   offset?: number; // for audio: playback offset into the buffer, in beats (left trim)
   mimeType?: string; // original audio MIME for package restoration
   color?: string; // override track color
+  fadeIn?: number; // beats
+  fadeOut?: number; // beats
+  gain?: number; // dB
+  loop?: boolean; // repeat source region across clip duration
+  loopLength?: number; // beats
+  reverse?: boolean;
+  stretchRatio?: number;
+  pitchSemitones?: number;
 }
 
 export interface EnvConfig {
@@ -231,6 +240,15 @@ export interface DAWState extends PersistedProjectState {
   setTrackOutput: (trackId: string, outputBus: string) => void;
   setBusOutput: (busId: string, outputBus: string) => void;
   updateClip: (id: string, updates: Partial<Clip>) => void;
+  splitClipsAt: (beat: number, clipIds?: string[]) => void;
+  cropClipsToRange: (rangeStart: number, rangeEnd: number, clipIds?: string[]) => void;
+  glueClips: (clipIds?: string[]) => void;
+  reverseClips: (clipIds?: string[]) => void;
+  setClipGain: (gainDb: number, clipIds?: string[]) => void;
+  normalizeClips: (clipIds?: string[]) => void;
+  quantizeClips: (grid: number, clipIds?: string[]) => void;
+  alignClipsToBeat: (beat: number, clipIds?: string[]) => void;
+  autoCrossfadeClips: (clipIds?: string[]) => void;
   addNote: (clipId: string, note: Note) => void;
   addNotes: (clipId: string, notes: Note[]) => void;
   pasteNotes: (clipId: string, notes: Note[]) => void;
@@ -722,12 +740,13 @@ export const dawStore = createStore<DAWState>()(
       addClip: (trackId, start, bufferUrl, duration, mimeType) => set((state) => {
         const track = state.tracks.find(t => t.id === trackId);
         if (!track) return state;
+        const newDuration = duration || beatsPerBar(state.timeSignature);
         const newClip: Clip = {
           id: generateId(),
           trackId,
           arrangementId: state.activeArrangementId ?? state.arrangements[0]?.id ?? 'main',
           start,
-          duration: duration || 16,
+          duration: newDuration,
           originalDuration: duration,
           type: track.type,
           notes: [],
@@ -930,9 +949,164 @@ export const dawStore = createStore<DAWState>()(
         if (clamped.start != null) clamped.start = Math.max(0, clamped.start);
         if (clamped.duration != null) clamped.duration = Math.max(0.015625, clamped.duration);
         if (clamped.offset != null) clamped.offset = Math.max(0, clamped.offset);
+        if (clamped.fadeIn != null) clamped.fadeIn = Math.max(0, clamped.fadeIn);
+        if (clamped.fadeOut != null) clamped.fadeOut = Math.max(0, clamped.fadeOut);
+        if (clamped.gain != null) clamped.gain = Math.max(-60, Math.min(24, clamped.gain));
+        if (clamped.loopLength != null) clamped.loopLength = Math.max(0.015625, clamped.loopLength);
+        if (clamped.stretchRatio != null) clamped.stretchRatio = Math.max(0.25, Math.min(4, clamped.stretchRatio));
+        if (clamped.pitchSemitones != null) clamped.pitchSemitones = Math.max(-24, Math.min(24, clamped.pitchSemitones));
         return {
           clips: state.clips.map(candidate => candidate.id === id ? { ...candidate, ...clamped } : candidate),
           isDirty: true
+        };
+      }),
+      splitClipsAt: (beat, clipIds) => set((state) => {
+        const targetIds = clipIds ?? state.selectedClipIds;
+        if (targetIds.length === 0) return state;
+        const idSet = new Set(targetIds);
+        const nextClips: Clip[] = [];
+        const newSelected: string[] = [];
+        let changed = false;
+        for (const clip of state.clips) {
+          if (!idSet.has(clip.id)) { nextClips.push(clip); continue; }
+          const result = splitClipAt(clip, beat, generateId);
+          if (!result) { nextClips.push(clip); continue; }
+          changed = true;
+          nextClips.push(result.left, result.right);
+          newSelected.push(result.left.id, result.right.id);
+        }
+        if (!changed) return state;
+        return { clips: nextClips, selectedClipIds: newSelected, isDirty: true };
+      }),
+      cropClipsToRange: (rangeStart, rangeEnd, clipIds) => set((state) => {
+        const targetIds = clipIds ?? state.selectedClipIds;
+        if (targetIds.length === 0) return state;
+        const idSet = new Set(targetIds);
+        let changed = false;
+        const nextClips: Clip[] = [];
+        for (const clip of state.clips) {
+          if (!idSet.has(clip.id)) { nextClips.push(clip); continue; }
+          const cropped = cropClipToRange(clip, rangeStart, rangeEnd);
+          if (!cropped) { nextClips.push(clip); continue; }
+          if (cropped.start !== clip.start || cropped.duration !== clip.duration || cropped.offset !== clip.offset) changed = true;
+          nextClips.push(cropped);
+        }
+        if (!changed) return state;
+        return { clips: nextClips, isDirty: true };
+      }),
+      glueClips: (clipIds) => set((state) => {
+        const targetIds = clipIds ?? state.selectedClipIds;
+        if (targetIds.length < 2) return state;
+        const idSet = new Set(targetIds);
+        const selected = state.clips.filter(clip => idSet.has(clip.id));
+        const groups = new Map<string, Clip[]>();
+        for (const clip of selected) {
+          const key = `${clip.arrangementId}:${clip.trackId}:${clip.type}`;
+          const list = groups.get(key);
+          if (list) list.push(clip); else groups.set(key, [clip]);
+        }
+        const consumed = new Set<string>();
+        const additions: Clip[] = [];
+        for (const group of groups.values()) {
+          if (group.length < 2) continue;
+          const glued = glueClipList(group, generateId);
+          if (!glued) continue;
+          group.forEach(clip => consumed.add(clip.id));
+          additions.push(glued);
+        }
+        if (additions.length === 0) return state;
+        return {
+          clips: [...state.clips.filter(clip => !consumed.has(clip.id)), ...additions],
+          selectedClipIds: additions.map(clip => clip.id),
+          isDirty: true,
+        };
+      }),
+      reverseClips: (clipIds) => set((state) => {
+        const targetIds = new Set(clipIds ?? state.selectedClipIds);
+        if (targetIds.size === 0) return state;
+        return {
+          clips: state.clips.map(clip => targetIds.has(clip.id) ? { ...clip, reverse: !clip.reverse } : clip),
+          isDirty: true,
+        };
+      }),
+      setClipGain: (gainDb, clipIds) => set((state) => {
+        const targetIds = new Set(clipIds ?? state.selectedClipIds);
+        if (targetIds.size === 0) return state;
+        const gain = Math.max(-60, Math.min(24, gainDb));
+        return {
+          clips: state.clips.map(clip => targetIds.has(clip.id) ? { ...clip, gain } : clip),
+          isDirty: true,
+        };
+      }),
+      normalizeClips: (clipIds) => set((state) => {
+        const targetIds = new Set(clipIds ?? state.selectedClipIds);
+        if (targetIds.size === 0) return state;
+        let changed = false;
+        const clips = state.clips.map(clip => {
+          if (!targetIds.has(clip.id) || clip.type !== 'midi' || !clip.notes?.length) return clip;
+          const peak = Math.max(...clip.notes.map(note => note.velocity));
+          if (peak <= 0.0001) return clip;
+          const scale = 0.9 / peak;
+          changed = true;
+          return {
+            ...clip,
+            gain: 0,
+            notes: clip.notes.map(note => ({ ...note, velocity: Math.max(0, Math.min(1, note.velocity * scale)) })),
+          };
+        });
+        if (!changed) return state;
+        return { clips, isDirty: true };
+      }),
+      quantizeClips: (grid, clipIds) => set((state) => {
+        const targetIds = new Set(clipIds ?? state.selectedClipIds);
+        if (targetIds.size === 0 || grid <= 0) return state;
+        return {
+          clips: state.clips.map(clip => targetIds.has(clip.id)
+            ? { ...clip, start: quantizeClipStart(clip.start, grid) }
+            : clip),
+          isDirty: true,
+        };
+      }),
+      alignClipsToBeat: (beat, clipIds) => set((state) => {
+        const targetIds = new Set(clipIds ?? state.selectedClipIds);
+        if (targetIds.size === 0) return state;
+        const start = Math.max(0, beat);
+        return {
+          clips: state.clips.map(clip => targetIds.has(clip.id) ? { ...clip, start } : clip),
+          isDirty: true,
+        };
+      }),
+      autoCrossfadeClips: (clipIds) => set((state) => {
+        const targetIds = new Set(clipIds ?? state.selectedClipIds);
+        if (targetIds.size === 0) return state;
+        const groups = new Map<string, Clip[]>();
+        for (const clip of state.clips) {
+          if (!targetIds.has(clip.id) || clip.type !== 'audio') continue;
+          const key = `${clip.arrangementId}:${clip.trackId}`;
+          const list = groups.get(key);
+          if (list) list.push(clip); else groups.set(key, [clip]);
+        }
+        const fades = new Map<string, { fadeIn?: number; fadeOut?: number }>();
+        for (const group of groups.values()) {
+          const sorted = [...group].sort((a, b) => a.start - b.start);
+          for (let i = 0; i < sorted.length - 1; i++) {
+            const prev = sorted[i];
+            const next = sorted[i + 1];
+            const overlap = prev.start + prev.duration - next.start;
+            if (overlap <= 0.015625) continue;
+            const prevFade = Math.max(prev.fadeOut ?? 0, Math.min(overlap, prev.duration));
+            const nextFade = Math.max(next.fadeIn ?? 0, Math.min(overlap, next.duration));
+            fades.set(prev.id, { ...fades.get(prev.id), fadeOut: prevFade });
+            fades.set(next.id, { ...fades.get(next.id), fadeIn: nextFade });
+          }
+        }
+        if (fades.size === 0) return state;
+        return {
+          clips: state.clips.map(clip => {
+            const fade = fades.get(clip.id);
+            return fade ? { ...clip, ...fade } : clip;
+          }),
+          isDirty: true,
         };
       }),
       addNote: (clipId, note) => set((state) => ({

@@ -159,6 +159,16 @@ function validateProjectData(project: any): void {
         noteIds.add(note.id);
       }
     }
+    if ((clip.fadeIn != null && (!Number.isFinite(clip.fadeIn) || clip.fadeIn < 0))
+      || (clip.fadeOut != null && (!Number.isFinite(clip.fadeOut) || clip.fadeOut < 0))
+      || (clip.gain != null && (!Number.isFinite(clip.gain) || clip.gain < -60 || clip.gain > 24))
+      || (clip.loop != null && typeof clip.loop !== 'boolean')
+      || (clip.loopLength != null && (!Number.isFinite(clip.loopLength) || clip.loopLength <= 0))
+      || (clip.reverse != null && typeof clip.reverse !== 'boolean')
+      || (clip.stretchRatio != null && (!Number.isFinite(clip.stretchRatio) || clip.stretchRatio <= 0))
+      || (clip.pitchSemitones != null && !Number.isFinite(clip.pitchSemitones))) {
+      throw new Error('Invalid DuckDAW clip edit parameters');
+    }
     clipIds.add(clip.id);
   }
 

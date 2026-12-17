@@ -92,6 +92,10 @@ export default function DAWApp() {
           engine.play();
         }
         state.togglePlay();
+      } else if (((e.code === 'KeyS' && !e.ctrlKey && !e.metaKey && !e.altKey) || ((e.ctrlKey || e.metaKey) && e.code === 'KeyE')) && state.bottomPanel !== 'piano-roll' && state.selectedClipIds.length > 0) {
+         e.preventDefault();
+         const playheadBeat = Tone.Transport.ticks / Tone.Transport.PPQ;
+         state.splitClipsAt(playheadBeat);
       } else if (e.code === 'Enter') {
          engine.stop();
          state.stop();

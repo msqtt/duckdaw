@@ -12,6 +12,7 @@ import type { AutomationLane } from '../../store/dawStore';
 import { createInstrument } from '../../lib/instruments';
 import { buildMidiBlob } from '../../lib/midiExport';
 import { encodeWav } from '../../lib/wavEncoder';
+import { clipLoopLength, expandClipNotes } from '../../lib/clipEdits';
 import JSZip from 'jszip';
 
 import { FFmpeg } from '@ffmpeg/ffmpeg';
@@ -56,7 +57,25 @@ async function renderMixedAudio(args: RenderArgs): Promise<AudioBuffer> {
     for (const clip of audioClips) {
       const input = mixer.getTrackInput(clip.trackId);
       if (input) {
-        const player = new Tone.Player({ url: clip.bufferUrl! });
+        const sourceDurationSeconds = (clip.originalDuration ?? clip.duration) * beatTime;
+        const loopSeconds = clipLoopLength(clip) * beatTime;
+        const sourceOffsetSeconds = (clip.offset ?? 0) * beatTime;
+        const loopStartSeconds = clip.reverse
+          ? Math.max(0, sourceDurationSeconds - (sourceOffsetSeconds + loopSeconds))
+          : sourceOffsetSeconds;
+        const rate = (clip.pitchSemitones ? Math.pow(2, clip.pitchSemitones / 12) : 1)
+          / (clip.stretchRatio && clip.stretchRatio > 0 ? clip.stretchRatio : 1);
+        const player = new Tone.Player({
+          url: clip.bufferUrl!,
+          loop: !!clip.loop,
+          loopStart: loopStartSeconds,
+          loopEnd: clip.loop ? Math.min(sourceDurationSeconds, loopStartSeconds + loopSeconds) : undefined,
+          reverse: !!clip.reverse,
+          fadeIn: Math.max(0, clip.fadeIn ?? 0) * beatTime,
+          fadeOut: Math.max(0, clip.fadeOut ?? 0) * beatTime,
+          playbackRate: rate,
+          volume: clip.gain ?? 0,
+        });
         await player.load(clip.bufferUrl!);
         player.connect(input);
         players.set(clip.id, player);
@@ -100,13 +119,12 @@ async function renderMixedAudio(args: RenderArgs): Promise<AudioBuffer> {
       if (clip.type === 'midi' && clip.notes) {
         const synth = synths.get(clip.trackId);
         if (!synth) continue;
-        clip.notes.forEach(note => {
+        expandClipNotes(clip).forEach(note => {
           if (note.start >= clip.duration) return;
           const absoluteNoteStartBeat = clip.start + note.start;
           if (absoluteNoteStartBeat < plan.startBeat || absoluteNoteStartBeat >= plan.endBeat) return;
           const noteStartTimeSeconds = (absoluteNoteStartBeat - plan.startBeat) * beatTime;
-          const clampedNoteDur = Math.min(note.duration, clip.duration - note.start);
-          const durationSeconds = Math.min(clampedNoteDur, plan.endBeat - absoluteNoteStartBeat) * beatTime;
+          const durationSeconds = Math.min(note.duration, plan.endBeat - absoluteNoteStartBeat) * beatTime;
           synth.triggerAttackRelease(note.note, durationSeconds, noteStartTimeSeconds, note.velocity);
         });
       } else if (clip.type === 'audio' && clip.bufferUrl) {
@@ -119,7 +137,22 @@ async function renderMixedAudio(args: RenderArgs): Promise<AudioBuffer> {
             clip.duration - offsetBeats,
             plan.endBeat - Math.max(plan.startBeat, clip.start),
           );
-          player.start(startTimeSeconds, ((clip.offset ?? 0) + offsetBeats) * beatTime, availableBeats * beatTime);
+          if (availableBeats > 0) {
+            const loopLength = clipLoopLength(clip);
+            const sourceDurationSeconds = (clip.originalDuration ?? clip.duration) * beatTime;
+            const loopSeconds = loopLength * beatTime;
+            const loopStartSeconds = Number(player.loopStart);
+            let playOffsetSeconds: number;
+            if (clip.loop) {
+              const intoLoop = ((offsetBeats % loopLength) + loopLength) % loopLength;
+              playOffsetSeconds = loopStartSeconds + intoLoop * beatTime;
+            } else if (clip.reverse) {
+              playOffsetSeconds = Math.max(0, sourceDurationSeconds - ((clip.offset ?? 0) + offsetBeats + availableBeats) * beatTime);
+            } else {
+              playOffsetSeconds = ((clip.offset ?? 0) + offsetBeats) * beatTime;
+            }
+            player.start(startTimeSeconds, playOffsetSeconds, availableBeats * beatTime);
+          }
         }
       }
     }
