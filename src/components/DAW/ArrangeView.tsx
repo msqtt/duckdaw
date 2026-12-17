@@ -24,7 +24,7 @@ import { startPointerDrag, resolveClipSnap, collectClipSnapTargets } from '../..
 import { useShallow } from 'zustand/react/shallow';
 
 export function ArrangeView() {
-  const { tracks, clips, addTrack, addClip, selectedTrackId, zoom, setZoom, updateClip, duplicateClip, selectClip, selectedClipIds, deleteClip, deleteTrack, snapGridSize, snapToGrid, timeSignature, timeSignatureEvents, tempoEvents, loopStart, loopEnd, setLoopRegion, isLooping, toggleLoop, followPlayhead, markers, addMarker, updateMarker, deleteMarker, activeArrangementId, splitClipsAt, cropClipsToRange, glueClips, reverseClips, setClipGain, normalizeClips, quantizeClips, alignClipsToBeat, autoCrossfadeClips, sidebarWidth, sidebarCollapsed, setSidebarWidth, setSidebarCollapsed } = useDAWStore(useShallow(state => ({
+  const { tracks, clips, addTrack, addClip, selectedTrackId, zoom, setZoom, updateClip, duplicateClip, selectClip, selectedClipIds, deleteClip, deleteTrack, snapGridSize, snapToGrid, timeSignature, timeSignatureEvents, tempoEvents, loopStart, loopEnd, setLoopRegion, isLooping, toggleLoop, followPlayhead, markers, addMarker, updateMarker, deleteMarker, activeArrangementId, splitClipsAt, cropClipsToRange, glueClips, reverseClips, setClipGain, normalizeClips, quantizeClips, alignClipsToBeat, autoCrossfadeClips, sidebarWidth, sidebarCollapsed, setSidebarWidth, setSidebarCollapsed, bottomPanel } = useDAWStore(useShallow(state => ({
       tracks: state.tracks,
       clips: state.clips,
       addTrack: state.addTrack,
@@ -67,6 +67,7 @@ export function ArrangeView() {
       sidebarCollapsed: state.sidebarCollapsed,
       setSidebarWidth: state.setSidebarWidth,
       setSidebarCollapsed: state.setSidebarCollapsed,
+      bottomPanel: state.bottomPanel,
   })));
   const PIXELS_PER_BEAT = zoom;
   const activeClips = clips.filter(clip => clip.arrangementId === activeArrangementId);
@@ -1214,6 +1215,7 @@ export function ArrangeView() {
         />
 
         {/* Minimap & Navigation Controls */}
+        {!bottomPanel && (
         <div className="fixed bottom-6 right-6 flex flex-col gap-2 items-end z-50">
           <div
             className="w-72 bg-white/95 dark:bg-neutral-800/95 p-2 rounded-lg shadow-lg border border-neutral-200 dark:border-neutral-700 backdrop-blur-sm"
@@ -1384,6 +1386,7 @@ export function ArrangeView() {
             )}
           </div>
         </div>
+        )}
 
       </div>
     </div>

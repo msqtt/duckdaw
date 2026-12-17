@@ -203,5 +203,7 @@ describe('cross-component compliance contracts', () => {
     expect(arrange).toContain('>Fit Loop</button>');
     expect(arrange).toContain('>Fit Project</button>');
     expect(arrange).toContain('>Fit Selection</button>');
+    expect(arrange).toContain('bottomPanel: state.bottomPanel');
+    expect(arrange).toContain('{!bottomPanel && (');
   });
 });
