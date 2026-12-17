@@ -139,6 +139,7 @@ async function renderMixedAudio(args: RenderArgs): Promise<AudioBuffer> {
       }, '16n');
     }
 
+    const scheduledNotes: { synth: ReturnType<typeof createInstrument>; note: string; time: number; duration: number; velocity: number }[] = [];
     for (const clip of renderClips) {
       if (clip.type === 'midi' && clip.notes) {
         const synth = synths.get(clip.trackId);
@@ -154,9 +155,26 @@ async function renderMixedAudio(args: RenderArgs): Promise<AudioBuffer> {
           );
           const noteStartTimeSeconds = beatsToSecondsBetweenMapped(tempoEvents, plan.startBeat, absoluteNoteStartBeat);
           const durationSeconds = Math.max(0.001, beatsToSecondsBetweenMapped(tempoEvents, absoluteNoteStartBeat, absoluteNoteEndBeat));
-          synth.triggerAttackRelease(note.note, durationSeconds, noteStartTimeSeconds, note.velocity);
+          scheduledNotes.push({
+            synth,
+            note: note.note,
+            time: noteStartTimeSeconds,
+            duration: durationSeconds,
+            velocity: note.velocity,
+          });
         });
-      } else if (clip.type === 'audio' && clip.bufferUrl) {
+      }
+    }
+    // Monophonic sources (drum voices, synth voices) reject out-of-order
+    // scheduled times, so always feed notes chronologically regardless of
+    // clip order or edit order within a clip's note array.
+    scheduledNotes.sort((a, b) => a.time - b.time);
+    for (const event of scheduledNotes) {
+      event.synth.triggerAttackRelease(event.note, event.duration, event.time, event.velocity);
+    }
+
+    for (const clip of renderClips) {
+      if (clip.type === 'audio' && clip.bufferUrl) {
         const player = players.get(clip.id);
         if (player) {
           const clipSeconds = (offsetBeats: number) => tempoEvents.length > 1

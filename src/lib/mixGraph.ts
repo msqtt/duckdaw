@@ -136,6 +136,7 @@ export class MixerGraph {
   private audibleTracks = new Map<string, boolean>();
   private audibleBuses = new Map<string, boolean>();
   private scheduledValues = new Map<string, number>();
+  private scheduledEnds = new Map<string, number>();
   private readonly dest: Tone.ToneAudioNode;
   private readonly ctx: PluginContext;
 
@@ -361,15 +362,19 @@ export class MixerGraph {
 
   clearAutomationCache() {
     this.scheduledValues.clear();
+    this.scheduledEnds.clear();
   }
 
   private scheduleParam(key: string, param: { value: number; setValueAtTime(v: number, t: number): unknown; linearRampToValueAtTime(v: number, t: number): unknown }, value: number, time: number, rampSeconds: number) {
     const safe = Number.isFinite(value) ? value : -100;
     const previous = this.scheduledValues.get(key) ?? (Number.isFinite(param.value) ? param.value : safe);
-    const end = time + Math.max(0.001, rampSeconds);
-    param.setValueAtTime(previous, time);
+    const lastEnd = this.scheduledEnds.get(key);
+    const start = lastEnd !== undefined ? Math.max(time, lastEnd) : time;
+    const end = start + Math.max(0.001, rampSeconds);
+    param.setValueAtTime(previous, start);
     param.linearRampToValueAtTime(safe, end);
     this.scheduledValues.set(key, safe);
+    this.scheduledEnds.set(key, end);
   }
 
   private ensureLegacySendTap(trackId: string, sendId: string, busId: string) {

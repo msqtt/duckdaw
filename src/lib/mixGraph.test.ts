@@ -164,3 +164,27 @@ describe('MixerGraph master fader and metronome routing', () => {
     expect(rec.nodes.get(metronomeEdge![1])?.__kind).toBe('Compressor');
   });
 });
+
+describe('MixerGraph automation scheduling', () => {
+  it('clamps overlapping automation ramps to the previous scheduled end time', () => {
+    const graph = new MixerGraph(Tone.Destination as any, ctx);
+    graph.sync({ tracks: [track()], buses: [], masterInserts: [] });
+    const channel = channelOf(graph, 't1');
+    const events: { kind: string; time: number }[] = [];
+    let lastTime = -Infinity;
+    const record = (kind: string) => (_value: number, time: number) => {
+      if (time < lastTime - 1e-9) throw new Error(`backwards schedule ${time} < ${lastTime}`);
+      lastTime = time;
+      events.push({ kind, time });
+    };
+    channel.volume.setValueAtTime = record('set');
+    channel.volume.linearRampToValueAtTime = record('ramp');
+    const target = { scope: 'track', trackId: 't1', param: 'volume' } as any;
+
+    graph.applyAutomationTarget(target, 0.5, 0, 0.005);
+    graph.applyAutomationTarget(target, 0.6, 0.005, 0.1);
+    expect(() => graph.applyAutomationTarget(target, 0.7, 0.1, 0.1)).not.toThrow();
+
+    expect(events.map(event => Number(event.time.toFixed(3)))).toEqual([0, 0.005, 0.005, 0.105, 0.105, 0.205]);
+  });
+});
