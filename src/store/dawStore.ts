@@ -217,6 +217,7 @@ export interface DAWState extends PersistedProjectState {
   keySignature: KeySignature;
   theme: ThemeMode;
   isPlaying: boolean;
+  projectLoadVersion: number;
   snapGridSize: number;
   snapMode: SnapMode;
   snapToGrid: boolean;
@@ -549,6 +550,7 @@ export const dawStore = createStore<DAWState>()(
       lastNoteDuration: 0.5,
       theme: getInitialTheme(),
       isPlaying: false,
+      projectLoadVersion: 0,
       isLooping: false,
       snapGridSize: 0.25,
       snapMode: 'sixteenth' as SnapMode,
@@ -854,6 +856,7 @@ export const dawStore = createStore<DAWState>()(
           arrangements,
           activeArrangementId,
           isPlaying: false,
+          projectLoadVersion: state.projectLoadVersion + 1,
           isRecording: false,
           isMicRecording: false,
           selectedTrackId: null,

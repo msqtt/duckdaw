@@ -285,6 +285,9 @@ export default function DAWApp() {
     engine.setMasterVolume(initialState.masterVolume);
     engine.setLoop(initialState.isLooping, initialState.loopStart, initialState.loopEnd);
     return dawStore.subscribe((state, previous) => {
+      if (state.projectLoadVersion !== previous.projectLoadVersion) {
+        engine.stop();
+      }
       if (state.tracks !== previous.tracks || state.clips !== previous.clips
         || state.buses !== previous.buses || state.masterInserts !== previous.masterInserts
         || state.automationLanes !== previous.automationLanes

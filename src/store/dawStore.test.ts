@@ -98,6 +98,13 @@ describe('dawStore project replacement', () => {
     });
   });
 
+  it('increments projectLoadVersion on each replacement so playback state can reset', () => {
+    const before = dawStore.getState().projectLoadVersion;
+    dawStore.getState().loadProject({ projectName: 'Template A', bpm: 140, tracks: [], clips: [] });
+    dawStore.getState().loadProject({ projectName: 'Template B', bpm: 128, tracks: [], clips: [] });
+    expect(dawStore.getState().projectLoadVersion).toBe(before + 2);
+  });
+
   it('atomically replaces every persisted field and clears session state', () => {
     dawStore.setState({
       isPlaying: true,
