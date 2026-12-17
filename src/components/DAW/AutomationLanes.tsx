@@ -1,6 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { Activity, Eye, EyeOff, Power, Trash2 } from 'lucide-react';
+import { Activity, ChevronDown, ChevronRight, Eye, EyeOff, Power, Trash2 } from 'lucide-react';
 import {
   useDAWStore,
   type AutomationLane,
@@ -19,22 +19,31 @@ import {
   type AutomationContext,
   type AutomationDescriptor,
 } from '../../lib/automation';
+import {
+  AUTOMATION_GROUP_HEIGHT,
+  AUTOMATION_LANE_COMPACT_HEIGHT,
+  AUTOMATION_LANE_HEIGHT,
+  automationLaneHeight,
+  filterAutomationLanesForTrack,
+} from '../../lib/automationLayout';
 import { paramToNorm } from '../../lib/plugins/params';
 import { startPointerDrag } from '../../lib/pointerDrag';
 import { Dropdown } from '../ui/Dropdown';
 
-const LANE_HEIGHT = 96;
+const LANE_HEIGHT = AUTOMATION_LANE_HEIGHT;
 const PAD = 8;
+const COMPACT_PAD = 4;
 const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 
-function filterLanesForTrack(lanes: AutomationLane[], trackId: string, firstTrackId: string | undefined): AutomationLane[] {
-  return lanes.filter(lane => lane.target.trackId === trackId || (trackId === firstTrackId && !lane.target.trackId));
-}
-
-function buildAutomationPath(points: AutomationPoint[], zoom: number): string {
+function buildAutomationPath(
+  points: AutomationPoint[],
+  zoom: number,
+  height = LANE_HEIGHT,
+  pad = PAD,
+): string {
   if (points.length === 0) return '';
   const x = (beat: number) => beat * zoom;
-  const y = (value: number) => PAD + (1 - clamp01(value)) * (LANE_HEIGHT - 2 * PAD);
+  const y = (value: number) => valueToY(value, height, pad);
   const commands: string[] = [];
   const first = points[0];
   commands.push(`M 0 ${y(first.value).toFixed(2)}`);
@@ -54,6 +63,10 @@ function buildAutomationPath(points: AutomationPoint[], zoom: number): string {
     }
   }
   return commands.join(' ');
+}
+
+function valueToY(value: number, height = LANE_HEIGHT, pad = PAD): number {
+  return pad + (1 - clamp01(value)) * (height - 2 * pad);
 }
 
 export function AutomationPicker({ trackId }: { trackId: string }) {
@@ -89,32 +102,153 @@ export function AutomationPicker({ trackId }: { trackId: string }) {
   );
 }
 
+function LaneActions({ lane, onVisible, onArmed, onRemove, compact = false }: {
+  lane: AutomationLane;
+  onVisible: () => void;
+  onArmed: () => void;
+  onRemove: () => void;
+  compact?: boolean;
+}) {
+  const buttonClass = compact ? 'p-0.5 rounded' : 'p-1 rounded';
+  const iconSize = compact ? 11 : 12;
+  return (
+    <div className="flex items-center gap-0.5 shrink-0">
+      <button
+        type="button"
+        aria-label={lane.visible ? 'Hide automation lane' : 'Show automation lane'}
+        aria-pressed={lane.visible}
+        title={lane.visible ? 'Hide lane' : 'Show lane'}
+        onClick={onVisible}
+        className={`${buttonClass} text-neutral-500 hover:text-emerald-500 hover:bg-neutral-300/50 dark:hover:bg-neutral-700/50`}
+      >
+        {lane.visible ? <Eye size={iconSize} /> : <EyeOff size={iconSize} />}
+      </button>
+      <button
+        type="button"
+        aria-label={lane.armed ? 'Disarm automation lane' : 'Arm automation lane'}
+        aria-pressed={lane.armed}
+        title={lane.armed ? 'Armed: playback and export use this lane' : 'Disarmed: lane is ignored'}
+        onClick={onArmed}
+        className={`${buttonClass} ${lane.armed ? 'text-emerald-500 bg-emerald-500/15' : 'text-neutral-500 hover:text-emerald-500'}`}
+      >
+        <Power size={iconSize} />
+      </button>
+      <button
+        type="button"
+        aria-label="Remove automation lane"
+        title="Remove lane"
+        onClick={onRemove}
+        className={`${buttonClass} text-neutral-500 hover:text-red-500`}
+      >
+        <Trash2 size={iconSize} />
+      </button>
+    </div>
+  );
+}
+
 export function AutomationSidebarLanes({ trackId }: { trackId: string }) {
-  const { lanes, tracks, buses, masterInserts, masterVolume, firstTrackId, updateLane, removeLane } = useDAWStore(useShallow(state => ({
+  const {
+    lanes, tracks, buses, masterInserts, masterVolume, firstTrackId,
+    automationCollapsed, updateTrack, updateLane, removeLane,
+  } = useDAWStore(useShallow(state => ({
     lanes: state.automationLanes,
     tracks: state.tracks,
     buses: state.buses,
     masterInserts: state.masterInserts,
     masterVolume: state.masterVolume,
     firstTrackId: state.tracks[0]?.id,
+    automationCollapsed: Boolean(state.tracks.find(track => track.id === trackId)?.automationCollapsed),
+    updateTrack: state.updateTrack,
     updateLane: state.updateAutomationLane,
     removeLane: state.removeAutomationLane,
   })));
   const lanesCtx = useMemo<AutomationContext>(() => ({ tracks, buses, masterInserts, masterVolume }), [tracks, buses, masterInserts, masterVolume]);
-  const relevant = filterLanesForTrack(lanes, trackId, firstTrackId);
+  const targets = useMemo(() => listAutomationTargets(lanesCtx), [lanesCtx]);
+  const relevant = filterAutomationLanesForTrack(lanes, trackId, firstTrackId);
   if (relevant.length === 0) return null;
+  const visibleCount = relevant.filter(lane => lane.visible).length;
   return (
     <>
-      {relevant.map(lane => {
-        const descriptor = listAutomationTargets(lanesCtx).find(candidate => automationTargetKey(candidate.target) === automationTargetKey(lane.target));
+      <div
+        data-automation-group={trackId}
+        className="shrink-0 border-b border-neutral-300 dark:border-neutral-800 bg-neutral-200/70 dark:bg-neutral-800/50 flex items-center gap-1.5 px-2"
+        style={{ height: AUTOMATION_GROUP_HEIGHT }}
+      >
+        <button
+          type="button"
+          aria-label={automationCollapsed ? 'Expand automation lanes' : 'Collapse automation lanes'}
+          aria-expanded={!automationCollapsed}
+          title={automationCollapsed ? 'Expand all automation lanes on this track' : 'Collapse all automation lanes on this track'}
+          onClick={() => updateTrack(trackId, { automationCollapsed: !automationCollapsed })}
+          className="p-0.5 rounded text-neutral-500 hover:text-emerald-500 hover:bg-neutral-300/60 dark:hover:bg-neutral-700/60"
+        >
+          {automationCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+        </button>
+        <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-500/90">Automation</span>
+        <span className="text-[9px] font-mono px-1 rounded bg-neutral-300/70 dark:bg-neutral-700/70 text-neutral-600 dark:text-neutral-300">
+          {relevant.length}
+        </span>
+        <span className="text-[9px] font-mono text-neutral-500 truncate ml-auto">{visibleCount} shown</span>
+      </div>
+      {!automationCollapsed && relevant.map(lane => {
+        const descriptor = targets.find(candidate => automationTargetKey(candidate.target) === automationTargetKey(lane.target));
         const label = descriptor?.label ?? describeAutomationTarget(lane.target, lanesCtx);
         const current = evaluateAutomationLane(lane, 0, 0.5);
+        const actions = (
+          <LaneActions
+            lane={lane}
+            compact={!lane.visible || Boolean(lane.collapsed)}
+            onVisible={() => updateLane(lane.id, { visible: !lane.visible })}
+            onArmed={() => updateLane(lane.id, { armed: !lane.armed })}
+            onRemove={() => removeLane(lane.id)}
+          />
+        );
+        if (!lane.visible || lane.collapsed) {
+          return (
+            <div
+              key={lane.id}
+              data-automation-lane-row={lane.id}
+              style={{ height: automationLaneHeight(lane) }}
+              className={`shrink-0 border-b border-neutral-300 dark:border-neutral-800 px-2 flex items-center gap-1.5 ${lane.visible ? 'bg-neutral-100/80 dark:bg-neutral-900/80' : 'bg-neutral-200/40 dark:bg-neutral-950/40 opacity-70'}`}
+            >
+              {lane.visible ? (
+                <button
+                  type="button"
+                  aria-label="Expand automation lane"
+                  aria-expanded={false}
+                  title="Expand lane"
+                  onClick={() => updateLane(lane.id, { collapsed: false })}
+                  className="p-0.5 rounded text-neutral-500 hover:text-emerald-500 hover:bg-neutral-300/60 dark:hover:bg-neutral-700/60 shrink-0"
+                >
+                  <ChevronRight size={12} />
+                </button>
+              ) : (
+                <span className="text-neutral-400 shrink-0" title="Lane hidden"><EyeOff size={11} /></span>
+              )}
+              <span className="text-[9px] font-bold uppercase tracking-wider text-emerald-500 shrink-0">Auto</span>
+              <span className="text-[10px] font-semibold truncate flex-1 text-neutral-700 dark:text-neutral-200" title={label}>{label}</span>
+              {actions}
+            </div>
+          );
+        }
         return (
           <div
             key={lane.id}
-            className={`h-24 border-b border-neutral-300 dark:border-neutral-800 px-3 flex flex-col justify-center gap-1.5 ${lane.visible ? 'bg-neutral-100/80 dark:bg-neutral-900/80' : 'bg-neutral-200/40 dark:bg-neutral-950/40 opacity-60'}`}
+            data-automation-lane-row={lane.id}
+            style={{ height: automationLaneHeight(lane) }}
+            className="shrink-0 border-b border-neutral-300 dark:border-neutral-800 px-3 flex flex-col justify-center gap-1.5 bg-neutral-100/80 dark:bg-neutral-900/80"
           >
             <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                aria-label="Collapse automation lane"
+                aria-expanded
+                title="Collapse lane"
+                onClick={() => updateLane(lane.id, { collapsed: true })}
+                className="p-0.5 -ml-1 rounded text-neutral-500 hover:text-emerald-500 hover:bg-neutral-300/60 dark:hover:bg-neutral-700/60 shrink-0"
+              >
+                <ChevronDown size={12} />
+              </button>
               <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-500">AUTO</span>
               <span className="text-[11px] font-semibold truncate flex-1 text-neutral-700 dark:text-neutral-200" title={label}>{label}</span>
             </div>
@@ -122,34 +256,7 @@ export function AutomationSidebarLanes({ trackId }: { trackId: string }) {
               <span className="text-[9px] font-mono text-neutral-500 truncate">
                 {lane.points.length} pts{lane.armed && descriptor ? ` · ${formatAutomationValue(descriptor, current)}` : ''}
               </span>
-              <div className="flex items-center gap-1">
-                <button
-                  aria-label={lane.visible ? 'Hide automation lane' : 'Show automation lane'}
-                  aria-pressed={lane.visible}
-                  title={lane.visible ? 'Hide lane' : 'Show lane'}
-                  onClick={() => updateLane(lane.id, { visible: !lane.visible })}
-                  className="p-1 rounded text-neutral-500 hover:text-emerald-500 hover:bg-neutral-300/50 dark:hover:bg-neutral-700/50"
-                >
-                  {lane.visible ? <Eye size={12} /> : <EyeOff size={12} />}
-                </button>
-                <button
-                  aria-label={lane.armed ? 'Disarm automation lane' : 'Arm automation lane'}
-                  aria-pressed={lane.armed}
-                  title={lane.armed ? 'Armed: playback and export use this lane' : 'Disarmed: lane is ignored'}
-                  onClick={() => updateLane(lane.id, { armed: !lane.armed })}
-                  className={`p-1 rounded ${lane.armed ? 'text-emerald-500 bg-emerald-500/15' : 'text-neutral-500 hover:text-emerald-500'}`}
-                >
-                  <Power size={12} />
-                </button>
-                <button
-                  aria-label="Remove automation lane"
-                  title="Remove lane"
-                  onClick={() => removeLane(lane.id)}
-                  className="p-1 rounded text-neutral-500 hover:text-red-500"
-                >
-                  <Trash2 size={12} />
-                </button>
-              </div>
+              {actions}
             </div>
           </div>
         );
@@ -178,7 +285,6 @@ function AutomationLaneCanvas({ lane, descriptor, zoom, timelineWidth }: {
   const path = useMemo(() => buildAutomationPath(points, zoom), [points, zoom]);
   const pathWidth = Math.max(4, (points[points.length - 1]?.beat ?? 4) * zoom + 64);
 
-  const valueToY = (value: number) => PAD + (1 - clamp01(value)) * (LANE_HEIGHT - 2 * PAD);
   const yToValue = (clientY: number) => {
     const rect = laneRef.current!.getBoundingClientRect();
     return clamp01(1 - (((clientY - rect.top) - PAD) / (LANE_HEIGHT - 2 * PAD)));
@@ -246,8 +352,8 @@ function AutomationLaneCanvas({ lane, descriptor, zoom, timelineWidth }: {
       tabIndex={0}
       role="application"
       aria-label={`Automation lane ${descriptor?.label ?? lane.target.param}`}
-      className="relative h-24 border-b border-neutral-300 dark:border-neutral-800 bg-neutral-100/60 dark:bg-neutral-900/60 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-emerald-500/60"
-      style={{ width: `${timelineWidth}px` }}
+      className="relative shrink-0 border-b border-neutral-300 dark:border-neutral-800 bg-neutral-100/60 dark:bg-neutral-900/60 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-emerald-500/60"
+      style={{ width: `${timelineWidth}px`, height: LANE_HEIGHT }}
       onDoubleClick={handleDoubleClick}
       onClick={(e) => { if (!(e.target as HTMLElement).closest('button')) setSelected(new Set()); }}
       onKeyDown={(e) => {
@@ -295,8 +401,51 @@ function AutomationLaneCanvas({ lane, descriptor, zoom, timelineWidth }: {
   );
 }
 
+function AutomationCollapsedCanvas({ lane, descriptor, zoom, timelineWidth }: {
+  key?: React.Key;
+  lane: AutomationLane;
+  descriptor?: AutomationDescriptor;
+  zoom: number;
+  timelineWidth: number;
+}) {
+  const updateLane = useDAWStore(state => state.updateAutomationLane);
+  const points = useMemo(() => [...lane.points].sort((a, b) => a.beat - b.beat), [lane.points]);
+  const height = AUTOMATION_LANE_COMPACT_HEIGHT;
+  const path = useMemo(() => buildAutomationPath(points, zoom, height, COMPACT_PAD), [points, zoom, height]);
+  const pathWidth = Math.max(4, (points[points.length - 1]?.beat ?? 4) * zoom + 64);
+  const lastValue = points[points.length - 1]?.value ?? 0.5;
+  return (
+    <div
+      data-automation-lane={lane.id}
+      tabIndex={0}
+      role="application"
+      aria-label={`Collapsed automation lane ${descriptor?.label ?? lane.target.param}`}
+      title="Double-click to expand automation lane"
+      onDoubleClick={(e) => {
+        if ((e.target as HTMLElement).closest('button')) return;
+        updateLane(lane.id, { collapsed: false });
+      }}
+      className="relative shrink-0 border-b border-neutral-300 dark:border-neutral-800 bg-neutral-100/40 dark:bg-neutral-900/40 flex items-center cursor-pointer focus:outline-none focus:ring-1 focus:ring-inset focus:ring-emerald-500/60"
+      style={{ width: `${timelineWidth}px`, height }}
+    >
+      {path && (
+        <svg className="absolute left-0 top-0 pointer-events-none" width={pathWidth} height={height} aria-hidden="true">
+          <path d={`${path} L ${pathWidth} ${valueToY(lastValue, height, COMPACT_PAD)}`} fill="none" stroke="rgba(16,185,129,0.14)" strokeWidth="6" />
+          <path d={path} fill="none" stroke="#10b981" strokeWidth="1.25" opacity="0.75" />
+        </svg>
+      )}
+      <div className="relative z-10 ml-2 pointer-events-none select-none text-[9px] font-mono px-1 rounded bg-neutral-100/85 dark:bg-neutral-900/85 text-neutral-500 dark:text-neutral-400 whitespace-nowrap">
+        {descriptor?.label ?? lane.target.param} · {lane.points.length} pts · collapsed
+      </div>
+    </div>
+  );
+}
+
 export function AutomationTrackLanes({ trackId, timelineWidth }: { trackId: string; timelineWidth: number }) {
-  const { lanes, tracks, buses, masterInserts, masterVolume, firstTrackId, zoom } = useDAWStore(useShallow(state => ({
+  const {
+    lanes, tracks, buses, masterInserts, masterVolume, firstTrackId, zoom,
+    automationCollapsed, updateTrack,
+  } = useDAWStore(useShallow(state => ({
     lanes: state.automationLanes,
     tracks: state.tracks,
     buses: state.buses,
@@ -304,22 +453,55 @@ export function AutomationTrackLanes({ trackId, timelineWidth }: { trackId: stri
     masterVolume: state.masterVolume,
     firstTrackId: state.tracks[0]?.id,
     zoom: state.zoom,
+    automationCollapsed: Boolean(state.tracks.find(track => track.id === trackId)?.automationCollapsed),
+    updateTrack: state.updateTrack,
   })));
   const lanesCtx = useMemo<AutomationContext>(() => ({ tracks, buses, masterInserts, masterVolume }), [tracks, buses, masterInserts, masterVolume]);
-  const relevant = filterLanesForTrack(lanes, trackId, firstTrackId);
+  const targets = useMemo(() => listAutomationTargets(lanesCtx), [lanesCtx]);
+  const relevant = filterAutomationLanesForTrack(lanes, trackId, firstTrackId);
   if (relevant.length === 0) return null;
-  const targets = listAutomationTargets(lanesCtx);
+  const labelFor = (lane: AutomationLane) => targets.find(candidate => automationTargetKey(candidate.target) === automationTargetKey(lane.target));
+  const groupHeader = (
+    <div
+      data-automation-lane-group={trackId}
+      className="shrink-0 border-b border-neutral-300 dark:border-neutral-800 bg-neutral-200/60 dark:bg-neutral-800/40 flex items-center px-3 text-[10px] text-neutral-500 dark:text-neutral-400"
+      style={{ width: `${timelineWidth}px`, height: AUTOMATION_GROUP_HEIGHT }}
+    >
+      <button
+        type="button"
+        aria-label={automationCollapsed ? 'Expand automation lanes' : 'Collapse automation lanes'}
+        aria-expanded={!automationCollapsed}
+        title={automationCollapsed ? 'Expand all automation lanes on this track' : 'Collapse all automation lanes on this track'}
+        onClick={() => updateTrack(trackId, { automationCollapsed: !automationCollapsed })}
+        className="flex items-center gap-1.5 hover:text-emerald-500 transition-colors"
+      >
+        {automationCollapsed ? <ChevronRight size={11} /> : <ChevronDown size={11} />}
+        <span className="font-bold uppercase tracking-wider text-emerald-500/80">Automation</span>
+        <span>{relevant.length} lane{relevant.length === 1 ? '' : 's'}{automationCollapsed ? ' · collapsed' : ''}</span>
+      </button>
+    </div>
+  );
+  if (automationCollapsed) return groupHeader;
   return (
     <>
+      {groupHeader}
       {relevant.map(lane => {
+        const descriptor = labelFor(lane);
         if (!lane.visible) {
           return (
-            <div key={lane.id} className="h-24 border-b border-neutral-300 dark:border-neutral-800 bg-neutral-200/30 dark:bg-neutral-950/30 flex items-center px-3 text-[10px] text-neutral-400" style={{ width: `${timelineWidth}px` }}>
-              Automation lane hidden
+            <div
+              key={lane.id}
+              data-automation-lane={lane.id}
+              style={{ width: `${timelineWidth}px`, height: automationLaneHeight(lane) }}
+              className="shrink-0 border-b border-neutral-300 dark:border-neutral-800 bg-neutral-200/30 dark:bg-neutral-950/30 flex items-center px-3 text-[10px] text-neutral-400"
+            >
+              <span className="truncate">{descriptor?.label ?? lane.target.param} · hidden</span>
             </div>
           );
         }
-        const descriptor = targets.find(candidate => automationTargetKey(candidate.target) === automationTargetKey(lane.target));
+        if (lane.collapsed) {
+          return <AutomationCollapsedCanvas key={lane.id} lane={lane} descriptor={descriptor} zoom={zoom} timelineWidth={timelineWidth} />;
+        }
         return <AutomationLaneCanvas key={lane.id} lane={lane} descriptor={descriptor} zoom={zoom} timelineWidth={timelineWidth} />;
       })}
     </>
@@ -327,4 +509,9 @@ export function AutomationTrackLanes({ trackId, timelineWidth }: { trackId: stri
 }
 
 // Export for arranging alignment tests / tooling.
-export { LANE_HEIGHT, filterLanesForTrack };
+export {
+  LANE_HEIGHT,
+  AUTOMATION_LANE_COMPACT_HEIGHT,
+  AUTOMATION_GROUP_HEIGHT,
+  filterAutomationLanesForTrack as filterLanesForTrack,
+};

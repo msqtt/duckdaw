@@ -118,6 +118,7 @@ export interface AutomationLane {
   points: AutomationPoint[];
   visible: boolean;
   armed: boolean;
+  collapsed?: boolean;
 }
 
 export type EffectTarget =
@@ -146,6 +147,7 @@ export interface Track {
   sends?: Send[];
   outputBus?: string; // defaults to 'master'
   armed?: boolean;
+  automationCollapsed?: boolean;
 }
 
 export interface Marker {
@@ -1584,6 +1586,7 @@ export const dawStore = createStore<DAWState>()(
             points: [{ id: generateId(), beat: 0, value: initialValue ?? 0.75, curve: 'linear' }],
             visible: true,
             armed: true,
+            collapsed: false,
           }],
           isDirty: true,
         }));

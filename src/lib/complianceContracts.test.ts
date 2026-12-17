@@ -153,6 +153,26 @@ describe('cross-component compliance contracts', () => {
     expect(arrange).toContain("closest('[data-automation-lane]')");
   });
 
+  it('keeps timeline overlay controls clickable while starting a marquee', () => {
+    const arrange = source('../components/DAW/ArrangeView.tsx');
+    expect(arrange).toContain("closest('button, input, select, textarea, a, [role=\"button\"]')");
+    expect(arrange).toContain('Keep overlay controls clickable instead of capturing their pointerup');
+  });
+
+  it('supports compact collapsible automation lanes and per-track groups', () => {
+    const lanes = source('../components/DAW/AutomationLanes.tsx');
+    const store = source('../store/dawStore.ts');
+    const arrange = source('../components/DAW/ArrangeView.tsx');
+    expect(store).toContain('collapsed?: boolean;');
+    expect(store).toContain('automationCollapsed?: boolean;');
+    expect(lanes).toContain('automationLaneHeight');
+    expect(lanes).toContain('data-automation-lane-group');
+    expect(lanes).toContain('Collapse all automation lanes on this track');
+    expect(lanes).toContain('AutomationCollapsedCanvas');
+    expect(arrange).toContain('toggleAllAutomation');
+    expect(arrange).toContain("closest('[data-automation-lane-group]')");
+  });
+
   it('keeps useShallow selectors reference-stable to avoid infinite render loops', () => {
     const lanes = source('../components/DAW/AutomationLanes.tsx');
     expect(lanes).not.toContain('lanesCtx: {');

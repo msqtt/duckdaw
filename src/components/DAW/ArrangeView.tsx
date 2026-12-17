@@ -1,5 +1,5 @@
 import { useDAWStore, beginGesture, commitGesture, cancelGesture, Track, Clip } from '../../store/dawStore';
-import { Volume2, VolumeX, Headphones, Plus, Trash2, Edit2, Music, Mic, ChevronLeft, ChevronRight, ChevronDown } from 'lucide-react';
+import { Volume2, VolumeX, Headphones, Plus, Trash2, Edit2, Music, Mic, ChevronLeft, ChevronRight, ChevronDown, ChevronsDownUp, ChevronsUpDown } from 'lucide-react';
 import React, { useRef, useState, useEffect, useMemo } from 'react';
 import * as Tone from 'tone';
 import { Dropdown } from '../ui/Dropdown';
@@ -20,11 +20,12 @@ const SNAP_TO_BEAT = 1; // 1 beat
 import { TrackHeader } from './TrackHeader';
 import { ClipItem } from './ClipItem';
 import { AutomationSidebarLanes, AutomationTrackLanes } from './AutomationLanes';
+import { filterAutomationLanesForTrack } from '../../lib/automationLayout';
 import { startPointerDrag, resolveClipSnap, collectClipSnapTargets } from '../../lib/pointerDrag';
 import { useShallow } from 'zustand/react/shallow';
 
 export function ArrangeView() {
-  const { tracks, clips, addTrack, addClip, selectedTrackId, zoom, setZoom, updateClip, duplicateClip, selectClip, selectedClipIds, deleteClip, deleteTrack, snapGridSize, snapToGrid, timeSignature, timeSignatureEvents, tempoEvents, loopStart, loopEnd, setLoopRegion, isLooping, toggleLoop, followPlayhead, markers, addMarker, updateMarker, deleteMarker, activeArrangementId, splitClipsAt, cropClipsToRange, glueClips, reverseClips, setClipGain, normalizeClips, quantizeClips, alignClipsToBeat, autoCrossfadeClips, sidebarWidth, sidebarCollapsed, setSidebarWidth, setSidebarCollapsed, bottomPanel } = useDAWStore(useShallow(state => ({
+  const { tracks, clips, addTrack, addClip, selectedTrackId, zoom, setZoom, updateClip, duplicateClip, selectClip, selectedClipIds, deleteClip, deleteTrack, snapGridSize, snapToGrid, timeSignature, timeSignatureEvents, tempoEvents, loopStart, loopEnd, setLoopRegion, isLooping, toggleLoop, followPlayhead, markers, addMarker, updateMarker, deleteMarker, activeArrangementId, splitClipsAt, cropClipsToRange, glueClips, reverseClips, setClipGain, normalizeClips, quantizeClips, alignClipsToBeat, autoCrossfadeClips, sidebarWidth, sidebarCollapsed, setSidebarWidth, setSidebarCollapsed, bottomPanel, automationLanes, updateTrack, updateAutomationLane } = useDAWStore(useShallow(state => ({
       tracks: state.tracks,
       clips: state.clips,
       addTrack: state.addTrack,
@@ -68,6 +69,9 @@ export function ArrangeView() {
       setSidebarWidth: state.setSidebarWidth,
       setSidebarCollapsed: state.setSidebarCollapsed,
       bottomPanel: state.bottomPanel,
+      automationLanes: state.automationLanes,
+      updateTrack: state.updateTrack,
+      updateAutomationLane: state.updateAutomationLane,
   })));
   const PIXELS_PER_BEAT = zoom;
   const activeClips = clips.filter(clip => clip.arrangementId === activeArrangementId);
@@ -79,6 +83,26 @@ export function ArrangeView() {
   }
   const SNAP = snapToGrid ? snapGridSize : 0.015625;
   const VISUAL_SNAP = snapGridSize;
+  const automationGroups = useMemo(() => {
+      const firstTrackId = tracks[0]?.id;
+      return tracks
+        .map(track => ({ track, lanes: filterAutomationLanesForTrack(automationLanes, track.id, firstTrackId) }))
+        .filter(group => group.lanes.length > 0);
+  }, [tracks, automationLanes]);
+  const allAutomationCollapsed = automationGroups.length > 0 && automationGroups.every(group => Boolean(group.track.automationCollapsed));
+  const toggleAllAutomation = () => {
+      const collapse = !allAutomationCollapsed;
+      beginGesture(collapse ? 'Collapse all automation lanes' : 'Expand all automation lanes');
+      for (const group of automationGroups) {
+        updateTrack(group.track.id, { automationCollapsed: collapse });
+        if (!collapse) {
+          for (const lane of group.lanes) {
+            if (lane.collapsed) updateAutomationLane(lane.id, { collapsed: false });
+          }
+        }
+      }
+      commitGesture();
+  };
   const [playheadBeat, setPlayheadBeat] = useState(0);
   const totalBeats = useMemo(() => computeTimelineBeats({
       clips: activeClips,
@@ -375,6 +399,8 @@ export function ArrangeView() {
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
       if ((e.target as HTMLElement).closest('.cursor-grab')) return; // Ignored if started on clip
       if ((e.target as HTMLElement).closest('[data-automation-lane]')) return; // Automation lanes handle their own pointer/double-click gestures
+      if ((e.target as HTMLElement).closest('[data-automation-lane-group]')) return;
+      if ((e.target as HTMLElement).closest('button, input, select, textarea, a, [role="button"]')) return; // Keep overlay controls clickable instead of capturing their pointerup
       if (e.button !== 0) return; // Only left click // <--- actually maybe we should skip right click context menu from here! Oh it's restricted to left click. Good.
       if (!containerRef.current) return;
       const rect = containerRef.current.getBoundingClientRect();
@@ -615,6 +641,17 @@ export function ArrangeView() {
         <div className="h-8 shrink-0 border-b border-neutral-300 dark:border-neutral-800 bg-neutral-200 dark:bg-neutral-800/50 flex items-center px-4 justify-between">
             <span className="text-xs font-bold text-neutral-600 dark:text-neutral-400">TRACKS</span>
             <div className="flex gap-1 flex-shrink-0">
+                {automationGroups.length > 0 && (
+                  <button
+                    type="button"
+                    className="bg-neutral-300 dark:bg-neutral-700 hover:bg-neutral-400 dark:hover:bg-neutral-600 text-neutral-700 dark:text-neutral-300 p-1 rounded transition-colors flex items-center justify-center"
+                    onClick={toggleAllAutomation}
+                    title={allAutomationCollapsed ? 'Expand all automation lanes' : 'Collapse all automation lanes'}
+                    aria-label={allAutomationCollapsed ? 'Expand all automation lanes' : 'Collapse all automation lanes'}
+                  >
+                    {allAutomationCollapsed ? <ChevronsUpDown size={14} /> : <ChevronsDownUp size={14} />}
+                  </button>
+                )}
                 <Dropdown
                    options={[
                      { value: 'midi', label: 'MIDI Track', icon: <Music size={14} /> },
