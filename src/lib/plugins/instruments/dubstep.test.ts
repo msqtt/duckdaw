@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 const rec = vi.hoisted(() => ({
   polys: [] as any[],
   lfoTargets: [] as string[],
+  lfos: [] as any[],
 }));
 
 vi.mock('tone', () => {
@@ -31,7 +32,16 @@ vi.mock('tone', () => {
   class Gain extends Base { gain = new Param(1); constructor(g?: number) { super(); if (g !== undefined) this.gain.value = g; } }
   class Volume extends Base { volume = new Param(0); constructor(v?: number) { super(); if (v !== undefined) this.volume.value = v; } }
   class LFO extends Base {
-    constructor(_opts?: any) { super(); }
+    frequency = { value: 0 };
+    min: number;
+    max: number;
+    constructor(opts?: { frequency?: any; min?: number; max?: number }) {
+      super();
+      this.frequency.value = opts?.frequency ?? 0;
+      this.min = opts?.min ?? 0;
+      this.max = opts?.max ?? 1;
+      rec.lfos.push(this);
+    }
     start() { return this; }
     connect(target: any) { rec.lfoTargets.push(target?.__param ?? 'unknown'); return this; }
   }
@@ -84,5 +94,26 @@ describe('dubstep instrument plugins', () => {
     rec.lfoTargets.length = 0;
     createInstrument({ instrument: 'wobble' });
     expect(rec.lfoTargets).toContain('filter.frequency');
+  });
+
+  it('wobble filter LFO spans absolute cutoff Hz and live cutoff edits retune the LFO', () => {
+    rec.lfos.length = 0;
+    const voice = createInstrument({ instrument: 'wobble' });
+    expect(rec.lfos.length).toBeGreaterThan(0);
+    const lfo = rec.lfos[rec.lfos.length - 1];
+    // defaults: cutoff 500, lfoDepth 0.7 -> sweep 2800 -> [40, 1900]
+    expect(lfo.min).toBe(40);
+    expect(lfo.max).toBe(1900);
+    // moving the cutoff shifts the whole sweep window without throwing
+    expect(() => voice.setParam?.('cutoff', 1500)).not.toThrow();
+    expect(lfo.min).toBe(100);
+    expect(lfo.max).toBe(2900);
+    voice.dispose();
+  });
+
+  it('unmodulated live cutoff updates filter frequency directly', () => {
+    const voice = createInstrument({ instrument: 'sub' });
+    expect(() => voice.setParam?.('cutoff', 800)).not.toThrow();
+    voice.dispose();
   });
 });

@@ -204,9 +204,18 @@ export interface SynthVoiceLiveNodes {
   filter?: Tone.Filter;
   drive?: Tone.Distortion;
   lfo?: Tone.LFO;
+  lfoTarget?: 'filter' | 'amp';
+  lfoFilterDepth?: number;
 }
 
 const LIVE_SYNTH_PARAMS = new Set(['cutoff', 'q', 'drive', 'level', 'lfoRate', 'attack', 'decay', 'sustain', 'release']);
+
+function filterLfoRange(cutoff: number, depth: number): { lo: number; hi: number } {
+  const sweep = depth * 4000;
+  const lo = Math.max(40, cutoff - sweep / 2);
+  const hi = Math.max(lo + 1, cutoff + sweep / 2);
+  return { lo, hi };
+}
 
 export class SynthVoice implements InstrumentInstance {
   private nodes: Tone.ToneAudioNode[];
@@ -259,13 +268,16 @@ export class SynthVoice implements InstrumentInstance {
   setParam(key: string, value: string | number | boolean) {
     switch (key) {
       case 'cutoff': {
-        const filter = this.live.filter;
-        if (!filter) return;
         const next = Number(value);
-        if (Number.isFinite(next)) {
-          const frequency = filter.frequency as unknown as { rampTo?: (v: number, t: number) => void; value: number };
-          if (typeof frequency.rampTo === 'function') frequency.rampTo(next, 0.02);
-          else frequency.value = next;
+        if (!this.live.filter || !Number.isFinite(next)) return;
+        const cutoff = Math.max(20, Math.min(20000, next));
+        const lfo = this.live.lfo;
+        if (this.live.lfoTarget === 'filter' && lfo && this.live.lfoFilterDepth !== undefined) {
+          const { lo, hi } = filterLfoRange(cutoff, this.live.lfoFilterDepth);
+          lfo.min = lo;
+          lfo.max = hi;
+        } else {
+          this.live.filter.frequency.value = cutoff;
         }
         return;
       }
@@ -316,6 +328,7 @@ export function buildSynthVoice(p: SynthVoiceParams, _ctx: PluginContext): Synth
   let cursor: Tone.ToneAudioNode = main;
   let driveNode: Tone.Distortion | undefined;
   let lfoNode: Tone.LFO | undefined;
+  let lfoTarget: 'filter' | 'amp' | undefined;
 
   if (p.drive > 0) {
     const drive = new Tone.Distortion(p.drive);
@@ -348,17 +361,17 @@ export function buildSynthVoice(p: SynthVoiceParams, _ctx: PluginContext): Synth
       disposables.push(trem);
       const lfo = new Tone.LFO({ frequency: p.lfoRate, min: 0, max: p.lfoDepth }).start();
       lfo.connect(trem.gain);
+      lfoNode = lfo;
+      lfoTarget = 'amp';
       disposables.push(lfo);
     } else {
-      // lfo.connect adds to the param's intrinsic value, so anchor the filter at
-      // the sweep floor and let the LFO span [0, hi-lo] to avoid doubling cutoff.
-      const sweep = p.lfoDepth * 4000;
-      const lo = Math.max(40, p.cutoff - sweep / 2);
-      const hi = p.cutoff + sweep / 2;
-      filter.frequency.value = lo;
-      const lfo = new Tone.LFO({ frequency: p.lfoRate, min: 0, max: hi - lo }).start();
+      // lfo.connect overrides the destination Signal, so the LFO must output
+      // the absolute cutoff range [lo, hi] directly rather than an offset.
+      const { lo, hi } = filterLfoRange(p.cutoff, p.lfoDepth);
+      const lfo = new Tone.LFO({ frequency: p.lfoRate, min: lo, max: hi }).start();
       lfo.connect(filter.frequency);
       lfoNode = lfo;
+      lfoTarget = 'filter';
       disposables.push(lfo);
     }
   }
@@ -375,5 +388,11 @@ export function buildSynthVoice(p: SynthVoiceParams, _ctx: PluginContext): Synth
     sub = { poly, out, oct: Math.max(1, Math.round(p.subOct)) };
   }
 
-  return new SynthVoice(main, cursor, sub, disposables, p.level, { filter, drive: driveNode, lfo: lfoNode });
+  return new SynthVoice(main, cursor, sub, disposables, p.level, {
+    filter,
+    drive: driveNode,
+    lfo: lfoNode,
+    lfoTarget,
+    lfoFilterDepth: lfoTarget === 'filter' ? p.lfoDepth : undefined,
+  });
 }
