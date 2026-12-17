@@ -157,7 +157,7 @@ export class MixerGraph {
       const limiter = new Tone.Limiter(-1);
       const headroom = new Tone.Gain(0.7);
       const softClip = new Tone.WaveShaper(SOFT_CLIP_CURVE);
-      const meter = new Tone.Meter();
+      const meter = new Tone.Meter({ channelCount: 2 });
       input.connect(inserts.input);
       inserts.output.connect(fader);
       fader.connect(compressor);
@@ -186,7 +186,7 @@ export class MixerGraph {
       const input = new Tone.Gain(1);
       const channel = new Tone.Channel({ channelCount: 2 });
       channel.solo = true;
-      const meter = new Tone.Meter();
+      const meter = new Tone.Meter({ channelCount: 2 });
       const inserts = buildInsertChain(bus.insertEffects, this.ctx);
       input.connect(inserts.input);
       inserts.output.connect(channel);
@@ -212,7 +212,7 @@ export class MixerGraph {
       const input = new Tone.Gain(1);
       const channel = new Tone.Channel({ channelCount: 2 });
       channel.solo = true;
-      const meter = new Tone.Meter();
+      const meter = new Tone.Meter({ channelCount: 2 });
       const inserts = buildInsertChain(fx, this.ctx);
       input.connect(inserts.input);
       inserts.output.connect(channel);

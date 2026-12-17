@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useDAWStore, Track, Bus, MASTER_BUS_ID, beginGesture, commitGesture, cancelGesture } from '../../store/dawStore';
 import { Plus, Trash2, X } from 'lucide-react';
 import { engine } from '../../lib/audioEngine';
@@ -6,19 +6,53 @@ import { useShallow } from 'zustand/react/shallow';
 import { Dropdown } from '../ui/Dropdown';
 import { EffectRack } from './EffectRack';
 import { subscribeFrame } from '../../lib/ticker';
+import {
+  faderPositionToVolume,
+  formatDb,
+  formatPan,
+  snapPan,
+  volumeToDb,
+  volumeToFaderPosition,
+} from '../../lib/mixerUtils';
 
 const sliderThumb = '[&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:h-2 [&::-webkit-slider-thumb]:w-2 [&::-webkit-slider-thumb]:rounded-full [&::-moz-range-thumb]:h-2 [&::-moz-range-thumb]:w-2 [&::-moz-range-thumb]:border-none [&::-moz-range-thumb]:rounded-full';
 
-function useMeterAnimation(getLevel: () => number, meterRef: React.RefObject<HTMLDivElement | null>, deps: unknown[]) {
+const meterPercent = (db: number) => Math.max(0, Math.min(100, ((db + 60) / 60) * 100));
+
+function useStereoMeter(
+  getValue: () => number | number[],
+  bars: { left: React.RefObject<HTMLDivElement | null>; right: React.RefObject<HTMLDivElement | null> },
+  holds: { left: React.RefObject<HTMLDivElement | null>; right: React.RefObject<HTMLDivElement | null> },
+  readoutRef: React.RefObject<HTMLSpanElement | null>,
+  clipRef: React.RefObject<HTMLDivElement | null>,
+  deps: unknown[],
+) {
   useEffect(() => {
-    const updateMeter = () => {
-      const level = getLevel();
-      let db = Array.isArray(level) ? level[0] : level;
-      if (!isFinite(db)) db = -100;
-      if (meterRef.current) meterRef.current.style.height = `${Math.max(0, Math.min(100, (db + 60) * (100 / 60)))}%`;
+    let holdL = -100;
+    let holdR = -100;
+    let holdTimeL = 0;
+    let holdTimeR = 0;
+    let clipUntil = 0;
+    const update = () => {
+      const raw = getValue();
+      const values = Array.isArray(raw) ? raw : [raw, raw];
+      const now = performance.now();
+      const dbs = [values[0] ?? -100, values[1] ?? -100].map(v => (Number.isFinite(v) ? v : -100));
+      if (bars.left.current) bars.left.current.style.height = `${meterPercent(dbs[0])}%`;
+      if (bars.right.current) bars.right.current.style.height = `${meterPercent(dbs[1])}%`;
+      if (dbs[0] >= holdL) { holdL = dbs[0]; holdTimeL = now; }
+      else if (now - holdTimeL > 900) { holdL = Math.max(-100, holdL - 0.8); holdTimeL = now; }
+      if (dbs[1] >= holdR) { holdR = dbs[1]; holdTimeR = now; }
+      else if (now - holdTimeR > 900) { holdR = Math.max(-100, holdR - 0.8); holdTimeR = now; }
+      if (holds.left.current) holds.left.current.style.bottom = `${meterPercent(holdL)}%`;
+      if (holds.right.current) holds.right.current.style.bottom = `${meterPercent(holdR)}%`;
+      const peak = Math.max(dbs[0], dbs[1]);
+      if (peak > -0.3) clipUntil = now + 1500;
+      if (clipRef.current) clipRef.current.style.opacity = now < clipUntil ? '1' : '0.25';
+      if (readoutRef.current) readoutRef.current.textContent = formatDb(peak);
     };
-    updateMeter();
-    return subscribeFrame(updateMeter);
+    update();
+    return subscribeFrame(update);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
 }
@@ -35,33 +69,81 @@ const ACCENT = {
   red: { accent: 'accent-red-500', thumb: '[&::-webkit-slider-thumb]:bg-red-500 [&::-moz-range-thumb]:bg-red-500' },
 } as const;
 
-function FaderMeter({ value, onChange, meterRef, accent }: { value: number; onChange: (v: number) => void; meterRef: React.RefObject<HTMLDivElement | null>; accent: keyof typeof ACCENT }) {
+function FaderMeter({
+  value,
+  onChange,
+  getValue,
+  accent,
+  label,
+}: {
+  value: number;
+  onChange: (v: number) => void;
+  getValue: () => number | number[];
+  accent: keyof typeof ACCENT;
+  label: string;
+}) {
   const theme = ACCENT[accent];
+  const left = useRef<HTMLDivElement>(null);
+  const right = useRef<HTMLDivElement>(null);
+  const holdLeft = useRef<HTMLDivElement>(null);
+  const holdRight = useRef<HTMLDivElement>(null);
+  const readout = useRef<HTMLSpanElement>(null);
+  const clip = useRef<HTMLDivElement>(null);
+  useStereoMeter(getValue, { left, right }, { left: holdLeft, right: holdRight }, readout, clip, [getValue]);
+  const position = volumeToFaderPosition(value);
+  const db = volumeToDb(value);
+
+  const setPosition = (next: number) => onChange(faderPositionToVolume(next));
+
   return (
-    <div className="flex justify-center w-full relative h-40 shrink-0">
-      <div className="w-1.5 h-full bg-neutral-300 dark:bg-neutral-800 rounded overflow-hidden mr-6 flex flex-col justify-end">
-        <div ref={meterRef} className="w-full bg-gradient-to-t from-emerald-500 via-amber-400 to-red-500" style={{ height: '0%' }} />
+    <div className="flex flex-col items-center gap-1 w-full">
+      <div className="flex justify-center items-stretch w-full relative h-40 shrink-0 gap-1">
+        <div ref={clip} aria-hidden="true" title="Clip indicator" className="absolute -top-1 left-1/2 -translate-x-1/2 w-1.5 h-1.5 rounded-full bg-red-500 opacity-25 transition-opacity" />
+        <div className="flex gap-0.5 h-full">
+          {[left, right].map((bar, i) => (
+            <div key={i} className="relative w-1.5 h-full bg-neutral-300 dark:bg-neutral-800 rounded overflow-hidden flex flex-col justify-end">
+              <div ref={bar} className="w-full bg-gradient-to-t from-emerald-500 via-amber-400 to-red-500" style={{ height: '0%' }} />
+              <div ref={i === 0 ? holdLeft : holdRight} className="absolute left-0 right-0 h-px bg-yellow-200/90 pointer-events-none" style={{ bottom: '0%' }} />
+            </div>
+          ))}
+        </div>
+        <input
+          type="range" min="0" max="1" step="0.001" value={position}
+          aria-label={`${label} fader`}
+          aria-valuetext={formatDb(db)}
+          title="Double-click to reset to 0 dB; scroll to fine-tune"
+          onChange={(e) => setPosition(parseFloat(e.target.value))}
+          onDoubleClick={() => onChange(1)}
+          onWheel={(e) => {
+            e.preventDefault();
+            const step = e.shiftKey ? 0.004 : 0.015;
+            setPosition(Math.max(0, Math.min(1, position + (e.deltaY < 0 ? step : -step))));
+          }}
+          {...sliderGesture(`Adjust ${label.toLowerCase()} fader`)}
+          className={`h-full hover:cursor-ns-resize ${theme.accent} bg-neutral-200 dark:bg-neutral-800 rounded-full appearance-none w-1.5 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-5 [&::-webkit-slider-thumb]:h-3 ${theme.thumb} [&::-webkit-slider-thumb]:border [&::-webkit-slider-thumb]:border-neutral-400 dark:[&::-webkit-slider-thumb]:border-neutral-600 [&::-webkit-slider-thumb]:rounded-sm [&::-webkit-slider-thumb]:shadow [&::-moz-range-thumb]:appearance-none [&::-moz-range-thumb]:w-5 [&::-moz-range-thumb]:h-3 [&::-moz-range-thumb]:border [&::-moz-range-thumb]:border-neutral-400 dark:[&::-moz-range-thumb]:border-neutral-600 [&::-moz-range-thumb]:rounded-sm`}
+          style={{ writingMode: 'vertical-rl', transform: 'rotate(180deg)' }}
+        />
       </div>
-      <input
-        type="range" min="0" max="1" step="0.01" value={value}
-        aria-label="Channel fader"
-        onChange={(e) => onChange(parseFloat(e.target.value))}
-        {...sliderGesture('Adjust fader')}
-        className={`h-full hover:cursor-ns-resize ${theme.accent} bg-neutral-200 dark:bg-neutral-800 rounded-full appearance-none w-1.5 absolute right-6 top-0 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-5 [&::-webkit-slider-thumb]:h-3 ${theme.thumb} [&::-webkit-slider-thumb]:border [&::-webkit-slider-thumb]:border-neutral-400 dark:[&::-webkit-slider-thumb]:border-neutral-600 [&::-webkit-slider-thumb]:rounded-sm [&::-webkit-slider-thumb]:shadow [&::-moz-range-thumb]:appearance-none [&::-moz-range-thumb]:w-5 [&::-moz-range-thumb]:h-3 [&::-moz-range-thumb]:border [&::-moz-range-thumb]:border-neutral-400 dark:[&::-moz-range-thumb]:border-neutral-600 [&::-moz-range-thumb]:rounded-sm`}
-        style={{ writingMode: 'vertical-rl', transform: 'rotate(180deg)' }}
-      />
+      <span ref={readout} className="text-[9px] font-mono tabular-nums text-neutral-500 dark:text-neutral-400 leading-none min-h-[11px]">-∞ dB</span>
     </div>
   );
 }
 
-function PanKnob({ value, onChange }: { value: number; onChange: (v: number) => void }) {
+function PanKnob({ value, onChange, label = 'Pan' }: { value: number; onChange: (v: number) => void; label?: string }) {
   return (
     <div className="flex flex-col items-center w-full px-2 shrink-0">
-      <span className="text-[10px] text-neutral-500 font-mono mb-1">PAN</span>
+      <div className="flex items-center justify-between w-full mb-1">
+        <span className="text-[10px] text-neutral-500 font-mono">{label.toUpperCase()}</span>
+        <span className="text-[9px] text-neutral-500 font-mono tabular-nums">{formatPan(value)}</span>
+      </div>
       <input
-        type="range" min="-1" max="1" step="0.01" value={value} aria-label="Pan"
-        onChange={(e) => onChange(parseFloat(e.target.value))}
-        {...sliderGesture('Adjust pan')}
+        type="range" min="-1" max="1" step="0.01" value={value}
+        aria-label={label}
+        aria-valuetext={formatPan(value)}
+        title="Double-click to center"
+        onChange={(e) => onChange(snapPan(parseFloat(e.target.value)))}
+        onDoubleClick={() => onChange(0)}
+        {...sliderGesture(`Adjust ${label.toLowerCase()}`)}
         className={`w-full accent-blue-500 h-1 bg-neutral-200 dark:bg-neutral-700 rounded appearance-none cursor-ew-resize ${sliderThumb} [&::-webkit-slider-thumb]:bg-blue-500 [&::-moz-range-thumb]:bg-blue-500`}
       />
     </div>
@@ -112,7 +194,7 @@ function TrackSends({ track, buses }: { track: Track; buses: Bus[] }) {
                 >
                   {send.preFader ? 'PRE' : 'POST'}
                 </button>
-                <button aria-label="Remove send" onClick={() => removeSend(track.id, send.id)} className="text-neutral-400 hover:text-red-500">
+                <button aria-label={`Remove send to ${bus?.name ?? 'bus'}`} onClick={() => removeSend(track.id, send.id)} className="text-neutral-400 hover:text-red-500">
                   <X size={9} />
                 </button>
               </div>
@@ -120,6 +202,7 @@ function TrackSends({ track, buses }: { track: Track; buses: Bus[] }) {
             <input
               type="range" min="0" max="1" step="0.01" value={send.level} aria-label={`Send to ${bus?.name ?? 'bus'}`}
               onChange={(e) => updateSend(track.id, send.id, { level: parseFloat(e.target.value) })}
+              onDoubleClick={() => updateSend(track.id, send.id, { level: 0 })}
               {...sliderGesture('Adjust send level')}
               className={`w-full h-1 accent-emerald-500 bg-neutral-200 dark:bg-neutral-700 rounded appearance-none cursor-ew-resize ${sliderThumb} [&::-webkit-slider-thumb]:bg-emerald-500 [&::-moz-range-thumb]:bg-emerald-500`}
             />
@@ -130,31 +213,74 @@ function TrackSends({ track, buses }: { track: Track; buses: Bus[] }) {
   );
 }
 
+function EditableName({ name, onCommit, className }: { name: string; onCommit: (name: string) => void; className?: string }) {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState(name);
+  useEffect(() => { if (!editing) setValue(name); }, [name, editing]);
+  if (!editing) {
+    return (
+      <span className={`${className ?? ''} cursor-text`} onDoubleClick={(e) => { e.stopPropagation(); setEditing(true); }} title="Double-click to rename">
+        {name}
+      </span>
+    );
+  }
+  return (
+    <input
+      autoFocus
+      value={value}
+      aria-label="Channel name"
+      onClick={(e) => e.stopPropagation()}
+      onChange={(e) => setValue(e.target.value)}
+      onBlur={() => { setEditing(false); const next = value.trim(); if (next && next !== name) onCommit(next); }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') e.currentTarget.blur();
+        if (e.key === 'Escape') { setValue(name); setEditing(false); }
+      }}
+      className={`${className ?? ''} bg-white dark:bg-neutral-950 border border-emerald-500 rounded px-1 outline-none`}
+    />
+  );
+}
+
 function MixerChannel({ track, buses }: { track: Track; buses: Bus[]; key?: React.Key }) {
-  const { updateTrack, setTrackOutput } = useDAWStore(useShallow(state => ({ updateTrack: state.updateTrack, setTrackOutput: state.setTrackOutput })));
-  const meterRef = useRef<HTMLDivElement>(null);
-  useMeterAnimation(() => {
-    const level = engine.getMeter(track.id)?.getValue() ?? -100;
-    return Array.isArray(level) ? level[0] : level;
-  }, meterRef, [track.id]);
+  const { updateTrack, setTrackOutput, selectedTrackId, selectTrack } = useDAWStore(useShallow(state => ({
+    updateTrack: state.updateTrack,
+    setTrackOutput: state.setTrackOutput,
+    selectedTrackId: state.selectedTrackId,
+    selectTrack: state.selectTrack,
+  })));
+  const channelRef = useRef<HTMLDivElement>(null);
+  const isSelected = selectedTrackId === track.id;
+  useEffect(() => {
+    if (isSelected) channelRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [isSelected]);
 
   return (
-    <div className="w-36 shrink-0 bg-neutral-200 dark:bg-neutral-900 border-r border-neutral-300 dark:border-neutral-800 flex flex-col items-center py-2 h-full overflow-y-auto custom-scrollbar gap-2">
-      <div className="text-xs font-bold truncate w-full px-2 text-center text-neutral-600 dark:text-neutral-300 pointer-events-none">
-        {track.name}
+    <div
+      ref={channelRef}
+      data-mixer-channel={track.id}
+      onClick={() => selectTrack(track.id)}
+      className={`w-36 shrink-0 border-r border-neutral-300 dark:border-neutral-800 flex flex-col items-center py-2 h-full overflow-y-auto custom-scrollbar gap-2 border-t-2 transition-colors ${isSelected ? 'bg-emerald-50 dark:bg-neutral-800/80' : 'bg-neutral-200 dark:bg-neutral-900'}`}
+      style={{ borderTopColor: track.color }}
+    >
+      <div className="text-xs font-bold truncate w-full px-2 text-center text-neutral-600 dark:text-neutral-300">
+        <EditableName name={track.name || 'Track'} onCommit={(name) => updateTrack(track.id, { name })} className="inline-block max-w-full truncate align-middle" />
       </div>
       <div className="flex gap-1">
         <button
+          aria-label={`Mute ${track.name}`}
+          aria-pressed={track.isMuted}
           className={`w-6 h-6 rounded flex items-center justify-center text-xs font-bold ${track.isMuted ? 'bg-orange-500 text-white' : 'bg-neutral-300 dark:bg-neutral-700 text-neutral-600 dark:text-neutral-400'}`}
-          onClick={() => updateTrack(track.id, { isMuted: !track.isMuted })}
+          onClick={(e) => { e.stopPropagation(); updateTrack(track.id, { isMuted: !track.isMuted }); }}
         >M</button>
         <button
+          aria-label={`Solo ${track.name}`}
+          aria-pressed={track.isSolo}
           className={`w-6 h-6 rounded flex items-center justify-center text-xs font-bold ${track.isSolo ? 'bg-emerald-500 text-white' : 'bg-neutral-300 dark:bg-neutral-700 text-neutral-600 dark:text-neutral-400'}`}
-          onClick={() => updateTrack(track.id, { isSolo: !track.isSolo })}
+          onClick={(e) => { e.stopPropagation(); updateTrack(track.id, { isSolo: !track.isSolo }); }}
         >S</button>
       </div>
 
-      <div className="w-full px-2 flex flex-col gap-2">
+      <div className="w-full px-2 flex flex-col gap-2" onClick={(e) => e.stopPropagation()}>
         <OutputSelect value={track.outputBus ?? MASTER_BUS_ID} buses={buses} onChange={value => setTrackOutput(track.id, value)} />
         <EffectRack target={{ kind: 'track', id: track.id }} effects={track.insertEffects ?? []} />
         <TrackSends track={track} buses={buses} />
@@ -174,37 +300,48 @@ function MixerChannel({ track, buses }: { track: Track; buses: Bus[]; key?: Reac
         </div>
       </div>
 
-      <div className="flex-1 flex flex-col items-center justify-end w-full px-2 gap-2 min-h-[120px]">
-        <FaderMeter value={track.volume} onChange={v => updateTrack(track.id, { volume: v })} meterRef={meterRef} accent="emerald" />
+      <div className="flex-1 flex flex-col items-center justify-end w-full px-2 gap-2 min-h-[140px]">
+        <FaderMeter
+          label={track.name || 'Track'}
+          value={track.volume}
+          onChange={v => updateTrack(track.id, { volume: v })}
+          getValue={() => {
+            const level = engine.getMeter(track.id)?.getValue() ?? -100;
+            return level as number | number[];
+          }}
+          accent="emerald"
+        />
       </div>
-      <PanKnob value={track.pan} onChange={v => updateTrack(track.id, { pan: v })} />
+      <PanKnob value={track.pan} onChange={v => updateTrack(track.id, { pan: v })} label={`${track.name || 'Track'} pan`} />
     </div>
   );
 }
 
 function BusChannel({ bus, buses }: { bus: Bus; buses: Bus[]; key?: React.Key }) {
   const { updateBus, deleteBus, setBusOutput } = useDAWStore(useShallow(state => ({ updateBus: state.updateBus, deleteBus: state.deleteBus, setBusOutput: state.setBusOutput })));
-  const meterRef = useRef<HTMLDivElement>(null);
-  useMeterAnimation(() => {
-    const level = engine.mixer.getBusMeter(bus.id)?.getValue() ?? -100;
-    return Array.isArray(level) ? level[0] : level;
-  }, meterRef, [bus.id]);
 
   return (
-    <div className="w-36 shrink-0 bg-neutral-200/70 dark:bg-neutral-900/70 border-r border-neutral-300 dark:border-neutral-800 flex flex-col items-center py-2 h-full overflow-y-auto custom-scrollbar gap-2">
+    <div
+      className="w-36 shrink-0 bg-neutral-200/70 dark:bg-neutral-900/70 border-r border-neutral-300 dark:border-neutral-800 flex flex-col items-center py-2 h-full overflow-y-auto custom-scrollbar gap-2 border-t-2"
+      style={{ borderTopColor: bus.color }}
+    >
       <div className="flex items-center gap-1 w-full px-2">
         <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ backgroundColor: bus.color }} />
-        <span className="text-xs font-bold truncate flex-1 text-center text-neutral-600 dark:text-neutral-300">{bus.name}</span>
-        <button aria-label="Delete bus" onClick={() => deleteBus(bus.id)} className="text-neutral-400 hover:text-red-500 flex-shrink-0">
+        <EditableName name={bus.name} onCommit={(name) => updateBus(bus.id, { name })} className="text-xs font-bold truncate flex-1 text-center text-neutral-600 dark:text-neutral-300" />
+        <button aria-label={`Delete bus ${bus.name}`} onClick={() => deleteBus(bus.id)} className="text-neutral-400 hover:text-red-500 flex-shrink-0">
           <Trash2 size={11} />
         </button>
       </div>
       <div className="flex gap-1">
         <button
+          aria-label={`Mute ${bus.name}`}
+          aria-pressed={bus.isMuted}
           className={`w-6 h-6 rounded flex items-center justify-center text-xs font-bold ${bus.isMuted ? 'bg-orange-500 text-white' : 'bg-neutral-300 dark:bg-neutral-700 text-neutral-600 dark:text-neutral-400'}`}
           onClick={() => updateBus(bus.id, { isMuted: !bus.isMuted })}
         >M</button>
         <button
+          aria-label={`Solo ${bus.name}`}
+          aria-pressed={bus.isSolo}
           className={`w-6 h-6 rounded flex items-center justify-center text-xs font-bold ${bus.isSolo ? 'bg-emerald-500 text-white' : 'bg-neutral-300 dark:bg-neutral-700 text-neutral-600 dark:text-neutral-400'}`}
           onClick={() => updateBus(bus.id, { isSolo: !bus.isSolo })}
         >S</button>
@@ -213,51 +350,64 @@ function BusChannel({ bus, buses }: { bus: Bus; buses: Bus[]; key?: React.Key })
         <OutputSelect value={bus.outputBus} buses={buses} exclude={bus.id} onChange={value => setBusOutput(bus.id, value)} />
         <EffectRack target={{ kind: 'bus', id: bus.id }} effects={bus.insertEffects} />
       </div>
-      <div className="flex-1 flex flex-col items-center justify-end w-full px-2 gap-2 min-h-[120px]">
-        <FaderMeter value={bus.volume} onChange={v => updateBus(bus.id, { volume: v })} meterRef={meterRef} accent="emerald" />
+      <div className="flex-1 flex flex-col items-center justify-end w-full px-2 gap-2 min-h-[140px]">
+        <FaderMeter
+          label={bus.name}
+          value={bus.volume}
+          onChange={v => updateBus(bus.id, { volume: v })}
+          getValue={() => (engine.mixer.getBusMeter(bus.id)?.getValue() ?? -100) as number | number[]}
+          accent="emerald"
+        />
       </div>
-      <PanKnob value={bus.pan} onChange={v => updateBus(bus.id, { pan: v })} />
+      <PanKnob value={bus.pan} onChange={v => updateBus(bus.id, { pan: v })} label={`${bus.name} pan`} />
     </div>
   );
 }
 
 function MasterChannel() {
   const { masterVolume, setMasterVolume, masterInserts } = useDAWStore(useShallow(state => ({ masterVolume: state.masterVolume, setMasterVolume: state.setMasterVolume, masterInserts: state.masterInserts })));
-  const meterRef = useRef<HTMLDivElement>(null);
-  useMeterAnimation(() => {
-    const val = engine.masterMeter?.getValue() ?? -100;
-    return typeof val === 'number' ? val : -100;
-  }, meterRef, []);
 
   return (
-    <div className="w-36 shrink-0 bg-neutral-200 dark:bg-neutral-900 border-l border-neutral-300 dark:border-neutral-800 flex flex-col items-center py-2 h-full overflow-y-auto custom-scrollbar gap-2 shadow-[-4px_0_10px_rgba(0,0,0,0.1)] z-10 sticky right-0">
+    <div className="w-36 shrink-0 bg-neutral-200 dark:bg-neutral-900 border-l border-neutral-300 dark:border-neutral-800 flex flex-col items-center py-2 h-full overflow-y-auto custom-scrollbar gap-2 shadow-[-4px_0_10px_rgba(0,0,0,0.1)] z-10 sticky right-0 border-t-2 border-t-red-500">
       <div className="text-xs font-bold truncate w-full px-2 text-center text-red-600 dark:text-red-500 pointer-events-none">MASTER</div>
       <div className="w-full px-2">
         <EffectRack target={{ kind: 'master' }} effects={masterInserts} />
       </div>
-      <div className="flex-1 flex flex-col items-center justify-end w-full px-2 gap-2 min-h-[120px]">
-        <FaderMeter value={masterVolume} onChange={setMasterVolume} meterRef={meterRef} accent="red" />
-      </div>
-      <div className="mt-4 flex flex-col items-center w-full px-2 opacity-0 pointer-events-none">
-        <span className="text-[10px] text-neutral-500 font-mono mb-1">PAN</span>
-        <input type="range" className="w-full h-1" />
+      <div className="flex-1 flex flex-col items-center justify-end w-full px-2 gap-2 min-h-[140px]">
+        <FaderMeter
+          label="Master"
+          value={masterVolume}
+          onChange={setMasterVolume}
+          getValue={() => (engine.masterMeter?.getValue() ?? -100) as number | number[]}
+          accent="red"
+        />
       </div>
     </div>
   );
 }
 
 export function Mixer() {
-  const { tracks, buses, addBus, bottomPanel, setBottomPanel, panelHeight, panelFullScreen, setPanelHeight, setPanelFullScreen } = useDAWStore(useShallow(state => ({
+  const { tracks, buses, addBus, setBottomPanel, panelHeight, panelFullScreen, setPanelHeight, setPanelFullScreen } = useDAWStore(useShallow(state => ({
     tracks: state.tracks,
     buses: state.buses,
     addBus: state.addBus,
-    bottomPanel: state.bottomPanel,
     setBottomPanel: state.setBottomPanel,
     panelHeight: state.panelHeight,
     panelFullScreen: state.panelFullScreen,
     setPanelHeight: state.setPanelHeight,
     setPanelFullScreen: state.setPanelFullScreen,
   })));
+
+  const resizerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!panelFullScreen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setPanelFullScreen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [panelFullScreen, setPanelFullScreen]);
 
   return (
     <div
@@ -266,7 +416,20 @@ export function Mixer() {
     >
       {!panelFullScreen && (
         <div
-          className="absolute top-0 left-0 right-0 h-1 cursor-ns-resize hover:bg-emerald-500/50 z-20"
+          ref={resizerRef}
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Resize mixer panel"
+          aria-valuemin={150}
+          aria-valuemax={800}
+          aria-valuenow={Math.round(panelHeight)}
+          tabIndex={0}
+          title="Drag to resize; arrow keys adjust"
+          className="absolute top-0 left-0 right-0 h-1 cursor-ns-resize hover:bg-emerald-500/50 focus:outline-none focus:bg-emerald-500/70 z-20"
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowUp') { e.preventDefault(); setPanelHeight(Math.max(150, Math.min(800, panelHeight + 20))); }
+            if (e.key === 'ArrowDown') { e.preventDefault(); setPanelHeight(Math.max(150, Math.min(800, panelHeight - 20))); }
+          }}
           onPointerDown={(e) => {
             e.currentTarget.setPointerCapture(e.pointerId);
             const startY = e.clientY;
@@ -275,9 +438,11 @@ export function Mixer() {
             const onUp = () => {
               window.removeEventListener('pointermove', onMove);
               window.removeEventListener('pointerup', onUp);
+              window.removeEventListener('pointercancel', onUp);
             };
             window.addEventListener('pointermove', onMove);
             window.addEventListener('pointerup', onUp);
+            window.addEventListener('pointercancel', onUp);
           }}
         />
       )}
@@ -289,10 +454,20 @@ export function Mixer() {
           </button>
         </div>
         <div className="flex items-center gap-2">
-          <button onClick={() => setPanelFullScreen(!panelFullScreen)} className="text-neutral-500 hover:text-neutral-900 dark:hover:text-white">
+          <button
+            aria-label={panelFullScreen ? 'Exit full screen mixer' : 'Full screen mixer'}
+            title={panelFullScreen ? 'Exit full screen (Esc)' : 'Full screen mixer'}
+            onClick={() => setPanelFullScreen(!panelFullScreen)}
+            className="text-neutral-500 hover:text-neutral-900 dark:hover:text-white"
+          >
             {panelFullScreen ? '↙' : '↗'}
           </button>
-          <button onClick={() => setBottomPanel(null)} className="text-neutral-500 hover:text-neutral-900 dark:hover:text-white mb-1 leading-none text-lg font-mono font-bold ml-2">
+          <button
+            aria-label="Close mixer"
+            title="Close mixer"
+            onClick={() => setBottomPanel(null)}
+            className="text-neutral-500 hover:text-neutral-900 dark:hover:text-white mb-1 leading-none text-lg font-mono font-bold ml-2"
+          >
             &times;
           </button>
         </div>

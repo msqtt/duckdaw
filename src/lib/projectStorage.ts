@@ -127,7 +127,7 @@ function validateProjectData(project: any): void {
   for (const track of project.tracks) {
     if (typeof track?.id !== 'string' || track.id.length === 0 || trackIds.has(track.id)
       || (track.type !== 'midi' && track.type !== 'audio')
-      || !Number.isFinite(track.volume) || track.volume < 0 || track.volume > 1
+      || !Number.isFinite(track.volume) || track.volume < 0 || track.volume > 2
       || !Number.isFinite(track.pan) || track.pan < -1 || track.pan > 1) {
       throw new Error('Invalid or duplicate DuckDAW track');
     }
@@ -184,7 +184,7 @@ function validateProjectData(project: any): void {
     throw new Error('Invalid DuckDAW loop region');
   }
   const masterVolume = project.master?.volume ?? project.masterVolume;
-  if (masterVolume != null && (!Number.isFinite(masterVolume) || masterVolume < 0 || masterVolume > 1)) {
+  if (masterVolume != null && (!Number.isFinite(masterVolume) || masterVolume < 0 || masterVolume > 2)) {
     throw new Error('Invalid DuckDAW master volume');
   }
 
@@ -211,7 +211,7 @@ function validateMixGraph(project: any): void {
   const busIds = new Set<string>();
   for (const bus of buses) {
     if (typeof bus?.id !== 'string' || bus.id.length === 0 || busIds.has(bus.id) || bus.id === 'master'
-      || !Number.isFinite(bus.volume) || bus.volume < 0 || bus.volume > 1
+      || !Number.isFinite(bus.volume) || bus.volume < 0 || bus.volume > 2
       || !Number.isFinite(bus.pan) || bus.pan < -1 || bus.pan > 1
       || typeof bus.outputBus !== 'string') {
       throw new Error('Invalid or duplicate DuckDAW bus');
