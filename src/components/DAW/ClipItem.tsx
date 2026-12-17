@@ -1,18 +1,13 @@
 import React, { useState } from 'react';
-import * as Tone from 'tone';
 import { Trash2 } from 'lucide-react';
 import { useDAWStore, beginGesture, commitGesture, cancelGesture, Clip } from '../../store/dawStore';
 import { noteNameToMidi } from '../../lib/noteUtils';
+import { startPointerDrag } from '../../lib/pointerDrag';
 import { AudioWaveform } from './AudioWaveform';
 import { useShallow } from 'zustand/react/shallow';
 
-export let currentDragContext: { id: string, duration: number, offsetX: number } | null = null;
-export function setDragContext(val: any) { currentDragContext = val; }
-export function handleClipDragEnd() { currentDragContext = null; }
-
-function ClipItemComponent({ clip, trackColor, onContextMenu, onDeletePrompt }: { clip: Clip, trackColor: string, onContextMenu?: React.MouseEventHandler, key?: React.Key, onDeletePrompt?: (type: 'track'|'clip', id: string) => void }) {
-  const { selectClip, selectedClipIds, updateClip, deleteClip, zoom, snapToGrid, snapGridSize } = useDAWStore(useShallow(state => ({
-    selectClip: state.selectClip,
+function ClipItemComponent({ clip, trackColor, onContextMenu, onDeletePrompt, onClipPointerDown }: { clip: Clip, trackColor: string, onContextMenu?: React.MouseEventHandler, key?: React.Key, onDeletePrompt?: (type: 'track'|'clip', id: string) => void, onClipPointerDown?: (e: React.PointerEvent, clip: Clip) => void }) {
+  const { selectedClipIds, updateClip, deleteClip, zoom, snapToGrid, snapGridSize } = useDAWStore(useShallow(state => ({
     selectedClipIds: state.selectedClipIds,
     updateClip: state.updateClip,
     deleteClip: state.deleteClip,
@@ -20,43 +15,21 @@ function ClipItemComponent({ clip, trackColor, onContextMenu, onDeletePrompt }: 
     snapToGrid: state.snapToGrid,
     snapGridSize: state.snapGridSize
   })));
-  
+
   const isSelected = selectedClipIds.includes(clip.id);
   const PIXELS_PER_BEAT = zoom;
-  const SNAP = snapToGrid ? snapGridSize : 0.015625; // fallback size for no grid
+  const SNAP = snapToGrid ? snapGridSize : 0.015625;
   const [isEditing, setIsEditing] = useState(false);
   const [nameInput, setNameInput] = useState(clip.name || 'Clip');
 
-  // Simple Drag logic
-  const handleDragStart = (e: React.DragEvent) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const offsetX = e.clientX - rect.left;
-    currentDragContext = { id: clip.id, duration: clip.duration, offsetX };
-    e.dataTransfer.setData('text/plain', clip.id);
-    e.dataTransfer.setData('offsetX', offsetX.toString());
-    e.dataTransfer.setData('clipDuration', clip.duration.toString());
-    e.dataTransfer.effectAllowed = 'copyMove';
-    if (e.altKey) {
-        e.dataTransfer.setData('action', 'copy');
-    } else {
-        e.dataTransfer.setData('action', 'move');
-    }
-    
-    // Create a transparent drag image so we can draw our own
-    const img = new window.Image();
-    img.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'; // 1x1 transparent
-    e.dataTransfer.setDragImage(img, 0, 0);
-  };
-  
-  const handleDragEnd = () => {
-    handleClipDragEnd();
-  };
-
   return (
     <div
-      draggable={!isEditing}
-      onDragStart={handleDragStart}
-      onDragEnd={handleDragEnd}
+      data-clip-id={clip.id}
+      onPointerDown={(e) => {
+          if (isEditing || e.button !== 0) return;
+          if ((e.target as HTMLElement).closest('input,button,select,textarea')) return;
+          onClipPointerDown?.(e, clip);
+      }}
       onContextMenu={onContextMenu}
       onDoubleClick={(e) => {
           e.stopPropagation();
@@ -64,18 +37,14 @@ function ClipItemComponent({ clip, trackColor, onContextMenu, onDeletePrompt }: 
               useDAWStore.getState().setBottomPanel('piano-roll');
           }
       }}
-      className={`group absolute h-20 top-2 rounded-md border-2 overflow-hidden cursor-grab active:cursor-grabbing ${isSelected ? 'border-white z-10 shadow-lg' : 'border-transparent shadow-sm'}`}
+      className={`group absolute h-20 top-2 rounded-md border-2 overflow-hidden cursor-grab active:cursor-grabbing touch-none ${isSelected ? 'border-white z-10 shadow-lg' : 'border-transparent shadow-sm'}`}
       style={{
         left: `${clip.start * PIXELS_PER_BEAT}px`,
         width: `${clip.duration * PIXELS_PER_BEAT}px`,
         backgroundColor: trackColor,
         opacity: isSelected ? 0.9 : 0.7
       }}
-      onClick={(e) => { 
-          e.stopPropagation(); 
-          if(e.shiftKey) selectClip(clip.id, true);
-          else selectClip(clip.id); 
-      }}
+      onClick={(e) => e.stopPropagation()}
     >
         <div className="px-2 py-1 text-xs font-bold text-black/60 truncate flex justify-between items-center group relative z-10">
             {isEditing ? (
@@ -117,7 +86,6 @@ function ClipItemComponent({ clip, trackColor, onContextMenu, onDeletePrompt }: 
                 </button>
             )}
         </div>
-        {/* Draw miniature notes if midi */}
         {clip.type === 'midi' && clip.notes && (
             <div className="absolute bottom-1 left-2 pl-0 right-2 top-5 flex pointer-events-none">
                 {clip.notes.map(note => {
@@ -148,98 +116,69 @@ function ClipItemComponent({ clip, trackColor, onContextMenu, onDeletePrompt }: 
         
         {/* Resize Handles */}
         <div
-            draggable
-            onDragStart={(e) => { e.preventDefault(); e.stopPropagation(); }}
-            className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-white/50 opacity-0 group-hover:opacity-100 transition-opacity z-20"
+            className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-white/50 opacity-0 group-hover:opacity-100 transition-opacity z-20 touch-none"
             onPointerDown={(e) => {
                 e.stopPropagation();
-                e.currentTarget.setPointerCapture(e.pointerId);
-                const startX = e.clientX;
+                if (e.button !== 0) return;
                 const startBeat = clip.start;
                 const startDur = clip.duration;
                 const startOffset = clip.offset ?? 0;
-                beginGesture('Trim clip');
-
-                const onMove = (moveEvent: PointerEvent) => {
-                    const diffPx = moveEvent.clientX - startX;
-                    const diffBeats = diffPx / PIXELS_PER_BEAT;
-                    const snappedDiff = Math.round(diffBeats / SNAP) * SNAP;
-
-                    // Keep the clip end fixed and never cross beat 0.
-                    const newStart = Math.max(0, startBeat + snappedDiff);
-                    let newDur = startBeat + startDur - newStart;
-                    const appliedDiff = newStart - startBeat;
-                    if (clip.type === 'audio') {
-                        // Left-trimming audio moves the playback offset into the buffer.
-                        const newOffset = Math.max(0, startOffset + appliedDiff);
-                        const trimmedDiff = newOffset - startOffset;
-                        const adjustedStart = startBeat + trimmedDiff;
-                        newDur = startBeat + startDur - adjustedStart;
-                        if (newDur > 0) {
-                            updateClip(clip.id, { start: adjustedStart, duration: newDur, offset: newOffset });
+                startPointerDrag({
+                    startX: e.clientX,
+                    startY: e.clientY,
+                    pointerId: e.pointerId,
+                    threshold: 0,
+                    onStart: () => beginGesture('Trim clip'),
+                    onMove: ({ dx, shiftKey }) => {
+                        const diffBeats = dx / PIXELS_PER_BEAT;
+                        const snappedDiff = shiftKey ? diffBeats : Math.round(diffBeats / SNAP) * SNAP;
+                        const newStart = Math.max(0, startBeat + snappedDiff);
+                        let newDur = startBeat + startDur - newStart;
+                        const appliedDiff = newStart - startBeat;
+                        if (clip.type === 'audio') {
+                            const newOffset = Math.max(0, startOffset + appliedDiff);
+                            const trimmedDiff = newOffset - startOffset;
+                            const adjustedStart = startBeat + trimmedDiff;
+                            newDur = startBeat + startDur - adjustedStart;
+                            if (newDur > 0) {
+                                updateClip(clip.id, { start: adjustedStart, duration: newDur, offset: newOffset });
+                            }
+                            return;
                         }
-                        return;
-                    }
-                    if (newDur > 0) {
-                       updateClip(clip.id, { start: newStart, duration: newDur });
-                    }
-                };
-
-                const finish = () => {
-                    window.removeEventListener('pointermove', onMove);
-                    window.removeEventListener('pointerup', finish);
-                    window.removeEventListener('pointercancel', finish);
-                    commitGesture();
-                };
-                const cancel = () => {
-                    window.removeEventListener('pointermove', onMove);
-                    window.removeEventListener('pointerup', finish);
-                    window.removeEventListener('pointercancel', cancel);
-                    cancelGesture();
-                };
-
-                window.addEventListener('pointermove', onMove);
-                window.addEventListener('pointerup', finish);
-                window.addEventListener('pointercancel', cancel);
+                        if (newDur > 0) {
+                            updateClip(clip.id, { start: newStart, duration: newDur });
+                        }
+                    },
+                    onEnd: () => commitGesture(),
+                    onCancel: () => cancelGesture(),
+                });
             }}
         />
         <div 
-            draggable
-            onDragStart={(e) => { e.preventDefault(); e.stopPropagation(); }}
-            className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-white/50 opacity-0 group-hover:opacity-100 transition-opacity z-20"
+            className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-white/50 opacity-0 group-hover:opacity-100 transition-opacity z-20 touch-none"
             onPointerDown={(e) => {
                 e.stopPropagation();
-                e.currentTarget.setPointerCapture(e.pointerId);
-                const startX = e.clientX;
+                if (e.button !== 0) return;
                 const startDur = clip.duration;
-                beginGesture('Resize clip');
-
-                const onMove = (moveEvent: PointerEvent) => {
-                    const diffPx = moveEvent.clientX - startX;
-                    const diffBeats = diffPx / PIXELS_PER_BEAT;
-                    let newDur = Math.max(SNAP, Math.round((startDur + diffBeats) / SNAP) * SNAP);
-                    if (clip.type === 'audio' && clip.originalDuration) {
-                        newDur = Math.min(newDur, clip.originalDuration - (clip.offset ?? 0));
-                    }
-                    updateClip(clip.id, { duration: newDur });
-                };
-
-                const finish = () => {
-                    window.removeEventListener('pointermove', onMove);
-                    window.removeEventListener('pointerup', finish);
-                    window.removeEventListener('pointercancel', finish);
-                    commitGesture();
-                };
-                const cancel = () => {
-                    window.removeEventListener('pointermove', onMove);
-                    window.removeEventListener('pointerup', finish);
-                    window.removeEventListener('pointercancel', cancel);
-                    cancelGesture();
-                };
-
-                window.addEventListener('pointermove', onMove);
-                window.addEventListener('pointerup', finish);
-                window.addEventListener('pointercancel', cancel);
+                startPointerDrag({
+                    startX: e.clientX,
+                    startY: e.clientY,
+                    pointerId: e.pointerId,
+                    threshold: 0,
+                    onStart: () => beginGesture('Resize clip'),
+                    onMove: ({ dx, shiftKey }) => {
+                        const diffBeats = dx / PIXELS_PER_BEAT;
+                        let newDur = shiftKey
+                            ? Math.max(0.015625, startDur + diffBeats)
+                            : Math.max(SNAP, Math.round((startDur + diffBeats) / SNAP) * SNAP);
+                        if (clip.type === 'audio' && clip.originalDuration) {
+                            newDur = Math.min(newDur, clip.originalDuration - (clip.offset ?? 0));
+                        }
+                        updateClip(clip.id, { duration: newDur });
+                    },
+                    onEnd: () => commitGesture(),
+                    onCancel: () => cancelGesture(),
+                });
             }}
         />
     </div>

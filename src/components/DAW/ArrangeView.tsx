@@ -12,8 +12,9 @@ import { PromptModal } from '../ui/PromptModal';
 
 const SNAP_TO_BEAT = 1; // 1 beat
 
-import { TrackHeader, currentDragTrackSourceIndex, setTrackDragSource } from './TrackHeader';
-import { ClipItem, currentDragContext, setDragContext } from './ClipItem';
+import { TrackHeader } from './TrackHeader';
+import { ClipItem } from './ClipItem';
+import { startPointerDrag, resolveClipSnap, collectClipSnapTargets } from '../../lib/pointerDrag';
 import { useShallow } from 'zustand/react/shallow';
 
 export function ArrangeView() {
@@ -74,16 +75,17 @@ export function ArrangeView() {
 
   const [marquee, setMarquee] = useState<{ xA: number, yA: number, xB: number, yB: number } | null>(null);
   const [dragSnap, setDragSnap] = useState<{ trackId: string, beat: number, widthBeats?: number } | null>(null);
+  const [snapGuide, setSnapGuide] = useState<number | null>(null);
   const [dragTrackDropIndex, setDragTrackDropIndex] = useState<number | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState<{ type: 'track' | 'clip', id: string } | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const lanesRef = useRef<HTMLDivElement>(null);
   const sidebarRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const handleDragEndGlobal = () => {
       setDragSnap(null);
       setDragTrackDropIndex(null);
-      setDragContext(null);
     };
     window.addEventListener('dragend', handleDragEndGlobal);
     return () => window.removeEventListener('dragend', handleDragEndGlobal);
@@ -145,6 +147,149 @@ export function ArrangeView() {
      return () => window.removeEventListener('pointerdown', hideMenu);
   }, []);
 
+  const getPlayheadBeat = () => {
+      const running = Tone.context.state === 'running';
+      const ticks = Tone.Transport.ticks / Tone.Transport.PPQ;
+      return running ? ticks : transportPositionToBeats(Tone.Transport.position.toString(), useDAWStore.getState().timeSignature);
+  };
+
+  const handleClipPointerDown = (e: React.PointerEvent, clip: Clip) => {
+      if (e.button !== 0) return;
+      const state = useDAWStore.getState();
+      const wasSelected = state.selectedClipIds.includes(clip.id);
+      if (e.shiftKey) state.selectClip(clip.id, true);
+      else if (!wasSelected) state.selectClip(clip.id);
+
+      const selectedIds = useDAWStore.getState().selectedClipIds.filter(id => activeClips.some(c => c.id === id));
+      if (!selectedIds.includes(clip.id)) selectedIds.push(clip.id);
+      const sourceClips = activeClips.filter(c => selectedIds.includes(c.id));
+      if (sourceClips.length === 0) return;
+
+      const laneAtStart = lanesRef.current;
+      const laneRectStart = laneAtStart?.getBoundingClientRect();
+      const grabBeatOffset = laneRectStart ? (e.clientX - laneRectStart.left) / PIXELS_PER_BEAT - clip.start : 0;
+      let deltaBeats = 0;
+      let deltaTracks = 0;
+      let lastAltKey = e.altKey;
+
+      const clearPreview = () => {
+          lanesRef.current?.querySelectorAll<HTMLElement>('[data-clip-id]').forEach(el => {
+              if (selectedIds.includes(el.dataset.clipId ?? '')) el.style.transform = '';
+          });
+      };
+
+      startPointerDrag({
+          startX: e.clientX,
+          startY: e.clientY,
+          pointerId: e.pointerId,
+          threshold: 4,
+          onMove: ({ clientX, clientY, altKey, shiftKey }) => {
+              lastAltKey = altKey;
+              const lane = lanesRef.current;
+              if (!lane) return;
+              const container = containerRef.current;
+              if (container) {
+                  const viewRect = container.getBoundingClientRect();
+                  if (clientX > viewRect.right - 40) container.scrollLeft += 14;
+                  else if (clientX < viewRect.left + 40) container.scrollLeft -= 14;
+              }
+              const rect = lane.getBoundingClientRect();
+              const pointerBeat = (clientX - rect.left) / PIXELS_PER_BEAT;
+              const minStart = Math.min(...sourceClips.map(c => c.start));
+              let delta = Math.max(pointerBeat - grabBeatOffset - clip.start, -minStart);
+
+              const originIdx = tracks.findIndex(t => t.id === clip.trackId);
+              const rawTrackIdx = Math.floor((clientY - rect.top) / 96);
+              const rawTrackDelta = rawTrackIdx - originIdx;
+              let bestTrackDelta: number | null = null;
+              for (let dt = -tracks.length; dt <= tracks.length; dt++) {
+                  let valid = true;
+                  for (const c of sourceClips) {
+                      const srcIdx = tracks.findIndex(t => t.id === c.trackId);
+                      const destIdx = srcIdx + dt;
+                      if (srcIdx < 0 || destIdx < 0 || destIdx >= tracks.length || tracks[destIdx].type !== tracks[srcIdx].type) {
+                          valid = false;
+                          break;
+                      }
+                  }
+                  if (!valid) continue;
+                  if (bestTrackDelta === null || Math.abs(dt - rawTrackDelta) < Math.abs(bestTrackDelta - rawTrackDelta)) {
+                      bestTrackDelta = dt;
+                  }
+              }
+              const dt = bestTrackDelta ?? 0;
+
+              const targets = collectClipSnapTargets({
+                  clips: activeClips,
+                  excludeIds: selectedIds,
+                  markers,
+                  playhead: getPlayheadBeat(),
+                  loopStart,
+                  loopEnd,
+                  isLooping,
+              });
+              const snap = resolveClipSnap({
+                  rawStart: clip.start + delta,
+                  duration: clip.duration,
+                  grid: SNAP,
+                  snapToGrid,
+                  bypassSnap: shiftKey,
+                  thresholdBeats: 8 / PIXELS_PER_BEAT,
+                  targets,
+              });
+              deltaBeats = Math.max(snap.beat - clip.start, -minStart);
+              deltaTracks = dt;
+              setSnapGuide(snap.guideBeat);
+              const dxPx = deltaBeats * PIXELS_PER_BEAT;
+              const dyPx = dt * 96;
+              lane.querySelectorAll<HTMLElement>('[data-clip-id]').forEach(el => {
+                  if (selectedIds.includes(el.dataset.clipId ?? '')) {
+                      el.style.transform = `translate(${dxPx}px, ${dyPx}px)`;
+                  }
+              });
+          },
+          onEnd: ({ moved, altKey }) => {
+              clearPreview();
+              setSnapGuide(null);
+              if (!moved) return;
+              const current = useDAWStore.getState();
+              const orderedSources = current.clips.filter(c => selectedIds.includes(c.id));
+              const copy = altKey || lastAltKey;
+              beginGesture(copy ? 'Copy clips' : 'Move clips');
+              if (copy) {
+                  current.duplicateClips(selectedIds);
+                  const afterDup = useDAWStore.getState();
+                  const orderedAfter = afterDup.clips.filter(c => selectedIds.includes(c.id));
+                  const copies = afterDup.clips.filter(c => afterDup.selectedClipIds.includes(c.id));
+                  copies.forEach((copyClip, i) => {
+                      const src = orderedAfter[i] ?? orderedSources[i];
+                      if (!src) return;
+                      const srcIdx = tracks.findIndex(t => t.id === src.trackId);
+                      const dest = tracks[srcIdx + deltaTracks] ?? tracks[srcIdx];
+                      useDAWStore.getState().updateClip(copyClip.id, {
+                          start: Math.max(0, src.start + deltaBeats),
+                          trackId: dest?.id ?? src.trackId,
+                      });
+                  });
+              } else {
+                  for (const src of orderedSources) {
+                      const srcIdx = tracks.findIndex(t => t.id === src.trackId);
+                      const dest = tracks[srcIdx + deltaTracks] ?? tracks[srcIdx];
+                      useDAWStore.getState().updateClip(src.id, {
+                          start: Math.max(0, src.start + deltaBeats),
+                          trackId: dest.id,
+                      });
+                  }
+              }
+              commitGesture();
+          },
+          onCancel: () => {
+              clearPreview();
+              setSnapGuide(null);
+          },
+      });
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
       if ((e.target as HTMLElement).closest('.cursor-grab')) return; // Ignored if started on clip
       if (e.button !== 0) return; // Only left click // <--- actually maybe we should skip right click context menu from here! Oh it's restricted to left click. Good.
@@ -204,20 +349,12 @@ export function ArrangeView() {
 
   const handleDragOverTrack = (trackId: string, e: React.DragEvent) => {
       e.preventDefault();
-      e.dataTransfer.dropEffect = e.altKey ? 'copy' : 'move';
-      
+      if (!Array.from(e.dataTransfer.types ?? []).includes('Files')) return;
+      e.dataTransfer.dropEffect = 'copy';
       const rect = e.currentTarget.getBoundingClientRect();
       const dropX = e.clientX - rect.left;
-      let startX = dropX;
-      let widthBeats = 4; // default for external files
-      
-      if (currentDragContext) {
-          startX = Math.max(0, dropX - currentDragContext.offsetX);
-          widthBeats = currentDragContext.duration;
-      }
-      
-      const snappedBeat = Math.round((startX / PIXELS_PER_BEAT) / SNAP) * SNAP;
-      
+      const snappedBeat = Math.max(0, Math.round((dropX / PIXELS_PER_BEAT) / SNAP) * SNAP);
+      const widthBeats = 4;
       if (dragSnap?.trackId !== trackId || dragSnap?.beat !== snappedBeat || dragSnap?.widthBeats !== widthBeats) {
           setDragSnap({ trackId, beat: snappedBeat, widthBeats });
       }
@@ -259,26 +396,7 @@ export function ArrangeView() {
           return;
       }
       
-      const clipId = e.dataTransfer.getData('text/plain');
-      const offsetXStr = e.dataTransfer.getData('offsetX');
-      const action = e.dataTransfer.getData('action');
-      if (!clipId || clipId.startsWith('track:')) return;
-
-      const offsetX = offsetXStr ? parseFloat(offsetXStr) : 0;
-      const startX = Math.max(0, dropX - offsetX);
-      const beat = Math.round((startX / PIXELS_PER_BEAT) / SNAP) * SNAP;
-
-      if (action === 'copy' || e.altKey) {
-          useDAWStore.getState().duplicateClip(clipId);
-          // Set new position for copied clip
-          const state = useDAWStore.getState();
-          const newClipId = state.selectedClipIds[state.selectedClipIds.length - 1];
-          if (newClipId) {
-             updateClip(newClipId, { trackId, start: beat });
-          }
-      } else {
-          updateClip(clipId, { trackId, start: beat });
-      }
+      return;
   };
 
   useEffect(() => {
@@ -627,12 +745,32 @@ export function ArrangeView() {
                  event.stopPropagation();
                  setContextMenu({ x: event.clientX, y: event.clientY, markerId: marker.id });
                }}
-               onClick={(e) => {
+               onPointerDown={(e) => {
+                 if (e.button !== 0) return;
                  e.stopPropagation();
-                 const posStr = beatsToTransportPosition(marker.position, timeSignature);
-                 if ((Tone as any).Transport && typeof (Tone as any).Transport.position !== 'undefined') {
-                     (Tone as any).Transport.position = posStr;
-                 }
+                 const startPosition = marker.position;
+                 startPointerDrag({
+                   startX: e.clientX,
+                   startY: e.clientY,
+                   pointerId: e.pointerId,
+                   threshold: 4,
+                   onStart: () => beginGesture('Move marker'),
+                   onMove: ({ dx }) => {
+                     const beat = Math.max(0, Math.round((startPosition + dx / PIXELS_PER_BEAT) / SNAP) * SNAP);
+                     updateMarker(marker.id, { position: beat });
+                   },
+                   onEnd: ({ moved }) => {
+                     if (moved) {
+                       commitGesture();
+                     } else {
+                       const posStr = beatsToTransportPosition(startPosition, timeSignature);
+                       if ((Tone as any).Transport && typeof (Tone as any).Transport.position !== 'undefined') {
+                         (Tone as any).Transport.position = posStr;
+                       }
+                     }
+                   },
+                   onCancel: () => cancelGesture(),
+                 });
                }}
              >
                <div className="w-0 h-0 border-l-[6px] border-r-[6px] border-t-[8px] border-transparent" style={{ borderTopColor: marker.color }} />
@@ -672,8 +810,11 @@ export function ArrangeView() {
         </div>
 
         {/* Track Lanes */}
-        <div className="flex flex-col flex-1 min-h-max pb-32 relative">
+        <div ref={lanesRef} className="flex flex-col flex-1 min-h-max pb-32 relative">
           <div id="playhead-line" className="absolute top-0 bottom-0 w-px bg-emerald-500 z-30 pointer-events-none" style={{ left: '0px' }} />
+          {snapGuide !== null && (
+            <div className="absolute top-0 bottom-0 w-px bg-emerald-300 z-40 pointer-events-none" style={{ left: `${snapGuide * PIXELS_PER_BEAT}px` }} />
+          )}
           {dragTrackDropIndex !== null && (
              <div 
                  className="absolute left-0 right-0 h-[2px] bg-emerald-500 z-50 pointer-events-none"
@@ -713,6 +854,7 @@ export function ArrangeView() {
                         clip={c} 
                         trackColor={t.color} 
                         onDeletePrompt={(type, id) => setDeleteConfirm({ type, id })}
+                        onClipPointerDown={handleClipPointerDown}
                         onContextMenu={(e) => {
                             e.preventDefault();
                             e.stopPropagation();

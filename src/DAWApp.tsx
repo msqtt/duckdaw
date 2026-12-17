@@ -11,7 +11,7 @@ import { PianoRoll } from './components/DAW/PianoRoll';
 import { Mixer } from './components/DAW/Mixer';
 import { ExportModal } from './components/DAW/ExportModal';
 import { ConfirmModal } from './components/ui/ConfirmModal';
-import { dawStore, useDAWStore } from './store/dawStore';
+import { dawStore, useDAWStore, cancelGesture, isGestureActive } from './store/dawStore';
 import { useShallow } from 'zustand/react/shallow';
 import { engine } from './lib/audioEngine';
 import { MidiCapture, connectMidiInputs } from './lib/midiInput';

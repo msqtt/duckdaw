@@ -5,11 +5,8 @@ import { useShallow } from 'zustand/react/shallow';
 import { Dropdown } from '../ui/Dropdown';
 import { listInstrumentPlugins } from '../../lib/plugins/registry';
 import '../../lib/plugins/builtins';
+import { startPointerDrag } from '../../lib/pointerDrag';
 import { SynthEditor } from './SynthEditor';
-
-export let currentDragTrackSourceIndex: number | null = null;
-export function setTrackDragSource(val: any) { currentDragTrackSourceIndex = val; }
-export function handleTrackDragEnd() { currentDragTrackSourceIndex = null; }
 
 function TrackHeaderComponent({ track, index, onDeletePrompt, dragTargetIndex, setDragTargetIndex }: { track: Track, index: number, key?: React.Key, onDeletePrompt?: (type: 'track'|'clip', id: string) => void, dragTargetIndex?: number | null, setDragTargetIndex?: (i: number | null) => void }) {
   const { updateTrack, selectTrack, selectedTrackId, deleteTrack, reorderTrack } = useDAWStore(useShallow(state => ({
@@ -28,52 +25,39 @@ function TrackHeaderComponent({ track, index, onDeletePrompt, dragTargetIndex, s
 
   return (
     <div 
-      draggable={!isEditing && canDrag}
-      onDragStart={(e) => {
-          if ((e.target as HTMLElement).tagName === 'INPUT') {
-              e.preventDefault();
-              return;
-          }
-          e.dataTransfer.setData('text/plain', `track:${index}`);
-          e.dataTransfer.setData('trackIndex', index.toString());
-          e.dataTransfer.effectAllowed = 'move';
-          currentDragTrackSourceIndex = index;
+      data-track-header={index}
+      onPointerDown={(e) => {
+          if (isEditing || !canDrag || e.button !== 0) return;
+          if ((e.target as HTMLElement).closest('input,button,select,textarea,label')) return;
+          const trackId = track.id;
+          let dropIndex: number | null = null;
+          startPointerDrag({
+              startX: e.clientX,
+              startY: e.clientY,
+              pointerId: e.pointerId,
+              threshold: 5,
+              onMove: ({ clientY }) => {
+                  const headers = Array.from(document.querySelectorAll<HTMLElement>('[data-track-header]'));
+                  let slot = headers.length;
+                  for (let i = 0; i < headers.length; i++) {
+                      const rect = headers[i].getBoundingClientRect();
+                      if (clientY < rect.top + rect.height / 2) { slot = i; break; }
+                  }
+                  dropIndex = slot;
+                  setDragTargetIndex?.(slot);
+              },
+              onEnd: ({ moved }) => {
+                  if (moved && dropIndex !== null) reorderTrack(trackId, dropIndex);
+                  dropIndex = null;
+                  setDragTargetIndex?.(null);
+              },
+              onCancel: () => {
+                  dropIndex = null;
+                  setDragTargetIndex?.(null);
+              },
+          });
       }}
-      onDragOver={(e) => {
-          e.preventDefault();
-          if (currentDragTrackSourceIndex !== null && setDragTargetIndex) {
-               const rect = e.currentTarget.getBoundingClientRect();
-               const isTopHalf = (e.clientY - rect.top) < (rect.height / 2);
-               setDragTargetIndex(isTopHalf ? index : index + 1);
-          }
-      }}
-      onDragLeave={(e) => {
-          // avoid clearing immediately to reduce flicker
-      }}
-      onDrop={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          let fromIndexRaw = e.dataTransfer.getData('trackIndex') || e.dataTransfer.getData('trackindex');
-          
-          if (!fromIndexRaw) {
-              const textPlain = e.dataTransfer.getData('text/plain');
-              if (textPlain && textPlain.startsWith('track:')) {
-                  fromIndexRaw = textPlain.split(':')[1];
-              }
-          }
-
-          if (fromIndexRaw) {
-              const fromIndex = parseInt(fromIndexRaw);
-              const tracks = useDAWStore.getState().tracks;
-              const target = dragTargetIndex !== null && dragTargetIndex !== undefined ? dragTargetIndex : index;
-              if (!isNaN(fromIndex) && tracks[fromIndex]) {
-                  reorderTrack(tracks[fromIndex].id, target);
-              }
-          }
-          handleTrackDragEnd();
-          if (setDragTargetIndex) setDragTargetIndex(null);
-      }}
-      className={`h-24 border-b border-neutral-300 dark:border-neutral-800 flex flex-col justify-center px-3 relative group transition-colors select-none ${isSelected ? 'bg-neutral-200 dark:bg-neutral-800' : 'hover:bg-neutral-200 dark:hover:bg-neutral-800/80 bg-neutral-100 dark:bg-neutral-900'}`}
+      className={`h-24 border-b border-neutral-300 dark:border-neutral-800 flex flex-col justify-center px-3 relative group transition-colors select-none touch-none ${isSelected ? 'bg-neutral-200 dark:bg-neutral-800' : 'hover:bg-neutral-200 dark:hover:bg-neutral-800/80 bg-neutral-100 dark:bg-neutral-900'}`}
       onClick={() => selectTrack(track.id)}
     >
         {/* DropIndicator */}
