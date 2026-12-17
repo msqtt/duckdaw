@@ -107,12 +107,24 @@ export function Dialog({
 
   if (!isOpen || typeof document === 'undefined') return null;
 
+  const stopPortalEvent = (event: React.SyntheticEvent) => event.stopPropagation();
+
   return createPortal(
     <div
       className={`fixed inset-0 bg-black/50 flex justify-center p-4 ${align === 'start' ? 'items-start pt-[12vh]' : 'items-center'} ${overlayClassName}`}
       onPointerDown={event => {
+        event.stopPropagation();
         if (closeOnBackdrop && event.target === event.currentTarget) onCloseRef.current();
       }}
+      onClick={stopPortalEvent}
+      onDoubleClick={stopPortalEvent}
+      onMouseDown={stopPortalEvent}
+      onContextMenu={stopPortalEvent}
+      onWheel={stopPortalEvent}
+      onTouchStart={stopPortalEvent}
+      onTouchMove={stopPortalEvent}
+      onTouchEnd={stopPortalEvent}
+      onKeyDown={stopPortalEvent}
     >
       <div
         ref={panel}

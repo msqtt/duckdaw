@@ -154,4 +154,12 @@ describe('cross-component compliance contracts', () => {
     expect(lanes).toContain('useMemo<AutomationContext>');
     expect(lanes).toContain('masterVolume: state.masterVolume');
   });
+
+  it('isolates modal pointer and keyboard events from components behind the portal', () => {
+    const dialog = source('../components/ui/Dialog.tsx');
+    expect(dialog).toContain('const stopPortalEvent = (event: React.SyntheticEvent) => event.stopPropagation();');
+    expect(dialog).toContain('onClick={stopPortalEvent}');
+    expect(dialog).toContain('onKeyDown={stopPortalEvent}');
+    expect(dialog).toContain('event.stopPropagation();\n        if (closeOnBackdrop');
+  });
 });
