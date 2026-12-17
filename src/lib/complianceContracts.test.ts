@@ -19,7 +19,7 @@ describe('cross-component compliance contracts', () => {
     expect(settings).not.toContain("localStorage.setItem('github_token'");
     expect(settings).toContain('avoid using it on untrusted pages');
     expect(settings).toContain('Clear GitHub token');
-    expect(settings).toContain('res.status === 409');
+    expect(source('../lib/githubSync.ts')).toContain('GitHubConflictError');
   });
 
   it('provides theme persistence and dynamic System-theme handling', () => {

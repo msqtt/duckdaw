@@ -1,30 +1,36 @@
-import React, { useState, useEffect } from 'react';
-import { dawStore, useDAWStore, resetHistory } from '../../store/dawStore';
+import React, { useState, useEffect, useRef } from 'react';
+import { useDAWStore, resetHistory } from '../../store/dawStore';
 import { useShallow } from 'zustand/react/shallow';
-import { Github, FileDown, FileUp, Moon, Sun, X } from 'lucide-react';
-import { Dropdown } from '../ui/Dropdown';
+import { Github, FileDown, FileUp, X, RefreshCw, LogOut, CloudUpload, CloudDownload } from 'lucide-react';
 import { createDuckDawPackage, loadDuckDawPackage, saveProject, clearSavedFileHandle, confirmDiscardChanges, validatePersistedProjectState, listRecoverySnapshots, restoreRecoverySnapshot, deleteRecoverySnapshot, clearRecoverySnapshot, clearRecentProjects, getTemplates, deleteTemplate, type RecoverySnapshotSummary } from '../../lib/projectStorage';
+import {
+  GitHubConflictError, downloadGitHubPackage, getRemoteFileInfo, uploadGitHubPackage, validateGitHubToken,
+  type GitHubStrategy, type RemoteFileInfo,
+} from '../../lib/githubSync';
 import toast from 'react-hot-toast';
 
-
-function buildGitHubContentsUrl(repo: string, path: string): string {
-  const [owner, repository, ...extra] = repo.split('/');
-  if (!owner || !repository || extra.length > 0) throw new Error('Repository must use owner/repo format');
-  const encodedPath = path.split('/').filter(Boolean).map(encodeURIComponent).join('/');
-  if (!encodedPath) throw new Error('GitHub file path is required');
-  return `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repository)}/contents/${encodedPath}`;
-}
 export function SettingsModal({ onClose }: { onClose: () => void }) {
   const titleId = React.useId();
-  const { theme, toggleTheme, getProjectData, loadProject } = useDAWStore(useShallow(state => ({
+  const { theme, toggleTheme, getProjectData, loadProject, projectName, tracks, clips } = useDAWStore(useShallow(state => ({
     theme: state.theme,
     toggleTheme: state.toggleTheme,
     getProjectData: state.getProjectData,
     loadProject: state.loadProject,
+    projectName: state.projectName,
+    tracks: state.tracks,
+    clips: state.clips,
   })));
   const [githubToken, setGithubToken] = useState(sessionStorage.getItem('github_token') || '');
   const [githubRepo, setGithubRepo] = useState(localStorage.getItem('github_repo') || '');
   const [githubPath, setGithubPath] = useState(localStorage.getItem('github_path') || 'webdaw_project.duckdaw');
+  const [githubBranch, setGithubBranch] = useState(localStorage.getItem('github_branch') || 'main');
+  const [githubStrategy, setGithubStrategy] = useState<GitHubStrategy>((localStorage.getItem('github_strategy') as GitHubStrategy) || 'auto');
+  const [githubLogin, setGithubLogin] = useState<string | null>(sessionStorage.getItem('github_login'));
+  const [remoteInfo, setRemoteInfo] = useState<RemoteFileInfo | null>(null);
+  const [syncStatus, setSyncStatus] = useState<{ label: string; loaded: number; total: number } | null>(null);
+  const [conflict, setConflict] = useState<{ message: string; remote?: RemoteFileInfo } | null>(null);
+  const [newPath, setNewPath] = useState('');
+  const abortRef = useRef<AbortController | null>(null);
   const [snapshots, setSnapshots] = useState<RecoverySnapshotSummary[]>([]);
   const [templateCount, setTemplateCount] = useState(0);
   const [storageUsage, setStorageUsage] = useState<{ usage: number; quota: number } | null>(null);
@@ -84,130 +90,152 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     }
   };
 
-  const saveGithubSettings = () => {
+  const saveGithubSettings = (overrides?: Partial<{ path: string }>) => {
+    const nextPath = overrides?.path ?? githubPath;
     sessionStorage.setItem('github_token', githubToken);
+    sessionStorage.setItem('github_login', githubLogin || '');
     localStorage.setItem('github_repo', githubRepo);
-    localStorage.setItem('github_path', githubPath);
+    localStorage.setItem('github_path', nextPath);
+    localStorage.setItem('github_branch', githubBranch || 'main');
+    localStorage.setItem('github_strategy', githubStrategy);
+    if (overrides?.path) setGithubPath(overrides.path);
   };
 
-  const handleGithubSave = async () => {
+  const githubConfig = (overrides?: Partial<{ path: string }>) => ({
+    token: githubToken,
+    repo: githubRepo,
+    path: overrides?.path ?? githubPath,
+    branch: githubBranch || 'main',
+    strategy: githubStrategy,
+  });
+
+  const validateConfig = () => {
     if (!githubToken || !githubRepo || !githubPath) {
       toast.error('Please fill in token, repo (owner/repo), and path');
-      return;
+      return false;
     }
-    if (!githubPath.endsWith('.duckdaw')) {
-      toast.error('Path must end with .duckdaw for packaging format');
-      return;
-    }
-    saveGithubSettings();
+    return true;
+  };
 
+  const handleValidateToken = async () => {
+    if (!githubToken.trim()) {
+      toast.error('Enter a personal access token first');
+      return;
+    }
     try {
-      const githubUrl = buildGitHubContentsUrl(githubRepo, githubPath);
+      const user = await validateGitHubToken(githubToken);
+      setGithubLogin(user.login);
+      sessionStorage.setItem('github_login', user.login);
+      toast.success(`Signed in to GitHub as ${user.login}`);
+    } catch (error) {
+      setGithubLogin(null);
+      sessionStorage.removeItem('github_login');
+      toast.error(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const handleSignOut = () => {
+    abortRef.current?.abort();
+    sessionStorage.removeItem('github_token');
+    sessionStorage.removeItem('github_login');
+    setGithubToken('');
+    setGithubLogin(null);
+    setRemoteInfo(null);
+    setConflict(null);
+    setSyncStatus(null);
+    toast.success('Signed out of GitHub');
+  };
+
+  const refreshRemote = async (overrides?: Partial<{ path: string }>) => {
+    if (!validateConfig()) return;
+    saveGithubSettings(overrides);
+    try {
+      const info = await getRemoteFileInfo(githubConfig(overrides));
+      setRemoteInfo(info);
+      toast.success(info.exists ? 'Remote project info loaded' : 'No remote project at this path yet');
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const performSave = async (options: { force?: boolean; expectedSha?: string; pathOverride?: string } = {}) => {
+    const activePath = options.pathOverride ?? githubPath;
+    if (!validateConfig()) return;
+    saveGithubSettings(options.pathOverride ? { path: activePath } : undefined);
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setConflict(null);
+    setSyncStatus({ label: 'Packaging project…', loaded: 0, total: 1 });
+    try {
       const blob = await createDuckDawPackage();
-      const arrayBuffer = await blob.arrayBuffer();
-      // base64 encode the ArrayBuffer
-      const uint8Array = new Uint8Array(arrayBuffer);
-      let binaryString = '';
-      for (let i = 0; i < uint8Array.length; i++) {
-        binaryString += String.fromCharCode(uint8Array[i]);
-      }
-      const content = btoa(binaryString);
-
-      // Get current SHA if file exists to update it
-      let sha;
-      const getRes = await fetch(githubUrl, {
-        headers: {
-          'Authorization': `token ${githubToken}`,
-          'Accept': 'application/vnd.github.v3+json'
-        }
+      const result = await uploadGitHubPackage(blob, githubConfig({ path: activePath }), {
+        signal: controller.signal,
+        force: options.force,
+        expectedSha: options.expectedSha,
+        onProgress: info => setSyncStatus({ label: info.phase, loaded: info.loaded, total: info.total }),
       });
-      if (getRes.ok) {
-        const json = await getRes.json();
-        sha = json.sha;
-      }
-
-      const res = await fetch(githubUrl, {
-        method: 'PUT',
-        headers: {
-          'Authorization': `token ${githubToken}`,
-          'Accept': 'application/vnd.github.v3+json',
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          message: "Update WebDAW project via App",
-          content,
-          sha
-        })
-      });
-
-      if (res.ok) {
-        toast.success('Project saved to GitHub successfully');
+      const skipped = result.skippedUnchanged ? ` (${result.skippedUnchanged} unchanged samples reused)` : '';
+      toast.success(
+        <span>
+          Saved to GitHub{skipped}{' '}
+          {result.commitUrl && <a className="underline" href={result.commitUrl} target="_blank" rel="noreferrer">view commit</a>}
+        </span>,
+      );
+      await refreshRemote({ path: activePath });
+    } catch (error: any) {
+      if (error?.name === 'AbortError') {
+        toast.error('GitHub upload cancelled');
+      } else if (error instanceof GitHubConflictError) {
+        setConflict({ message: error.message, remote: error.remote });
       } else {
-        const error = await res.json();
-        if (res.status === 409) {
-          toast.error('GitHub conflict: the remote file changed. Reload it or save to a different path.');
-        } else {
-          toast.error(`GitHub save failed: ${error.message}`);
-        }
+        toast.error(error instanceof Error ? error.message : String(error));
       }
-    } catch(error) {
-      toast.error(`GitHub save failed: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      if (abortRef.current === controller) abortRef.current = null;
+      setSyncStatus(null);
     }
   };
 
-  const handleGithubLoad = async () => {
-    if (!githubToken || !githubRepo || !githubPath) {
-      toast.error('Please fill in token, repo (owner/repo), and path');
-      return;
-    }
-    saveGithubSettings();
+  const handleGithubSave = () => performSave();
 
+  const loadRemoteIntoProject = async (overrides?: Partial<{ path: string }>) => {
+    if (!validateConfig()) return;
+    if (!(await confirmDiscardChanges())) return;
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setConflict(null);
+    setSyncStatus({ label: 'Downloading remote project…', loaded: 0, total: 1 });
     try {
-      const githubUrl = buildGitHubContentsUrl(githubRepo, githubPath);
-      const res = await fetch(githubUrl, {
-        headers: {
-          'Authorization': `token ${githubToken}`,
-          'Accept': 'application/vnd.github.v3+json'
-        }
+      const blob = await downloadGitHubPackage(githubConfig(overrides), {
+        signal: controller.signal,
+        onProgress: info => setSyncStatus({ label: info.phase, loaded: info.loaded, total: Math.max(1, info.total) }),
       });
-
-      if (res.ok) {
-        if (!(await confirmDiscardChanges())) return;
-        const json = await res.json();
-        const base64Content = json.content;
-        
-        if (githubPath.endsWith('.json')) {
-           // Legacy load
-           const content = atob(base64Content);
-           const data = JSON.parse(content);
-           validatePersistedProjectState(data);
-           loadProject(data);
-           useDAWStore.getState().setDirty(true);
-        } else {
-           // DuckDAW load
-           const binaryString = atob(base64Content);
-           const len = binaryString.length;
-           const bytes = new Uint8Array(len);
-           for (let i = 0; i < len; i++) {
-              bytes[i] = binaryString.charCodeAt(i);
-           }
-           const fileBlob = new Blob([bytes], { type: 'application/zip' });
-           const pkg = await loadDuckDawPackage(fileBlob);
-           loadProject(pkg.project);
-        }
-
-        resetHistory();
-        await clearSavedFileHandle();
-        toast.success('Project loaded from GitHub successfully');
-        onClose();
-      } else {
-        const error = await res.json();
-        toast.error(`GitHub load failed: ${error.message}`);
-      }
-    } catch(error) {
-      toast.error(`GitHub load failed: ${error instanceof Error ? error.message : String(error)}`);
+      const pkg = await loadDuckDawPackage(blob);
+      useDAWStore.getState().loadProject(pkg.project);
+      useDAWStore.getState().setProjectName(pkg.manifest.name || useDAWStore.getState().projectName);
+      resetHistory();
+      await clearSavedFileHandle();
+      saveGithubSettings(overrides);
+      toast.success('Project loaded from GitHub');
+      onClose();
+    } catch (error: any) {
+      if (error?.name === 'AbortError') toast.error('GitHub download cancelled');
+      else toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (abortRef.current === controller) abortRef.current = null;
+      setSyncStatus(null);
     }
   };
+
+  const handleGithubLoad = () => loadRemoteIntoProject();
+
+  const cancelSync = () => {
+    abortRef.current?.abort();
+  };
+
+  const progressPercent = syncStatus && syncStatus.total > 0
+    ? Math.min(100, Math.round((syncStatus.loaded / syncStatus.total) * 100))
+    : 0;
 
   return (
     <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
@@ -356,60 +384,203 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
 
           {/* GitHub Sync Section */}
           <div className="space-y-3">
-            <h3 className="text-sm font-semibold uppercase text-neutral-500">GitHub Sync</h3>
-            <div className="space-y-2">
-              <input 
-                type="password" 
-                aria-label="GitHub personal access token"
-                placeholder="Personal Access Token" 
-                value={githubToken} 
-                onChange={(e) => setGithubToken(e.target.value)}
-                className="w-full bg-neutral-200 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 rounded px-3 py-2 outline-none focus:border-emerald-500"
-              />
-              <input 
-                type="text" 
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold uppercase text-neutral-500">GitHub Sync</h3>
+              {githubLogin && (
+                <span className="flex items-center gap-1 text-[11px] text-emerald-600 dark:text-emerald-400">
+                  Signed in as {githubLogin}
+                  <button type="button" onClick={handleSignOut} className="ml-1 inline-flex items-center gap-0.5 text-red-500 hover:underline" title="Clear GitHub token" aria-label="Clear GitHub token">
+                    <LogOut size={11} /> Clear GitHub token
+                  </button>
+                </span>
+              )}
+            </div>
+            <div className="space-y-2 text-xs">
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  aria-label="GitHub personal access token"
+                  placeholder="Personal Access Token"
+                  value={githubToken}
+                  onChange={(e) => setGithubToken(e.target.value)}
+                  className="flex-1 min-w-0 bg-neutral-200 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 rounded px-3 py-2 outline-none focus:border-emerald-500"
+                />
+                <button
+                  type="button"
+                  onClick={handleValidateToken}
+                  className="px-3 py-2 rounded bg-neutral-200 dark:bg-neutral-800 hover:bg-neutral-300 dark:hover:bg-neutral-700 whitespace-nowrap"
+                >
+                  Validate
+                </button>
+              </div>
+              <input
+                type="text"
                 aria-label="GitHub repository"
-                placeholder="Repository (e.g. user/repo)" 
-                value={githubRepo} 
+                placeholder="Repository (e.g. user/repo)"
+                value={githubRepo}
                 onChange={(e) => setGithubRepo(e.target.value)}
                 className="w-full bg-neutral-200 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 rounded px-3 py-2 outline-none focus:border-emerald-500"
               />
-              <input 
-                type="text" 
-                aria-label="GitHub project file path"
-                placeholder="File Path (e.g. project.json)" 
-                value={githubPath} 
-                onChange={(e) => setGithubPath(e.target.value)}
-                className="w-full bg-neutral-200 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 rounded px-3 py-2 outline-none focus:border-emerald-500"
-              />
-              <div className="flex gap-2 pt-2">
-                <button 
+              <div className="grid grid-cols-[1fr_110px] gap-2">
+                <input
+                  type="text"
+                  aria-label="GitHub project file path"
+                  placeholder="Path (project.duckdaw or folder/)"
+                  value={githubPath}
+                  onChange={(e) => setGithubPath(e.target.value)}
+                  className="w-full bg-neutral-200 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 rounded px-3 py-2 outline-none focus:border-emerald-500"
+                />
+                <input
+                  type="text"
+                  aria-label="GitHub branch"
+                  placeholder="main"
+                  value={githubBranch}
+                  onChange={(e) => setGithubBranch(e.target.value)}
+                  className="w-full bg-neutral-200 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 rounded px-3 py-2 outline-none focus:border-emerald-500"
+                />
+              </div>
+              <label className="flex items-center gap-2">
+                <span className="text-neutral-500 whitespace-nowrap">Storage layout</span>
+                <select
+                  aria-label="GitHub storage layout"
+                  value={githubStrategy}
+                  onChange={(e) => setGithubStrategy(e.target.value as GitHubStrategy)}
+                  className="flex-1 bg-neutral-200 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 rounded px-2 py-1.5 outline-none focus:border-emerald-500"
+                >
+                  <option value="auto">Auto (folder for audio/large projects)</option>
+                  <option value="single">Single .duckdaw file</option>
+                  <option value="folder">Folder via Git Data API (dedupes samples)</option>
+                </select>
+              </label>
+              <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                Folder layout stores manifest/project JSON plus content-addressed sample blobs, so unchanged audio is not re-uploaded.
+                The token stays only in this browser session and is cleared when the tab closes or you clear it; avoid using it on untrusted pages.
+              </p>
+
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={Boolean(syncStatus)}
                   onClick={handleGithubSave}
-                  className="flex-1 flex items-center justify-center gap-2 px-3 py-2 bg-neutral-800 text-white dark:bg-neutral-200 dark:text-black hover:bg-neutral-700 dark:hover:bg-neutral-300 rounded transition-colors"
+                  className="flex-1 flex items-center justify-center gap-2 px-3 py-2 bg-neutral-800 text-white dark:bg-neutral-200 dark:text-black hover:bg-neutral-700 dark:hover:bg-neutral-300 rounded transition-colors disabled:opacity-50"
                 >
-                  <Github size={16} /> Save to GitHub
+                  <CloudUpload size={16} /> Save to GitHub
                 </button>
-                <button 
+                <button
+                  type="button"
+                  disabled={Boolean(syncStatus)}
                   onClick={handleGithubLoad}
-                  className="flex-1 flex items-center justify-center gap-2 px-3 py-2 border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-200 dark:hover:bg-neutral-800 rounded transition-colors"
+                  className="flex-1 flex items-center justify-center gap-2 px-3 py-2 border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-200 dark:hover:bg-neutral-800 rounded transition-colors disabled:opacity-50"
                 >
-                  <Github size={16} /> Load from GitHub
+                  <CloudDownload size={16} /> Load from GitHub
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(syncStatus)}
+                  onClick={() => refreshRemote()}
+                  title="Check remote status"
+                  aria-label="Check remote status"
+                  className="px-2.5 py-2 border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-200 dark:hover:bg-neutral-800 rounded transition-colors disabled:opacity-50"
+                >
+                  <RefreshCw size={16} />
                 </button>
               </div>
-              <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                You need a <a href="https://github.com/settings/tokens" target="_blank" rel="noreferrer" className="text-emerald-500 hover:underline">Classic PAT</a> with `repo` scope. The token is kept only for this browser session; avoid using it on untrusted pages.
+
+              <div className="bg-neutral-200 dark:bg-neutral-800 rounded-lg p-2.5 space-y-1">
+                <div>
+                  <span className="font-semibold">Local:</span> {projectName} · {tracks.length} tracks · {clips.length} clips
+                </div>
+                {remoteInfo ? (
+                  <div className="space-y-0.5">
+                    {remoteInfo.exists ? (
+                      <>
+                        <div>
+                          <span className="font-semibold">Remote:</span> {remoteInfo.path}@{remoteInfo.branch} ({remoteInfo.layout})
+                          {remoteInfo.sha && <> · sha {remoteInfo.sha.slice(0, 8)}</>}
+                          {typeof remoteInfo.size === 'number' && <> · {(remoteInfo.size / 1024).toFixed(1)} KB</>}
+                        </div>
+                        {(remoteInfo.updatedAt || remoteInfo.commitMessage) && (
+                          <div className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                            {remoteInfo.updatedAt && new Date(remoteInfo.updatedAt).toLocaleString()}
+                            {remoteInfo.commitAuthor && <> · {remoteInfo.commitAuthor}</>}
+                            {remoteInfo.commitMessage && <> · {remoteInfo.commitMessage.split('\n')[0]}</>}
+                            {remoteInfo.commitUrl && (
+                              <> · <a className="text-emerald-500 hover:underline" href={remoteInfo.commitUrl} target="_blank" rel="noreferrer">commit</a></>
+                            )}
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <div><span className="font-semibold">Remote:</span> no project at this path yet</div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="text-neutral-500">Remote status not checked. Use the refresh button before overwriting.</div>
+                )}
+              </div>
+
+              {syncStatus && (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="capitalize">{syncStatus.label}… {progressPercent}%</span>
+                    <button type="button" onClick={cancelSync} className="text-red-500 hover:underline">Cancel</button>
+                  </div>
+                  <div className="h-1.5 bg-neutral-300 dark:bg-neutral-700 rounded-full overflow-hidden">
+                    <div className="h-full bg-emerald-500 transition-all" style={{ width: `${progressPercent}%` }} />
+                  </div>
+                </div>
+              )}
+
+              {conflict && (
+                <div className="rounded-lg border border-amber-500/50 bg-amber-500/10 p-2.5 space-y-2">
+                  <div className="font-semibold text-amber-700 dark:text-amber-300">Sync conflict</div>
+                  <div>{conflict.message}</div>
+                  {conflict.remote?.exists && (
+                    <div className="text-[11px]">
+                      Remote: sha {conflict.remote.sha?.slice(0, 8) ?? 'folder'}, {typeof conflict.remote.size === 'number' ? `${(conflict.remote.size / 1024).toFixed(1)} KB` : 'folder layout'}
+                      {conflict.remote.updatedAt && <>, updated {new Date(conflict.remote.updatedAt).toLocaleString()}</>}
+                    </div>
+                  )}
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => performSave({ force: true, expectedSha: conflict.remote?.sha })}
+                      className="px-2 py-1 rounded bg-amber-600 text-white hover:bg-amber-500"
+                    >
+                      Keep local (overwrite remote)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => loadRemoteIntoProject()}
+                      className="px-2 py-1 rounded bg-neutral-300 dark:bg-neutral-700 hover:bg-neutral-400 dark:hover:bg-neutral-600"
+                    >
+                      Load remote (discard local)
+                    </button>
+                  </div>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      aria-label="New GitHub path for local copy"
+                      placeholder="New path (e.g. project-copy.duckdaw)"
+                      value={newPath}
+                      onChange={e => setNewPath(e.target.value)}
+                      className="flex-1 min-w-0 bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded px-2 py-1"
+                    />
+                    <button
+                      type="button"
+                      disabled={!newPath.trim()}
+                      onClick={() => performSave({ pathOverride: newPath.trim() })}
+                      className="px-2 py-1 rounded bg-neutral-300 dark:bg-neutral-700 hover:bg-neutral-400 dark:hover:bg-neutral-600 disabled:opacity-40"
+                    >
+                      Save as new path
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                Use a <a href="https://github.com/settings/tokens" target="_blank" rel="noreferrer" className="text-emerald-500 hover:underline">Classic PAT</a> or fine-grained token with Contents read/write permission. Errors 401/403/404/409/422/429 are reported with recovery hints.
               </p>
-              <button
-                type="button"
-                onClick={() => {
-                  sessionStorage.removeItem('github_token');
-                  setGithubToken('');
-                  toast.success('GitHub token cleared');
-                }}
-                className="text-xs text-red-500 hover:underline"
-              >
-                Clear GitHub token
-              </button>
             </div>
           </div>
         </div>
