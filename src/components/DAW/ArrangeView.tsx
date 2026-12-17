@@ -374,6 +374,7 @@ export function ArrangeView() {
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
       if ((e.target as HTMLElement).closest('.cursor-grab')) return; // Ignored if started on clip
+      if ((e.target as HTMLElement).closest('[data-automation-lane]')) return; // Automation lanes handle their own pointer/double-click gestures
       if (e.button !== 0) return; // Only left click // <--- actually maybe we should skip right click context menu from here! Oh it's restricted to left click. Good.
       if (!containerRef.current) return;
       const rect = containerRef.current.getBoundingClientRect();

@@ -148,6 +148,11 @@ describe('cross-component compliance contracts', () => {
     expect(arrange).toContain('lastTimelineScrollTop');
   });
 
+  it('leaves automation lane pointer and double-click gestures to the lane', () => {
+    const arrange = source('../components/DAW/ArrangeView.tsx');
+    expect(arrange).toContain("closest('[data-automation-lane]')");
+  });
+
   it('keeps useShallow selectors reference-stable to avoid infinite render loops', () => {
     const lanes = source('../components/DAW/AutomationLanes.tsx');
     expect(lanes).not.toContain('lanesCtx: {');
