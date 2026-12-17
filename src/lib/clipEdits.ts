@@ -143,7 +143,7 @@ export interface PlayableNote {
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 
-// Expands clip-level loop/reverse and applies clip fade envelopes to note
+// Expands clip-level loop and applies clip fade envelopes to note
 // velocities so MIDI clips respond to the same editing fields as audio clips.
 export function expandClipNotes(clip: Clip): PlayableNote[] {
   const notes = clip.notes ?? [];
@@ -162,17 +162,10 @@ export function expandClipNotes(clip: Clip): PlayableNote[] {
         return repeated;
       })()
     : notes;
-  const oriented = clip.reverse
-    ? source.map(note => ({
-        ...note,
-        start: Math.max(0, clip.duration - (note.start + note.duration)),
-        duration: Math.min(note.duration, clip.duration),
-      }))
-    : source;
   const fadeIn = Math.max(0, clip.fadeIn ?? 0);
   const fadeOut = Math.max(0, clip.fadeOut ?? 0);
   const velocityScale = Math.pow(10, (clip.gain ?? 0) / 20);
-  return oriented
+  return source
     .filter(note => note.start < clip.duration && note.duration > 0)
     .map(note => {
       let velocity = note.velocity * velocityScale;

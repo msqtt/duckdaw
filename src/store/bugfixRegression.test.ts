@@ -207,4 +207,43 @@ describe('editing regressions', () => {
     dawStore.getState().deleteClip(clipId);
     expect(dawStore.getState().selectedNoteIds).toEqual([]);
   });
+
+  it('applies reverse, normalize and crossfade only to supported clip types', () => {
+    dawStore.getState().addTrack('midi');
+    const midiTrackId = dawStore.getState().tracks[0].id;
+    dawStore.getState().addClip(midiTrackId, 0, undefined, 8);
+    dawStore.getState().addTrack('audio');
+    const audioTrackId = dawStore.getState().tracks[1].id;
+    dawStore.getState().addClip(audioTrackId, 0, 'blob:audio', 4, 'audio/wav');
+    dawStore.getState().addClip(audioTrackId, 3, 'blob:audio', 4, 'audio/wav');
+
+    const initial = dawStore.getState().clips;
+    const midiClip = initial.find(clip => clip.type === 'midi')!;
+    const audioClips = initial.filter(clip => clip.type === 'audio');
+    const [audioA, audioB] = audioClips;
+    dawStore.getState().addNote(midiClip.id, { id: 'n1', note: 'C4', start: 0, duration: 1, velocity: 0.4 });
+    dawStore.getState().setDirty(false);
+
+    dawStore.getState().reverseClips([midiClip.id]);
+    expect(dawStore.getState().clips.find(clip => clip.id === midiClip.id)?.reverse).not.toBe(true);
+    expect(dawStore.getState().isDirty).toBe(false);
+
+    dawStore.getState().reverseClips([midiClip.id, audioA.id]);
+    const afterReverse = dawStore.getState().clips;
+    expect(afterReverse.find(clip => clip.id === midiClip.id)?.reverse).not.toBe(true);
+    expect(afterReverse.find(clip => clip.id === audioA.id)?.reverse).toBe(true);
+
+    dawStore.getState().normalizeClips([midiClip.id, audioB.id]);
+    const afterNormalize = dawStore.getState().clips;
+    expect(afterNormalize.find(clip => clip.id === midiClip.id)?.notes[0].velocity).toBeCloseTo(0.9, 5);
+    expect(afterNormalize.find(clip => clip.id === audioB.id)?.gain).toBeUndefined();
+
+    dawStore.getState().autoCrossfadeClips([midiClip.id, audioA.id, audioB.id]);
+    const afterCrossfade = dawStore.getState().clips;
+    const midiAfter = afterCrossfade.find(clip => clip.id === midiClip.id)!;
+    expect(midiAfter.fadeIn).toBeUndefined();
+    expect(midiAfter.fadeOut).toBeUndefined();
+    expect(afterCrossfade.find(clip => clip.id === audioA.id)?.fadeOut).toBeCloseTo(1, 5);
+    expect(afterCrossfade.find(clip => clip.id === audioB.id)?.fadeIn).toBeCloseTo(1, 5);
+  });
 });

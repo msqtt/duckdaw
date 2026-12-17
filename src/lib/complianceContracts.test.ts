@@ -206,4 +206,20 @@ describe('cross-component compliance contracts', () => {
     expect(arrange).toContain('bottomPanel: state.bottomPanel');
     expect(arrange).toContain('{!bottomPanel && (');
   });
+
+  it('gates clip context-menu actions by clip type', () => {
+    const arrange = source('../components/DAW/ArrangeView.tsx');
+    expect(arrange).toContain("const allAudioTargets = targetClips.length > 0 && targetClips.every(clip => clip.type === 'audio');");
+    expect(arrange).toContain("const allMidiTargets = targetClips.length > 0 && targetClips.every(clip => clip.type === 'midi');");
+    const audioGate = arrange.indexOf('if (allAudioTargets)');
+    const reverse = arrange.indexOf("id: 'reverse'");
+    const crossfade = arrange.indexOf("id: 'crossfade'");
+    const midiGate = arrange.indexOf('if (allMidiTargets)');
+    const normalize = arrange.indexOf("id: 'normalize'");
+    expect(audioGate).toBeGreaterThan(0);
+    expect(reverse).toBeGreaterThan(audioGate);
+    expect(crossfade).toBeGreaterThan(reverse);
+    expect(midiGate).toBeGreaterThan(crossfade);
+    expect(normalize).toBeGreaterThan(midiGate);
+  });
 });

@@ -118,7 +118,7 @@ function ClipItemComponent({ clip, trackColor, onContextMenu, onDeletePrompt, on
             {!isEditing && (
                 <span className="flex items-center gap-1 shrink-0 text-[9px] font-semibold text-black/50">
                     {gain !== 0 && <span title={`Clip gain ${gain.toFixed(1)} dB`}>{gain > 0 ? '+' : ''}{gain.toFixed(1)}dB</span>}
-                    {clip.reverse && <span title="Reversed">REV</span>}
+                    {clip.type === 'audio' && clip.reverse && <span title="Reversed">REV</span>}
                     {clip.loop && <span title="Loop repeat">LOOP</span>}
                 </span>
             )}

@@ -1235,10 +1235,14 @@ export const dawStore = createStore<DAWState>()(
       reverseClips: (clipIds) => set((state) => {
         const targetIds = new Set(clipIds ?? state.selectedClipIds);
         if (targetIds.size === 0) return state;
-        return {
-          clips: state.clips.map(clip => targetIds.has(clip.id) ? { ...clip, reverse: !clip.reverse } : clip),
-          isDirty: true,
-        };
+        let changed = false;
+        const clips = state.clips.map(clip => {
+          if (!targetIds.has(clip.id) || clip.type !== 'audio') return clip;
+          changed = true;
+          return { ...clip, reverse: !clip.reverse };
+        });
+        if (!changed) return state;
+        return { clips, isDirty: true };
       }),
       setClipGain: (gainDb, clipIds) => set((state) => {
         const targetIds = new Set(clipIds ?? state.selectedClipIds);

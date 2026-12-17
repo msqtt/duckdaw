@@ -63,15 +63,16 @@ describe('clip editing helpers', () => {
     expect(glueClipList([audioA, audioC], id)).toBeNull();
   });
 
-  it('expands looped/reversed notes and applies fade/gain velocity envelopes', () => {
+  it('expands looped notes and applies fade/gain velocity envelopes without reversing MIDI', () => {
     const clip = midiClip({
       duration: 4, loop: true, loopLength: 2, reverse: true, gain: 0, fadeIn: 1,
       notes: [{ id: 'n', note: 'C4', start: 0, duration: 1, velocity: 1 }],
     });
     const notes = expandClipNotes(clip);
-    // Repeated at 0 and 2, then reversed within 4 beats -> starts at 3 and 1.
-    expect(notes.map(n => n.start).sort()).toEqual([1, 3]);
-    expect(notes.find(n => n.start === 1)!.velocity).toBeCloseTo(1, 5);
+    // Repeated at 0 and 2; MIDI clips ignore audio-only reverse.
+    expect(notes.map(n => n.start).sort()).toEqual([0, 2]);
+    expect(notes.find(n => n.start === 2)!.velocity).toBeCloseTo(1, 5);
+    expect(notes.find(n => n.start === 0)!.velocity).toBeCloseTo(0, 5);
     expect(quantizeClipStart(2.26, 0.25)).toBe(2.25);
   });
 });

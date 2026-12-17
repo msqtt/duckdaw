@@ -1126,18 +1126,33 @@ export function ArrangeView() {
             } else if (menu.clipId) {
                 const clipId = menu.clipId;
                 const targetIds = selectedClipIds.includes(clipId) ? selectedClipIds : [clipId];
+                const targetClips = clips.filter(clip => targetIds.includes(clip.id));
+                const allAudioTargets = targetClips.length > 0 && targetClips.every(clip => clip.type === 'audio');
+                const allMidiTargets = targetClips.length > 0 && targetClips.every(clip => clip.type === 'midi');
                 items.push(
                     { id: 'split', label: 'Split at playhead', shortcut: shortcutLabel('split'), onSelect: () => splitClipsAt(getPlayheadBeat(), targetIds) },
                     { id: 'crop', label: 'Crop to loop region', onSelect: () => cropClipsToRange(loopStart, loopEnd, targetIds) },
                     { id: 'glue', label: 'Glue clips', disabled: targetIds.length < 2, onSelect: () => glueClips(targetIds) },
-                    { id: 'reverse', label: 'Reverse', onSelect: () => reverseClips(targetIds) },
-                    { id: 'crossfade', label: 'Auto-crossfade overlaps', onSelect: () => autoCrossfadeClips(targetIds) },
+                );
+                if (allAudioTargets) {
+                    items.push(
+                        { id: 'reverse', label: 'Reverse', onSelect: () => reverseClips(targetIds) },
+                        { id: 'crossfade', label: 'Auto-crossfade overlaps', onSelect: () => autoCrossfadeClips(targetIds) },
+                    );
+                }
+                items.push(
                     { id: 'quantize-clips', label: 'Quantize start to grid', onSelect: () => quantizeClips(snapToGrid ? snapGridSize : 1, targetIds) },
                     { id: 'align', label: 'Align start to playhead', onSelect: () => alignClipsToBeat(getPlayheadBeat(), targetIds) },
                     { id: 'sep-clip-1', type: 'separator' },
                     { id: 'gain-up', label: 'Gain +3 dB', keepOpen: true, onSelect: () => setClipGain(3, targetIds) },
                     { id: 'gain-down', label: 'Gain −3 dB', keepOpen: true, onSelect: () => setClipGain(-3, targetIds) },
-                    { id: 'normalize', label: 'Normalize', onSelect: () => normalizeClips(targetIds) },
+                );
+                if (allMidiTargets) {
+                    items.push(
+                        { id: 'normalize', label: 'Normalize', onSelect: () => normalizeClips(targetIds) },
+                    );
+                }
+                items.push(
                     { id: 'gain-reset', label: 'Reset gain', onSelect: () => setClipGain(0, targetIds) },
                     { id: 'sep-clip-2', type: 'separator' },
                     { id: 'duplicate-clip', label: 'Duplicate', onSelect: () => duplicateClip(clipId) },
