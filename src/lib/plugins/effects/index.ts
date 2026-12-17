@@ -101,7 +101,7 @@ const filter: EffectPlugin = {
   ],
   create: () => {
     const node = new Tone.Filter({ frequency: 1000, type: 'lowpass', rolloff: -24, Q: 1 });
-    return wrapEffect(node, {
+    const base = wrapEffect(node, {
       setParam: (key, value) => {
         if (key === 'cutoff') node.frequency.value = num(value);
         else if (key === 'type') node.type = String(value) as BiquadFilterType;
@@ -109,6 +109,17 @@ const filter: EffectPlugin = {
         else if (key === 'q') node.Q.value = num(value);
       },
     });
+    return {
+      ...base,
+      // Cutoff/Q support sample-accurate Web Audio ramps for automation lanes.
+      setParamAtTime: (key, value, time, rampSeconds) => {
+        const param = key === 'cutoff' ? node.frequency : key === 'q' ? node.Q : null;
+        if (!param) return;
+        const end = time + Math.max(0.001, rampSeconds);
+        param.setValueAtTime(Number(param.value), time);
+        param.linearRampToValueAtTime(num(value), end);
+      },
+    };
   },
 };
 

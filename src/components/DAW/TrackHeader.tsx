@@ -7,6 +7,7 @@ import { listInstrumentPlugins } from '../../lib/plugins/registry';
 import '../../lib/plugins/builtins';
 import { startPointerDrag } from '../../lib/pointerDrag';
 import { SynthEditor } from './SynthEditor';
+import { AutomationPicker } from './AutomationLanes';
 
 function TrackHeaderComponent({ track, index, onDeletePrompt, dragTargetIndex, setDragTargetIndex }: { track: Track, index: number, key?: React.Key, onDeletePrompt?: (type: 'track'|'clip', id: string) => void, dragTargetIndex?: number | null, setDragTargetIndex?: (i: number | null) => void }) {
   const { updateTrack, selectTrack, selectedTrackId, deleteTrack, reorderTrack } = useDAWStore(useShallow(state => ({
@@ -168,6 +169,7 @@ function TrackHeaderComponent({ track, index, onDeletePrompt, dragTargetIndex, s
                     <SlidersHorizontal size={12} />
                   </button>
                 )}
+                <AutomationPicker trackId={track.id} />
                 <button
                     className="p-1 text-neutral-500 hover:text-neutral-700 dark:text-neutral-400 dark:hover:text-neutral-200 transition-colors"
                     onClick={(e) => {

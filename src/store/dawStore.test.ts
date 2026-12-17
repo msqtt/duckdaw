@@ -59,6 +59,7 @@ const fullProject: PersistedProjectState = {
     outputBus: 'master',
   }],
   masterInserts: [{ id: 'master-fx', pluginId: 'limiter', params: { threshold: -1 }, bypass: false }],
+  automationLanes: [{ id: 'auto-1', target: { scope: 'track', trackId: 'track-a', param: 'volume' }, points: [{ id: 'p1', beat: 0, value: 0.2, curve: 'linear' }, { id: 'p2', beat: 4, value: 1, curve: 'hold' }], visible: true, armed: true }],
 };
 
 describe('dawStore project replacement', () => {

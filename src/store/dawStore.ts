@@ -65,6 +65,32 @@ export interface Bus {
   outputBus: string; // 'master' or another bus id
 }
 
+export type AutomationCurve = 'linear' | 'hold' | 'exp';
+
+export interface AutomationPoint {
+  id: string;
+  beat: number;
+  value: number; // normalized 0..1 against the target ParamSpec
+  curve: AutomationCurve;
+}
+
+export interface AutomationTarget {
+  scope: 'track' | 'bus' | 'master' | 'send' | 'insert' | 'instrument';
+  trackId?: string;
+  busId?: string;
+  effectId?: string;
+  sendId?: string;
+  param: string;
+}
+
+export interface AutomationLane {
+  id: string;
+  target: AutomationTarget;
+  points: AutomationPoint[];
+  visible: boolean;
+  armed: boolean;
+}
+
 export type EffectTarget =
   | { kind: 'track'; id: string }
   | { kind: 'bus'; id: string }
@@ -127,6 +153,7 @@ export interface PersistedProjectState {
   clips: Clip[];
   buses: Bus[];
   masterInserts: EffectInstanceData[];
+  automationLanes: AutomationLane[];
 }
 
 export interface DAWState extends PersistedProjectState {
@@ -220,6 +247,15 @@ export interface DAWState extends PersistedProjectState {
   commitGesture: () => void;
   cancelGesture: () => void;
 
+  // Automation
+  addAutomationLane: (target: AutomationTarget, initialValue?: number) => string;
+  removeAutomationLane: (id: string) => void;
+  updateAutomationLane: (id: string, updates: Partial<AutomationLane>) => void;
+  addAutomationPoint: (laneId: string, beat: number, value: number, curve?: AutomationCurve) => void;
+  updateAutomationPoint: (laneId: string, pointId: string, updates: Partial<AutomationPoint>) => void;
+  deleteAutomationPoint: (laneId: string, pointId: string) => void;
+  deleteAutomationPoints: (laneId: string, pointIds: string[]) => void;
+
   // Markers & Arrangements
   addMarker: (position: number, name?: string) => void;
   updateMarker: (id: string, updates: Partial<Marker>) => void;
@@ -282,17 +318,17 @@ let activeGesture: { initial: TrackedSnapshot; label: string } | null = null;
 type TrackedSnapshot = Pick<DAWState,
   | 'projectName' | 'bpm' | 'timeSignature' | 'isLooping' | 'loopStart' | 'loopEnd'
   | 'metronomeOn' | 'metronomeVolume' | 'metronomeSound' | 'metronomeSubdivisions' | 'masterVolume'
-  | 'tracks' | 'clips' | 'buses' | 'masterInserts' | 'markers' | 'arrangements' | 'activeArrangementId'
+  | 'tracks' | 'clips' | 'buses' | 'masterInserts' | 'automationLanes' | 'markers' | 'arrangements' | 'activeArrangementId'
   | 'selectedTrackId' | 'selectedClipIds' | 'selectedNoteIds'>;
 
 function pickTracked(state: DAWState): TrackedSnapshot {
   const { projectName, bpm, timeSignature, isLooping, loopStart, loopEnd,
     metronomeOn, metronomeVolume, metronomeSound, metronomeSubdivisions, masterVolume,
-    tracks, clips, buses, masterInserts, markers, arrangements, activeArrangementId,
+    tracks, clips, buses, masterInserts, automationLanes, markers, arrangements, activeArrangementId,
     selectedTrackId, selectedClipIds, selectedNoteIds } = state;
   return { projectName, bpm, timeSignature, isLooping, loopStart, loopEnd,
     metronomeOn, metronomeVolume, metronomeSound, metronomeSubdivisions, masterVolume,
-    tracks, clips, buses, masterInserts, markers, arrangements, activeArrangementId,
+    tracks, clips, buses, masterInserts, automationLanes, markers, arrangements, activeArrangementId,
     selectedTrackId, selectedClipIds, selectedNoteIds };
 }
 
@@ -518,6 +554,7 @@ export const dawStore = createStore<DAWState>()(
       ],
       buses: createDefaultBuses(),
       masterInserts: [],
+      automationLanes: [],
       selectedTrackId: 'track-1',
       
       setProjectName: (name) => set({ projectName: name, isDirty: true }),
@@ -596,6 +633,7 @@ export const dawStore = createStore<DAWState>()(
           clips,
           buses: data.buses ?? createDefaultBuses(),
           masterInserts: data.masterInserts ?? [],
+          automationLanes: data.automationLanes ?? [],
           markers: data.markers ?? [],
           arrangements,
           activeArrangementId,
@@ -631,6 +669,7 @@ export const dawStore = createStore<DAWState>()(
           clips: state.clips,
           buses: state.buses,
           masterInserts: state.masterInserts,
+          automationLanes: state.automationLanes,
           markers: state.markers,
           arrangements: state.arrangements,
           activeArrangementId: state.activeArrangementId,
@@ -663,6 +702,7 @@ export const dawStore = createStore<DAWState>()(
           return {
             tracks: state.tracks.filter(track => track.id !== id),
             clips,
+            automationLanes: state.automationLanes.filter(lane => lane.target.trackId !== id),
             selectedTrackId: state.selectedTrackId === id ? null : state.selectedTrackId,
             selectedClipIds: state.selectedClipIds.filter(clipId => state.clips.find(clip => clip.id === clipId)?.trackId !== id),
             isDirty: true
@@ -817,6 +857,7 @@ export const dawStore = createStore<DAWState>()(
       })),
       deleteBus: (id) => set((state) => ({
         buses: state.buses.filter(bus => bus.id !== id).map(bus => bus.outputBus === id ? { ...bus, outputBus: MASTER_BUS_ID } : bus),
+        automationLanes: state.automationLanes.filter(lane => lane.target.busId !== id && lane.target.effectId !== id),
         tracks: state.tracks.map(track => ({
           ...track,
           outputBus: track.outputBus === id ? MASTER_BUS_ID : track.outputBus,
@@ -1010,6 +1051,71 @@ export const dawStore = createStore<DAWState>()(
       commitGesture: () => commitGesture(),
       cancelGesture: () => cancelGesture(),
       
+      addAutomationLane: (target, initialValue) => {
+        const id = generateId();
+        set((state) => ({
+          automationLanes: [...state.automationLanes, {
+            id,
+            target,
+            points: [{ id: generateId(), beat: 0, value: initialValue ?? 0.75, curve: 'linear' }],
+            visible: true,
+            armed: true,
+          }],
+          isDirty: true,
+        }));
+        return id;
+      },
+      removeAutomationLane: (id) => set((state) => ({
+        automationLanes: state.automationLanes.filter(lane => lane.id !== id),
+        isDirty: true,
+      })),
+      updateAutomationLane: (id, updates) => set((state) => ({
+        automationLanes: state.automationLanes.map(lane => lane.id === id ? { ...lane, ...updates } : lane),
+        isDirty: true,
+      })),
+      addAutomationPoint: (laneId, beat, value, curve = 'linear') => set((state) => ({
+        automationLanes: state.automationLanes.map(lane => lane.id === laneId
+          ? {
+              ...lane,
+              points: [...lane.points, { id: generateId(), beat: Math.max(0, beat), value: Math.min(1, Math.max(0, value)), curve }]
+                .sort((a, b) => a.beat - b.beat),
+            }
+          : lane),
+        isDirty: true,
+      })),
+      updateAutomationPoint: (laneId, pointId, updates) => set((state) => ({
+        automationLanes: state.automationLanes.map(lane => lane.id === laneId
+          ? {
+              ...lane,
+              points: lane.points
+                .map(point => point.id === pointId
+                  ? {
+                      ...point,
+                      ...updates,
+                      beat: updates.beat !== undefined ? Math.max(0, updates.beat) : point.beat,
+                      value: updates.value !== undefined ? Math.min(1, Math.max(0, updates.value)) : point.value,
+                    }
+                  : point)
+                .sort((a, b) => a.beat - b.beat),
+            }
+          : lane),
+        isDirty: true,
+      })),
+      deleteAutomationPoint: (laneId, pointId) => set((state) => ({
+        automationLanes: state.automationLanes.map(lane => lane.id === laneId
+          ? { ...lane, points: lane.points.filter(point => point.id !== pointId) }
+          : lane),
+        isDirty: true,
+      })),
+      deleteAutomationPoints: (laneId, pointIds) => set((state) => {
+        const ids = new Set(pointIds);
+        return {
+          automationLanes: state.automationLanes.map(lane => lane.id === laneId
+            ? { ...lane, points: lane.points.filter(point => !ids.has(point.id)) }
+            : lane),
+          isDirty: true,
+        };
+      }),
       addMarker: (position, name = 'Marker') => set((state) => ({
         markers: [...state.markers, { id: generateId(), name, position, color: getRandomColor() }],
         isDirty: true
@@ -1079,6 +1185,7 @@ export const dawStore = createStore<DAWState>()(
         clips: state.clips,
         buses: state.buses,
         masterInserts: state.masterInserts,
+        automationLanes: state.automationLanes,
         markers: state.markers,
         arrangements: state.arrangements,
         activeArrangementId: state.activeArrangementId,

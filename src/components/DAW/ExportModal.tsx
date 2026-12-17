@@ -7,6 +7,8 @@ import { Dropdown } from '../ui/Dropdown';
 import toast from 'react-hot-toast';
 import { createExportPlan, type ExportPlan } from '../../lib/exportPlan';
 import { MixerGraph } from '../../lib/mixGraph';
+import { automationValuesAtBeat, beatAtTransportTime, type AutomatableTransport } from '../../lib/automation';
+import type { AutomationLane } from '../../store/dawStore';
 import { createInstrument } from '../../lib/instruments';
 import { buildMidiBlob } from '../../lib/midiExport';
 import { encodeWav } from '../../lib/wavEncoder';
@@ -24,11 +26,12 @@ interface RenderArgs {
   masterInserts: ReturnType<typeof useDAWStore.getState>['masterInserts'];
   bpm: number;
   masterVolume: number;
+  automationLanes?: AutomationLane[];
   plan: ExportPlan;
 }
 
 async function renderMixedAudio(args: RenderArgs): Promise<AudioBuffer> {
-  const { tracks, clips: renderClips, buses, masterInserts, bpm, masterVolume, plan } = args;
+  const { tracks, clips: renderClips, buses, masterInserts, bpm, masterVolume, automationLanes = [], plan } = args;
   const rendered = await Tone.Offline(async ({ transport, destination }) => {
     transport.bpm.value = bpm;
     Tone.getContext().lookAhead = 0;
@@ -61,6 +64,37 @@ async function renderMixedAudio(args: RenderArgs): Promise<AudioBuffer> {
     }
 
     await mixer.ready();
+
+    const automationCtx = { tracks, buses, masterInserts, masterVolume };
+    let lastAutomationBeat: number | null = null;
+    if (automationLanes.some(lane => lane.armed && lane.points.length > 0)) {
+      const automatableTransport = transport as unknown as AutomatableTransport;
+      const schedule = transport.scheduleRepeat.bind(transport);
+      schedule((time: number) => {
+        const localBeat = beatAtTransportTime(automatableTransport, time);
+        const beat = plan.startBeat + localBeat;
+        const stepBeats = 0.25;
+        const stepSeconds = stepBeats * beatTime;
+        const discontinuous = lastAutomationBeat === null || Math.abs(localBeat - lastAutomationBeat - stepBeats) > 0.01;
+        const apply = (tickBeat: number, atTime: number, ramp: number) => {
+          for (const value of automationValuesAtBeat(automationLanes, automationCtx, tickBeat)) {
+            const target = value.descriptor.target;
+            if (target.scope === 'instrument' && target.trackId) {
+              synths.get(target.trackId)?.setParam?.(target.param, value.actual);
+            } else {
+              mixer.applyAutomationTarget(target, value.actual, atTime, ramp);
+            }
+          }
+        };
+        if (discontinuous) {
+          apply(beat, time, 0.005);
+          apply(beat + stepBeats, time + 0.005, stepSeconds);
+        } else {
+          apply(beat + stepBeats, time, stepSeconds);
+        }
+        lastAutomationBeat = localBeat;
+      }, '16n');
+    }
 
     for (const clip of renderClips) {
       if (clip.type === 'midi' && clip.notes) {
@@ -97,13 +131,14 @@ async function renderMixedAudio(args: RenderArgs): Promise<AudioBuffer> {
 
 export function ExportModal() {
   const titleId = React.useId();
-  const { exportModalOpen, setExportModalOpen, clips, tracks, buses, masterInserts, bpm, timeSignature, masterVolume, loopStart, loopEnd, activeArrangementId, projectName } = useDAWStore(useShallow(state => ({
+  const { exportModalOpen, setExportModalOpen, clips, tracks, buses, masterInserts, automationLanes, bpm, timeSignature, masterVolume, loopStart, loopEnd, activeArrangementId, projectName } = useDAWStore(useShallow(state => ({
     exportModalOpen: state.exportModalOpen,
     setExportModalOpen: state.setExportModalOpen,
     clips: state.clips,
     tracks: state.tracks,
     buses: state.buses,
     masterInserts: state.masterInserts,
+    automationLanes: state.automationLanes,
     bpm: state.bpm,
     timeSignature: state.timeSignature,
     masterVolume: state.masterVolume,
@@ -248,6 +283,7 @@ export function ExportModal() {
             masterInserts: [],
             bpm,
             masterVolume: 1,
+            automationLanes: automationLanes.filter(lane => lane.target.trackId === track.id),
             plan,
           });
           if (cancelled(token)) return;
@@ -276,6 +312,7 @@ export function ExportModal() {
         masterInserts,
         bpm,
         masterVolume,
+        automationLanes,
         plan,
       });
       if (cancelled(token)) return;

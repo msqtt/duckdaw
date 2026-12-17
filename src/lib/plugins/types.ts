@@ -67,6 +67,7 @@ export interface EffectInstance {
   input: Tone.InputNode;
   output: Tone.OutputNode;
   setParam(key: string, value: ParamValue): void;
+  setParamAtTime?(key: string, value: ParamValue, time: number, rampSeconds: number): void;
   setBypass(on: boolean): void;
   dispose(): void;
   ready?: Promise<void>;

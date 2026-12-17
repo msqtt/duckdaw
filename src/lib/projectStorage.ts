@@ -371,7 +371,7 @@ export async function createDuckDawPackage(
     markers: store.markers,
     buses: store.buses,
     masterInserts: store.masterInserts,
-    automation: [],
+    automation: store.automationLanes,
     tempoTrack: [{ position: 0, bpm: store.bpm, curve: 'linear' }],
     arrangements,
     activeArrangementId
@@ -517,6 +517,9 @@ export async function loadDuckDawPackage(file: File | Blob): Promise<ProjectPack
     activeArrangementId,
     buses: Array.isArray(project.buses) ? project.buses : createDefaultBuses(),
     masterInserts: Array.isArray(project.masterInserts) ? project.masterInserts : [],
+    automationLanes: Array.isArray(project.automationLanes)
+      ? project.automationLanes
+      : (Array.isArray(project.automation) ? project.automation : []),
   };
 
   return {

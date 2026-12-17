@@ -1,5 +1,5 @@
 import * as Tone from 'tone';
-import type { Bus, EffectInstanceData, Track } from '../store/dawStore';
+import type { AutomationTarget, Bus, EffectInstanceData, Track } from '../store/dawStore';
 import { MASTER_BUS_ID } from '../store/dawStore';
 import { getEffectPlugin } from './plugins/registry';
 import { resolveParams } from './plugins/params';
@@ -30,6 +30,7 @@ interface InsertChain {
   ready: Promise<void>;
   structureSig: string;
   apply: (fx: EffectInstanceData[]) => void;
+  setParamAtTime: (effectId: string, key: string, value: number, time: number, rampSeconds: number) => void;
   dispose: () => void;
 }
 
@@ -64,6 +65,9 @@ export function buildInsertChain(fx: EffectInstanceData[], ctx: PluginContext): 
     output,
     ready: Promise.all(readies).then(() => undefined),
     structureSig: structureSignature(fx),
+    setParamAtTime: (effectId, key, value, time, rampSeconds) => {
+      instances.get(effectId)?.setParamAtTime?.(key, value, time, rampSeconds);
+    },
     apply: (next) => {
       for (const effect of next) {
         const instance = instances.get(effect.id);
@@ -129,6 +133,9 @@ export class MixerGraph {
   private tracks = new Map<string, TrackStrip>();
   private buses = new Map<string, BusStrip>();
   private master: MasterStrip | null = null;
+  private audibleTracks = new Map<string, boolean>();
+  private audibleBuses = new Map<string, boolean>();
+  private scheduledValues = new Map<string, number>();
   private readonly dest: Tone.ToneAudioNode;
   private readonly ctx: PluginContext;
 
@@ -264,7 +271,7 @@ export class MixerGraph {
       const target = this.inputOf(send.busId);
       // Pre-fader taps bypass the channel, so gate them by audibility ourselves;
       // post-fader taps inherit the channel's mute/solo/fader.
-      gain.gain.value = send.preFader ? (audible ? levelToDb(send.level) : -Infinity) : levelToDb(send.level);
+      gain.gain.value = send.preFader ? (audible ? send.level : 0) : send.level;
       source.connect(gain);
       gain.connect(target);
       strip.sends.set(send.id, { gain, source, target, pre: send.preFader, busId: send.busId });
@@ -276,6 +283,10 @@ export class MixerGraph {
     const { tracks, buses, masterInserts } = state;
     const routing = resolveRouting(tracks, buses);
     const audibility = resolveAudibility(tracks, buses);
+    this.audibleTracks.clear();
+    this.audibleBuses.clear();
+    for (const track of tracks) this.audibleTracks.set(track.id, audibility.get(track.id) ?? true);
+    for (const bus of buses) this.audibleBuses.set(bus.id, audibility.get(bus.id) ?? true);
     const trackIds = new Set(tracks.map(track => track.id));
     const busIds = new Set(buses.map(bus => bus.id));
 
@@ -345,6 +356,88 @@ export class MixerGraph {
       this.master.fader.gain.value = Math.max(0, volume);
     } else {
       (this.dest as unknown as { volume: { value: number } }).volume.value = levelToDb(volume);
+    }
+  }
+
+  clearAutomationCache() {
+    this.scheduledValues.clear();
+  }
+
+  private scheduleParam(key: string, param: { value: number; setValueAtTime(v: number, t: number): unknown; linearRampToValueAtTime(v: number, t: number): unknown }, value: number, time: number, rampSeconds: number) {
+    const safe = Number.isFinite(value) ? value : -100;
+    const previous = this.scheduledValues.get(key) ?? (Number.isFinite(param.value) ? param.value : safe);
+    const end = time + Math.max(0.001, rampSeconds);
+    param.setValueAtTime(previous, time);
+    param.linearRampToValueAtTime(safe, end);
+    this.scheduledValues.set(key, safe);
+  }
+
+  private ensureLegacySendTap(trackId: string, sendId: string, busId: string) {
+    const strip = this.tracks.get(trackId);
+    if (!strip || strip.sends.has(sendId) || !this.buses.has(busId)) return undefined;
+    const gain = new Tone.Gain(0);
+    const source = strip.channel;
+    const target = this.inputOf(busId);
+    source.connect(gain);
+    gain.connect(target);
+    strip.sends.set(sendId, { gain, source, target, pre: false, busId });
+    return gain;
+  }
+
+  // Applies one automation value (already converted to the target's actual
+  // domain) using scheduled ramps so live playback and offline rendering share
+  // the same smoothing and loop/seek behavior.
+  applyAutomationTarget(target: AutomationTarget, value: number, time: number, rampSeconds: number) {
+    const key = [target.scope, target.trackId ?? '', target.busId ?? '', target.effectId ?? '', target.sendId ?? '', target.param].join('|');
+    if (target.scope === 'master') {
+      if (target.param === 'volume' && this.master) {
+        this.scheduleParam(key, this.master.fader.gain as unknown as { value: number; setValueAtTime(v: number, t: number): unknown; linearRampToValueAtTime(v: number, t: number): unknown }, Math.max(0, value), time, rampSeconds);
+      }
+      return;
+    }
+    if (target.scope === 'track' && target.trackId) {
+      const strip = this.tracks.get(target.trackId);
+      if (!strip) return;
+      if (target.param === 'volume') {
+        const audible = this.audibleTracks.get(target.trackId) ?? true;
+        const db = audible ? levelToDb(value) : -100;
+        this.scheduleParam(key, strip.channel.volume as unknown as { value: number; setValueAtTime(v: number, t: number): unknown; linearRampToValueAtTime(v: number, t: number): unknown }, db, time, rampSeconds);
+      } else if (target.param === 'pan') {
+        this.scheduleParam(key, strip.channel.pan as unknown as { value: number; setValueAtTime(v: number, t: number): unknown; linearRampToValueAtTime(v: number, t: number): unknown }, value, time, rampSeconds);
+      } else if (target.param === 'reverb' || target.param === 'delay') {
+        const sendId = target.param === 'reverb' ? '__reverb' : '__delay';
+        const busId = target.param === 'reverb' ? 'bus-reverb' : 'bus-delay';
+        const tap = strip.sends.get(sendId);
+        const gain = tap?.gain ?? this.ensureLegacySendTap(target.trackId, sendId, busId);
+        if (gain) this.scheduleParam(key, gain.gain as unknown as { value: number; setValueAtTime(v: number, t: number): unknown; linearRampToValueAtTime(v: number, t: number): unknown }, Math.max(0, value), time, rampSeconds);
+      }
+      return;
+    }
+    if (target.scope === 'bus' && target.busId) {
+      const strip = this.buses.get(target.busId);
+      if (!strip) return;
+      if (target.param === 'volume') {
+        const audible = this.audibleBuses.get(target.busId) ?? true;
+        const db = audible ? levelToDb(value) : -100;
+        this.scheduleParam(key, strip.channel.volume as unknown as { value: number; setValueAtTime(v: number, t: number): unknown; linearRampToValueAtTime(v: number, t: number): unknown }, db, time, rampSeconds);
+      } else if (target.param === 'pan') {
+        this.scheduleParam(key, strip.channel.pan as unknown as { value: number; setValueAtTime(v: number, t: number): unknown; linearRampToValueAtTime(v: number, t: number): unknown }, value, time, rampSeconds);
+      }
+      return;
+    }
+    if (target.scope === 'send' && target.trackId && target.sendId) {
+      const strip = this.tracks.get(target.trackId);
+      const tap = strip?.sends.get(target.sendId);
+      if (tap) {
+        const gainValue = tap.pre ? ((this.audibleTracks.get(target.trackId) ?? true) ? value : 0) : value;
+        this.scheduleParam(key, tap.gain.gain as unknown as { value: number; setValueAtTime(v: number, t: number): unknown; linearRampToValueAtTime(v: number, t: number): unknown }, gainValue, time, rampSeconds);
+      }
+      return;
+    }
+    if (target.scope === 'insert' && target.effectId) {
+      if (target.trackId) this.tracks.get(target.trackId)?.inserts.setParamAtTime(target.effectId, target.param, value, time, rampSeconds);
+      else if (target.busId) this.buses.get(target.busId)?.inserts.setParamAtTime(target.effectId, target.param, value, time, rampSeconds);
+      else this.master?.inserts.setParamAtTime(target.effectId, target.param, value, time, rampSeconds);
     }
   }
 

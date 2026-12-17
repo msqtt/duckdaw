@@ -260,6 +260,12 @@ export default function DAWApp() {
     const syncGraph = (state: ReturnType<typeof dawStore.getState>) => {
       engine.syncMixer(state.tracks, state.buses, state.masterInserts);
       engine.syncClips(state.clips.filter(clip => clip.arrangementId === state.activeArrangementId));
+      engine.syncAutomation(state.automationLanes, {
+        tracks: state.tracks,
+        buses: state.buses,
+        masterInserts: state.masterInserts,
+        masterVolume: state.masterVolume,
+      });
     };
     const syncTransport = (state: ReturnType<typeof dawStore.getState>) => {
       engine.setBpm(state.bpm);
@@ -274,6 +280,8 @@ export default function DAWApp() {
     return dawStore.subscribe((state, previous) => {
       if (state.tracks !== previous.tracks || state.clips !== previous.clips
         || state.buses !== previous.buses || state.masterInserts !== previous.masterInserts
+        || state.automationLanes !== previous.automationLanes
+        || state.masterVolume !== previous.masterVolume
         || state.activeArrangementId !== previous.activeArrangementId) {
         syncGraph(state);
       }

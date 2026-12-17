@@ -1,10 +1,11 @@
 import * as Tone from 'tone';
-import { Bus, Clip, EffectInstanceData, Track } from '../store/dawStore';
+import { AutomationLane, Bus, Clip, EffectInstanceData, Track } from '../store/dawStore';
 import { beatsToTransportPosition, type TimeSignature } from './time';
 import { MicRecorder } from './recorder';
 import { createInstrument, type Instrument } from './instruments';
 import type { ParamValue } from './plugins/types';
 import { MixerGraph } from './mixGraph';
+import { automationValuesAtBeat, beatAtTransportTime, type AutomationContext } from './automation';
 
 class AudioEngine {
   synths: Map<string, Instrument>;
@@ -21,6 +22,10 @@ class AudioEngine {
   metronomeLoop: Tone.Loop | null = null;
   micRecorder: MicRecorder;
   timeSignature: TimeSignature;
+  automationLanes: AutomationLane[] = [];
+  automationContext: AutomationContext | null = null;
+  automationEventId: number | null = null;
+  lastAutomationBeat: number | null = null;
 
   constructor() {
     this.synths = new Map();
@@ -167,10 +172,49 @@ class AudioEngine {
   stop() {
     Tone.Transport.stop();
     Tone.Transport.position = 0;
+    this.lastAutomationBeat = null;
+    this.mixer.clearAutomationCache();
   }
 
   pause() {
     Tone.Transport.pause();
+    this.lastAutomationBeat = null;
+  }
+
+  syncAutomation(lanes: AutomationLane[], context: AutomationContext) {
+    this.automationLanes = lanes;
+    this.automationContext = context;
+    if (this.automationEventId !== null) return;
+    this.automationEventId = Tone.Transport.scheduleRepeat((time) => this.tickAutomation(time), '16n');
+  }
+
+  private tickAutomation(time: number) {
+    const lanes = this.automationLanes;
+    const ctx = this.automationContext;
+    if (!ctx || !lanes.some(lane => lane.armed && lane.points.length > 0)) return;
+    const stepBeats = 0.25;
+    const secondsPerBeat = 60 / (Tone.Transport.bpm.value || 120);
+    const stepSeconds = stepBeats * secondsPerBeat;
+    const beat = beatAtTransportTime(Tone.Transport as unknown as { getTicksAtTime?: (t: number) => number; PPQ?: number; ticks?: number }, time);
+    const previousBeat = this.lastAutomationBeat;
+    const discontinuous = previousBeat === null || Math.abs(beat - previousBeat - stepBeats) > 0.01;
+    const apply = (tickBeat: number, atTime: number, ramp: number) => {
+      for (const value of automationValuesAtBeat(lanes, ctx, tickBeat)) {
+        const target = value.descriptor.target;
+        if (target.scope === 'instrument' && target.trackId) {
+          this.synths.get(target.trackId)?.setParam?.(target.param, value.actual);
+        } else {
+          this.mixer.applyAutomationTarget(target, value.actual, atTime, ramp);
+        }
+      }
+    };
+    if (discontinuous) {
+      apply(beat, time, 0.005);
+      apply(beat + stepBeats, time + 0.005, stepSeconds);
+    } else {
+      apply(beat + stepBeats, time, stepSeconds);
+    }
+    this.lastAutomationBeat = beat;
   }
 
   setMasterVolume(volume: number) {

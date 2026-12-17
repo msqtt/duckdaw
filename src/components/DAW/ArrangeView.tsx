@@ -14,6 +14,7 @@ const SNAP_TO_BEAT = 1; // 1 beat
 
 import { TrackHeader } from './TrackHeader';
 import { ClipItem } from './ClipItem';
+import { AutomationSidebarLanes, AutomationTrackLanes } from './AutomationLanes';
 import { startPointerDrag, resolveClipSnap, collectClipSnapTargets } from '../../lib/pointerDrag';
 import { useShallow } from 'zustand/react/shallow';
 
@@ -485,7 +486,12 @@ export function ArrangeView() {
                }
            }}
         >
-          {tracks.map((t, index) => <TrackHeader key={t.id} track={t} index={index} onDeletePrompt={((type, id) => setDeleteConfirm({ type, id }))} dragTargetIndex={dragTrackDropIndex} setDragTargetIndex={setDragTrackDropIndex} />)}
+          {tracks.map((t, index) => (
+            <React.Fragment key={t.id}>
+              <TrackHeader track={t} index={index} onDeletePrompt={((type, id) => setDeleteConfirm({ type, id }))} dragTargetIndex={dragTrackDropIndex} setDragTargetIndex={setDragTrackDropIndex} />
+              <AutomationSidebarLanes trackId={t.id} />
+            </React.Fragment>
+          ))}
           
           <Dropdown
                options={[
@@ -822,8 +828,8 @@ export function ArrangeView() {
              />
           )}
           {tracks.map(t => (
+            <React.Fragment key={t.id}>
             <div 
-                key={t.id} 
                 className="h-24 border-b border-neutral-300 dark:border-neutral-800 relative bg-repeat"
                 style={{ backgroundImage: `url('data:image/svg+xml;utf8,${gridSVG}')`, backgroundSize: `${PIXELS_PER_BEAT * BEATS_PER_BAR}px 96px` }}
                 onDoubleClick={(e) => handleTrackLaneDoubleClick(t.id, e)}
@@ -864,6 +870,8 @@ export function ArrangeView() {
                     />
                 ))}
             </div>
+            <AutomationTrackLanes trackId={t.id} timelineWidth={totalBeats * PIXELS_PER_BEAT} />
+            </React.Fragment>
           ))}
         </div>
         
