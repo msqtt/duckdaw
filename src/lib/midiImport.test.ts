@@ -108,6 +108,21 @@ describe('MIDI import', () => {
     expect(bassNotes[0].duration).toBeCloseTo(1, 5);
   });
 
+  it('formats minor key signatures with their actual tonic and rounds imported tempo', () => {
+    const bytes = smf(0, 96, [`
+      00 ff 51 03 07 a1 21
+      00 ff 59 02 fd 01
+      00 90 3c 64
+      60 80 3c 00
+      00 ff 2f 00
+    `]);
+    const parsed = parseMidiFile(bytes);
+    expect(parsed.keySignatureData).toEqual({ root: 0, scale: 'minor' });
+    expect(parsed.keySignature).toBe('C minor');
+    expect(parsed.bpm).toBe(120);
+    expect(parsed.tempoEvents[0].bpm).toBe(120);
+  });
+
   it('rejects malformed files with clear errors', () => {
     expect(() => parseMidiFile(new Uint8Array([1, 2, 3]))).toThrow(/too short/i);
     expect(() => parseMidiFile(new TextEncoder().encode('not a midi file at all'))).toThrow(/MThd/);

@@ -1,5 +1,5 @@
 import { midiToNoteName } from './noteUtils';
-import type { KeySignature, TempoEvent, TimeSignatureEvent } from './timing';
+import { PITCH_CLASS_NAMES, type KeySignature, type TempoEvent, type TimeSignatureEvent } from './timing';
 
 export interface ImportedMidiNote {
   note: string;
@@ -77,10 +77,7 @@ class MidiReader {
   }
 }
 
-const KEY_SIGNATURES: Record<string, string> = {
-  '-7': 'Cb', '-6': 'Gb', '-5': 'Db', '-4': 'Ab', '-3': 'Eb', '-2': 'Bb', '-1': 'F',
-  '0': 'C', '1': 'G', '2': 'D', '3': 'A', '4': 'E', '5': 'B', '6': 'F#', '7': 'C#',
-};
+const roundBpm = (bpm: number) => Math.round(bpm * 1000) / 1000;
 
 interface RawNote {
   channel: number;
@@ -151,7 +148,7 @@ function parseTrack(reader: MidiReader, length: number, index: number): {
       else if (type === 0x51 && data.length >= 3) {
         const us = (data[0] << 16) | (data[1] << 8) | data[2];
         if (us > 0) {
-          const eventBpm = 60_000_000 / us;
+          const eventBpm = roundBpm(60_000_000 / us);
           if (tempo === undefined) tempo = eventBpm;
           tempoEvents.push({ tick, bpm: eventBpm });
         }
@@ -165,12 +162,10 @@ function parseTrack(reader: MidiReader, length: number, index: number): {
       } else if (type === 0x59 && data.length >= 1) {
         const sf = data[0] > 127 ? data[0] - 256 : data[0];
         const mi = data.length >= 2 ? data[1] : 0;
-        keySignature = KEY_SIGNATURES[String(sf)] ?? `${sf}`;
         const majorFifths = mi ? sf + 3 : sf;
-        keySignatureData = {
-          root: (((majorFifths * 7) % 12) + 12) % 12,
-          scale: mi ? 'minor' : 'major',
-        };
+        const root = (((majorFifths * 7) % 12) + 12) % 12;
+        keySignatureData = { root, scale: mi ? 'minor' : 'major' };
+        keySignature = `${PITCH_CLASS_NAMES[root]} ${keySignatureData.scale}`;
       }
       continue;
     }
@@ -346,14 +341,14 @@ export function parseMidiFile(data: ArrayBuffer | Uint8Array): ParsedMidiFile {
   const durationBeats = tracks.reduce((max, track) => Math.max(max, track.durationBeats), 0);
   const tempoEvents: TempoEvent[] = rawTempoEvents
     .filter(event => event.tick >= 0)
-    .map(event => ({ beat: Math.max(0, event.tick / ticksPerQuarter), bpm: event.bpm }));
+    .map(event => ({ beat: Math.max(0, event.tick / ticksPerQuarter), bpm: roundBpm(event.bpm) }));
   const timeSignatureEvents: TimeSignatureEvent[] = rawTimeSignatureEvents
     .filter(event => event.tick >= 0)
     .map(event => ({ beat: Math.max(0, event.tick / ticksPerQuarter), numerator: event.numerator, denominator: event.denominator }));
   return {
     format,
     ppq: Math.round(ticksPerQuarter),
-    bpm: Math.round(bpm * 1000) / 1000,
+    bpm: roundBpm(bpm),
     timeSignature,
     keySignature,
     keySignatureData,
