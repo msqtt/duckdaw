@@ -279,6 +279,16 @@ class AudioEngine {
     return createInstrument(track);
   }
 
+  // Audition voice routed through the track's mixer channel so preview honors
+  // track inserts, sends, fader, pan and master processing.
+  createPreviewSynth(track: Track): Instrument {
+    const synth = createInstrument(track);
+    const input = this.mixer.getTrackInput(track.id);
+    if (input) synth.connect(input);
+    else synth.toDestination();
+    return synth;
+  }
+
   syncClips(clips: Clip[]) {
     const activeIds = new Set(clips.map(clip => clip.id));
     for (const [id, part] of this.partMap) {
