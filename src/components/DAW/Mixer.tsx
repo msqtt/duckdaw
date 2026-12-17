@@ -1,11 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { useDAWStore, Track, Bus, MASTER_BUS_ID, beginGesture, commitGesture, cancelGesture } from '../../store/dawStore';
+import { useDAWStore, Track, Bus, MASTER_BUS_ID, beginGesture, commitGesture, cancelGesture, type AutomationTarget } from '../../store/dawStore';
 import { Plus, Trash2, X } from 'lucide-react';
 import { engine } from '../../lib/audioEngine';
 import { useShallow } from 'zustand/react/shallow';
 import { Dropdown } from '../ui/Dropdown';
 import { EffectRack } from './EffectRack';
 import { MixerGraph } from './MixerGraph';
+import { useAutomationMenu } from './AutomationMenu';
+import {
+  busAutomationTarget,
+  masterAutomationTarget,
+  sendAutomationTarget,
+  trackAutomationTarget,
+} from '../../lib/automation';
 import { subscribeFrame } from '../../lib/ticker';
 import {
   faderPositionToVolume,
@@ -76,13 +83,16 @@ function FaderMeter({
   getValue,
   accent,
   label,
+  automationTarget,
 }: {
   value: number;
   onChange: (v: number) => void;
   getValue: () => number | number[];
   accent: keyof typeof ACCENT;
   label: string;
+  automationTarget?: AutomationTarget;
 }) {
+  const { openMenu, menuElement } = useAutomationMenu();
   const theme = ACCENT[accent];
   const left = useRef<HTMLDivElement>(null);
   const right = useRef<HTMLDivElement>(null);
@@ -112,9 +122,10 @@ function FaderMeter({
           type="range" min="0" max="1" step="0.001" value={position}
           aria-label={`${label} fader`}
           aria-valuetext={formatDb(db)}
-          title="Double-click to reset to 0 dB; scroll to fine-tune"
+          title="Double-click to reset to 0 dB; scroll to fine-tune; right-click for automation"
           onChange={(e) => setPosition(parseFloat(e.target.value))}
           onDoubleClick={() => onChange(1)}
+          onContextMenu={automationTarget ? event => openMenu(event, automationTarget, value) : undefined}
           onWheel={(e) => {
             e.preventDefault();
             const step = e.shiftKey ? 0.004 : 0.015;
@@ -125,28 +136,38 @@ function FaderMeter({
           style={{ writingMode: 'vertical-rl', transform: 'rotate(180deg)' }}
         />
       </div>
-      <span ref={readout} className="text-[9px] font-mono tabular-nums text-neutral-500 dark:text-neutral-400 leading-none min-h-[11px]">-∞ dB</span>
+      <span data-fader-value className="text-[10px] font-mono font-semibold tabular-nums text-neutral-700 dark:text-neutral-200 leading-none min-h-[12px]">
+        {formatDb(db)}
+      </span>
+      <span className="text-[8px] font-mono tabular-nums text-neutral-400 dark:text-neutral-500 leading-none inline-flex items-center gap-1" title="Meter peak">
+        <span className="uppercase tracking-wide">PK</span>
+        <span ref={readout}>-∞ dB</span>
+      </span>
+      {menuElement}
     </div>
   );
 }
 
-function PanKnob({ value, onChange, label = 'Pan' }: { value: number; onChange: (v: number) => void; label?: string }) {
+function PanKnob({ value, onChange, label = 'Pan', automationTarget }: { value: number; onChange: (v: number) => void; label?: string; automationTarget?: AutomationTarget }) {
+  const { openMenu, menuElement } = useAutomationMenu();
   return (
     <div className="flex flex-col items-center w-full px-2 shrink-0">
       <div className="flex items-center justify-between w-full mb-1">
         <span className="text-[10px] text-neutral-500 font-mono">{label.toUpperCase()}</span>
-        <span className="text-[9px] text-neutral-500 font-mono tabular-nums">{formatPan(value)}</span>
+        <span data-pan-value className="text-[9px] text-neutral-500 font-mono tabular-nums">{formatPan(value)}</span>
       </div>
       <input
         type="range" min="-1" max="1" step="0.01" value={value}
         aria-label={label}
         aria-valuetext={formatPan(value)}
-        title="Double-click to center"
+        title="Double-click to center; right-click for automation"
         onChange={(e) => onChange(snapPan(parseFloat(e.target.value)))}
         onDoubleClick={() => onChange(0)}
+        onContextMenu={automationTarget ? event => openMenu(event, automationTarget, value) : undefined}
         {...sliderGesture(`Adjust ${label.toLowerCase()}`)}
         className={`w-full accent-blue-500 h-1 bg-neutral-200 dark:bg-neutral-700 rounded appearance-none cursor-ew-resize ${sliderThumb} [&::-webkit-slider-thumb]:bg-blue-500 [&::-moz-range-thumb]:bg-blue-500`}
       />
+      {menuElement}
     </div>
   );
 }
@@ -164,6 +185,7 @@ function OutputSelect({ value, buses, exclude, onChange }: { value: string; buse
 }
 
 function TrackSends({ track, buses }: { track: Track; buses: Bus[] }) {
+  const { openMenu, menuElement } = useAutomationMenu();
   const { addSend, updateSend, removeSend } = useDAWStore(useShallow(state => ({
     addSend: state.addSend, updateSend: state.updateSend, removeSend: state.removeSend,
   })));
@@ -183,11 +205,15 @@ function TrackSends({ track, buses }: { track: Track; buses: Bus[] }) {
       </div>
       {sends.map(send => {
         const bus = buses.find(candidate => candidate.id === send.busId);
+        const automationTarget = sendAutomationTarget(track.id, send.id);
         return (
-          <div key={send.id} className="flex flex-col gap-0.5 bg-neutral-300/40 dark:bg-neutral-800/60 rounded px-1 py-0.5">
+          <div key={send.id} data-mixer-send={send.id} className="flex flex-col gap-0.5 bg-neutral-300/40 dark:bg-neutral-800/60 rounded px-1 py-0.5">
             <div className="flex items-center justify-between gap-1">
               <span className="text-[9px] truncate text-neutral-600 dark:text-neutral-300">{bus?.name ?? 'Bus'}</span>
               <div className="flex items-center gap-0.5">
+                <span data-send-value className="text-[9px] font-mono tabular-nums text-neutral-500 dark:text-neutral-400 w-7 text-right">
+                  {Math.round(send.level * 100)}%
+                </span>
                 <button
                   onClick={() => updateSend(track.id, send.id, { preFader: !send.preFader })}
                   className={`text-[8px] font-bold px-1 rounded ${send.preFader ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400' : 'bg-neutral-400/20 text-neutral-500'}`}
@@ -202,14 +228,18 @@ function TrackSends({ track, buses }: { track: Track; buses: Bus[] }) {
             </div>
             <input
               type="range" min="0" max="1" step="0.01" value={send.level} aria-label={`Send to ${bus?.name ?? 'bus'}`}
+              aria-valuetext={`${Math.round(send.level * 100)}%`}
+              title="Send amount — double-click to clear; right-click for automation"
               onChange={(e) => updateSend(track.id, send.id, { level: parseFloat(e.target.value) })}
               onDoubleClick={() => updateSend(track.id, send.id, { level: 0 })}
+              onContextMenu={event => openMenu(event, automationTarget, send.level)}
               {...sliderGesture('Adjust send level')}
               className={`w-full h-1 accent-emerald-500 bg-neutral-200 dark:bg-neutral-700 rounded appearance-none cursor-ew-resize ${sliderThumb} [&::-webkit-slider-thumb]:bg-emerald-500 [&::-moz-range-thumb]:bg-emerald-500`}
             />
           </div>
         );
       })}
+      {menuElement}
     </div>
   );
 }
@@ -297,9 +327,15 @@ function MixerChannel({ track, buses }: { track: Track; buses: Bus[]; key?: Reac
             return level as number | number[];
           }}
           accent="emerald"
+          automationTarget={trackAutomationTarget(track.id, 'volume')}
         />
       </div>
-      <PanKnob value={track.pan} onChange={v => updateTrack(track.id, { pan: v })} label={`${track.name || 'Track'} pan`} />
+      <PanKnob
+        value={track.pan}
+        onChange={v => updateTrack(track.id, { pan: v })}
+        label={`${track.name || 'Track'} pan`}
+        automationTarget={trackAutomationTarget(track.id, 'pan')}
+      />
     </div>
   );
 }
@@ -344,9 +380,15 @@ function BusChannel({ bus, buses }: { bus: Bus; buses: Bus[]; key?: React.Key })
           onChange={v => updateBus(bus.id, { volume: v })}
           getValue={() => (engine.mixer.getBusMeter(bus.id)?.getValue() ?? -100) as number | number[]}
           accent="emerald"
+          automationTarget={busAutomationTarget(bus.id, 'volume')}
         />
       </div>
-      <PanKnob value={bus.pan} onChange={v => updateBus(bus.id, { pan: v })} label={`${bus.name} pan`} />
+      <PanKnob
+        value={bus.pan}
+        onChange={v => updateBus(bus.id, { pan: v })}
+        label={`${bus.name} pan`}
+        automationTarget={busAutomationTarget(bus.id, 'pan')}
+      />
     </div>
   );
 }
@@ -367,6 +409,7 @@ function MasterChannel() {
           onChange={setMasterVolume}
           getValue={() => (engine.masterMeter?.getValue() ?? -100) as number | number[]}
           accent="red"
+          automationTarget={masterAutomationTarget('volume')}
         />
       </div>
     </div>

@@ -2,13 +2,16 @@ import React from 'react';
 import { Dropdown } from '../ui/Dropdown';
 import { normToParam, paramToNorm } from '../../lib/plugins/params';
 import type { ParamSpec, ParamValue } from '../../lib/plugins/types';
+import type { AutomationTarget } from '../../store/dawStore';
 import { beginGesture, commitGesture, cancelGesture } from '../../store/dawStore';
+import { useAutomationMenu } from './AutomationMenu';
 
 interface ParamControlProps {
   spec: ParamSpec;
   value: ParamValue;
   onChange: (value: ParamValue) => void;
   disabled?: boolean;
+  automationTarget?: AutomationTarget;
   key?: React.Key;
 }
 
@@ -25,7 +28,8 @@ function formatValue(spec: ParamSpec, value: ParamValue): string {
 
 // Renders one plugin parameter from its declarative spec. SynthEditor and
 // EffectEditor reuse this so every plugin gets a consistent editor for free.
-export function ParamControl({ spec, value, onChange, disabled = false }: ParamControlProps) {
+export function ParamControl({ spec, value, onChange, disabled = false, automationTarget }: ParamControlProps) {
+  const { openMenu, menuElement } = useAutomationMenu();
   if (spec.type === 'enum') {
     return (
       <div className="flex items-center justify-between gap-3">
@@ -66,7 +70,13 @@ export function ParamControl({ spec, value, onChange, disabled = false }: ParamC
   const norm = paramToNorm(spec, Number.isFinite(numeric) ? numeric : (spec.min ?? 0));
 
   return (
-    <div className="flex flex-col gap-1">
+    <div
+      className="flex flex-col gap-1"
+      data-automation-control={automationTarget ? spec.key : undefined}
+      onContextMenu={automationTarget && !disabled
+        ? event => openMenu(event, automationTarget, Number.isFinite(numeric) ? numeric : undefined)
+        : undefined}
+    >
       <div className="flex items-center justify-between gap-3">
         <span className="text-xs text-neutral-500 dark:text-neutral-400 truncate">{spec.label}</span>
         <span className="text-xs font-mono text-neutral-700 dark:text-neutral-200 tabular-nums">{formatValue(spec, value)}</span>
@@ -81,12 +91,16 @@ export function ParamControl({ spec, value, onChange, disabled = false }: ParamC
         value={norm}
         disabled={disabled}
         onChange={event => onChange(normToParam(spec, Number(event.target.value)))}
+        onContextMenu={automationTarget && !disabled
+          ? event => openMenu(event, automationTarget, Number.isFinite(numeric) ? numeric : undefined)
+          : undefined}
         onPointerDown={() => beginGesture(`Adjust ${spec.label}`)}
         onPointerUp={() => commitGesture()}
         onPointerCancel={() => cancelGesture()}
         onBlur={() => commitGesture()}
         className="w-full h-1.5 rounded-full appearance-none cursor-pointer bg-neutral-200 dark:bg-neutral-700 accent-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed"
       />
+      {menuElement}
     </div>
   );
 }

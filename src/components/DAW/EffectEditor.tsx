@@ -4,6 +4,7 @@ import { useDAWStore, type EffectInstanceData, type EffectTarget } from '../../s
 import { getEffectPlugin } from '../../lib/plugins/registry';
 import { resolveParams } from '../../lib/plugins/params';
 import type { ParamSpec, ParamValue } from '../../lib/plugins/types';
+import { insertAutomationTarget } from '../../lib/automation';
 import { ParamControl } from './ParamControl';
 import { PresetControls } from './PresetControls';
 import { EffectVisual } from './pluginVisuals/EffectVisuals';
@@ -84,7 +85,13 @@ export function EffectEditor({ target, effect, onClose }: { target: EffectTarget
               <h3 className="text-[10px] font-bold uppercase tracking-wider text-neutral-400">{group}</h3>
               <div className="grid grid-cols-2 gap-x-5 gap-y-3">
                 {specs.map(spec => (
-                  <ParamControl key={spec.key} spec={spec} value={resolved[spec.key]} onChange={value => setParam(spec.key, value)} />
+                  <ParamControl
+                    key={spec.key}
+                    spec={spec}
+                    value={resolved[spec.key]}
+                    onChange={value => setParam(spec.key, value)}
+                    automationTarget={insertAutomationTarget(target, effect.id, spec.key)}
+                  />
                 ))}
               </div>
             </section>

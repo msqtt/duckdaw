@@ -1,11 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Maximize2, Minus, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
-import { useDAWStore, Track, Bus, MASTER_BUS_ID, beginGesture, commitGesture, cancelGesture } from '../../store/dawStore';
+import { useDAWStore, Track, Bus, MASTER_BUS_ID, beginGesture, commitGesture, cancelGesture, type AutomationTarget } from '../../store/dawStore';
 import { engine } from '../../lib/audioEngine';
 import { subscribeFrame } from '../../lib/ticker';
 import { Dropdown } from '../ui/Dropdown';
 import { EffectRack } from './EffectRack';
+import { useAutomationMenu } from './AutomationMenu';
+import {
+  busAutomationTarget,
+  masterAutomationTarget,
+  sendAutomationTarget,
+  trackAutomationTarget,
+} from '../../lib/automation';
 import {
   faderPositionToVolume,
   formatDb,
@@ -280,12 +287,13 @@ function NodeOutputSelect({ value, buses, exclude, onChange }: { value: string; 
   );
 }
 
-function NodeVolumeControl({ volume, color, label, onChange }: { volume: number; color: string; label: string; onChange: (volume: number) => void }) {
+function NodeVolumeControl({ volume, color, label, onChange, automationTarget }: { volume: number; color: string; label: string; onChange: (volume: number) => void; automationTarget?: AutomationTarget }) {
+  const { openMenu, menuElement } = useAutomationMenu();
   return (
     <label className="flex flex-col gap-0.5 min-w-0">
       <span className="flex items-center justify-between text-[8px] uppercase tracking-wider text-neutral-500">
         <span>Vol</span>
-        <span className="font-mono tabular-nums">{formatDb(volumeToDb(volume))}</span>
+        <span data-fader-value className="font-mono tabular-nums">{formatDb(volumeToDb(volume))}</span>
       </span>
       <input
         type="range"
@@ -295,23 +303,26 @@ function NodeVolumeControl({ volume, color, label, onChange }: { volume: number;
         value={volumeToFaderPosition(volume)}
         aria-label={`${label} volume`}
         aria-valuetext={formatDb(volumeToDb(volume))}
-        title="Volume — double-click to reset to 0 dB"
+        title="Volume — double-click to reset to 0 dB; right-click for automation"
         onChange={(event) => onChange(faderPositionToVolume(parseFloat(event.target.value)))}
         onDoubleClick={() => onChange(1)}
+        onContextMenu={automationTarget ? event => openMenu(event, automationTarget, volume) : undefined}
         {...sliderGesture(`Adjust ${label.toLowerCase()} volume`)}
         className={`w-full h-1 rounded appearance-none cursor-ew-resize bg-neutral-300 dark:bg-neutral-700 ${sliderThumb}`}
         style={{ accentColor: color }}
       />
+      {menuElement}
     </label>
   );
 }
 
-function NodePanControl({ pan, label, onChange }: { pan: number; label: string; onChange: (pan: number) => void }) {
+function NodePanControl({ pan, label, onChange, automationTarget }: { pan: number; label: string; onChange: (pan: number) => void; automationTarget?: AutomationTarget }) {
+  const { openMenu, menuElement } = useAutomationMenu();
   return (
     <label className="flex flex-col gap-0.5 min-w-0">
       <span className="flex items-center justify-between text-[8px] uppercase tracking-wider text-neutral-500">
         <span>Pan</span>
-        <span className="font-mono tabular-nums">{formatPan(pan)}</span>
+        <span data-pan-value className="font-mono tabular-nums">{formatPan(pan)}</span>
       </span>
       <input
         type="range"
@@ -321,12 +332,14 @@ function NodePanControl({ pan, label, onChange }: { pan: number; label: string; 
         value={pan}
         aria-label={`${label} pan`}
         aria-valuetext={formatPan(pan)}
-        title="Pan — double-click to center"
+        title="Pan — double-click to center; right-click for automation"
         onChange={(event) => onChange(snapPan(parseFloat(event.target.value)))}
         onDoubleClick={() => onChange(0)}
+        onContextMenu={automationTarget ? event => openMenu(event, automationTarget, pan) : undefined}
         {...sliderGesture(`Adjust ${label.toLowerCase()} pan`)}
         className={`w-full h-1 rounded appearance-none cursor-ew-resize bg-neutral-300 dark:bg-neutral-700 accent-blue-500 ${sliderThumb} [&::-webkit-slider-thumb]:bg-blue-500 [&::-moz-range-thumb]:bg-blue-500`}
       />
+      {menuElement}
     </label>
   );
 }
@@ -405,6 +418,7 @@ function GraphTrackNode({
     updateSend: state.updateSend,
     removeSend: state.removeSend,
   })));
+  const { openMenu, menuElement } = useAutomationMenu();
   const nodeId = graphTrackNodeId(track.id);
   const sends = effectiveSends(track, buses);
   const availableBuses = buses.filter(bus => !sends.some(send => send.busId === bus.id));
@@ -471,8 +485,19 @@ function GraphTrackNode({
       <div className="px-3 pb-3 flex flex-col gap-2">
         <NodeOutputSelect value={track.outputBus ?? MASTER_BUS_ID} buses={buses} onChange={value => setTrackOutput(track.id, value)} />
         <div className="grid grid-cols-2 gap-2">
-          <NodeVolumeControl volume={track.volume} color={track.color} label={track.name || 'Track'} onChange={value => updateTrack(track.id, { volume: value })} />
-          <NodePanControl pan={track.pan} label={track.name || 'Track'} onChange={value => updateTrack(track.id, { pan: value })} />
+          <NodeVolumeControl
+            volume={track.volume}
+            color={track.color}
+            label={track.name || 'Track'}
+            onChange={value => updateTrack(track.id, { volume: value })}
+            automationTarget={trackAutomationTarget(track.id, 'volume')}
+          />
+          <NodePanControl
+            pan={track.pan}
+            label={track.name || 'Track'}
+            onChange={value => updateTrack(track.id, { pan: value })}
+            automationTarget={trackAutomationTarget(track.id, 'pan')}
+          />
         </div>
         <EffectRack target={{ kind: 'track', id: track.id }} effects={track.insertEffects ?? []} />
         <div className="flex flex-col gap-1 w-full">
@@ -491,6 +516,9 @@ function GraphTrackNode({
           {sends.length === 0 && <span className="text-[9px] text-neutral-400 italic">No sends</span>}
           {sends.map(send => {
             const bus = buses.find(candidate => candidate.id === send.busId);
+            const automationTarget = send.legacyField
+              ? trackAutomationTarget(track.id, send.legacyField)
+              : sendAutomationTarget(track.id, send.id);
             return (
               <div key={send.id} data-graph-send={send.id} className="flex flex-col gap-0.5 bg-neutral-200/60 dark:bg-neutral-800/60 rounded px-1.5 py-1">
                 <div className="flex items-center justify-between gap-1">
@@ -500,6 +528,9 @@ function GraphTrackNode({
                     {send.legacyField && <span className="text-[7px] font-bold uppercase text-amber-600 dark:text-amber-400 shrink-0">legacy</span>}
                   </span>
                   <div className="flex items-center gap-0.5 shrink-0">
+                    <span data-send-value className="text-[9px] font-mono tabular-nums text-neutral-500 dark:text-neutral-400 w-7 text-right">
+                      {Math.round(send.level * 100)}%
+                    </span>
                     {!send.legacyField && (
                       <button
                         type="button"
@@ -528,9 +559,11 @@ function GraphTrackNode({
                   step="0.01"
                   value={send.level}
                   aria-label={`Send level to ${bus?.name ?? 'bus'}`}
-                  title="Send amount — double-click to clear"
+                  aria-valuetext={`${Math.round(send.level * 100)}%`}
+                  title="Send amount — double-click to clear; right-click for automation"
                   onChange={(event) => setSendLevel(send, parseFloat(event.target.value))}
                   onDoubleClick={() => setSendLevel(send, 0)}
+                  onContextMenu={event => openMenu(event, automationTarget, send.level)}
                   {...sliderGesture('Adjust send level')}
                   className={`w-full h-1 accent-emerald-500 bg-neutral-300 dark:bg-neutral-700 rounded appearance-none cursor-ew-resize ${sliderThumb} [&::-webkit-slider-thumb]:bg-emerald-500 [&::-moz-range-thumb]:bg-emerald-500`}
                 />
@@ -539,6 +572,7 @@ function GraphTrackNode({
           })}
         </div>
       </div>
+      {menuElement}
     </NodeFrame>
   );
 }
@@ -615,8 +649,19 @@ function GraphBusNode({
       <div className="px-3 pb-3 flex flex-col gap-2">
         <NodeOutputSelect value={bus.outputBus} buses={buses} exclude={bus.id} onChange={value => setBusOutput(bus.id, value)} />
         <div className="grid grid-cols-2 gap-2">
-          <NodeVolumeControl volume={bus.volume} color={bus.color} label={bus.name} onChange={value => updateBus(bus.id, { volume: value })} />
-          <NodePanControl pan={bus.pan} label={bus.name} onChange={value => updateBus(bus.id, { pan: value })} />
+          <NodeVolumeControl
+            volume={bus.volume}
+            color={bus.color}
+            label={bus.name}
+            onChange={value => updateBus(bus.id, { volume: value })}
+            automationTarget={busAutomationTarget(bus.id, 'volume')}
+          />
+          <NodePanControl
+            pan={bus.pan}
+            label={bus.name}
+            onChange={value => updateBus(bus.id, { pan: value })}
+            automationTarget={busAutomationTarget(bus.id, 'pan')}
+          />
         </div>
         <EffectRack target={{ kind: 'bus', id: bus.id }} effects={bus.insertEffects} />
       </div>
@@ -657,7 +702,13 @@ function GraphMasterNode({
       ports={<InputPort nodeId={nodeId} />}
     >
       <div className="px-3 pb-3 flex flex-col gap-2">
-        <NodeVolumeControl volume={masterVolume} color="#ef4444" label="Master" onChange={setMasterVolume} />
+        <NodeVolumeControl
+          volume={masterVolume}
+          color="#ef4444"
+          label="Master"
+          onChange={setMasterVolume}
+          automationTarget={masterAutomationTarget('volume')}
+        />
         <EffectRack target={{ kind: 'master' }} effects={masterInserts ?? []} />
         <div className="text-[8px] uppercase tracking-wider text-neutral-400 flex items-center justify-between">
           <span>Output</span>
@@ -683,6 +734,7 @@ export function MixerGraph() {
     updateSend: state.updateSend,
     removeSend: state.removeSend,
   })));
+  const { openMenu: openAutomationMenu, menuElement: automationMenuElement } = useAutomationMenu();
 
   const defaults = useMemo(() => defaultGraphPositions(tracks, buses), [tracks, buses]);
   const [positions, setPositions] = useState<GraphNodePositions>(() => loadGraphLayout());
@@ -923,6 +975,12 @@ export function MixerGraph() {
       updateSend(edge.sourceId, edge.sendId, { level });
     }
   };
+  const edgeAutomationTarget = (edge: MixerGraphEdge): AutomationTarget | undefined => {
+    if (edge.kind !== 'send') return undefined;
+    if (edge.legacyField) return trackAutomationTarget(edge.sourceId, edge.legacyField);
+    if (edge.sendId) return sendAutomationTarget(edge.sourceId, edge.sendId);
+    return undefined;
+  };
   const disconnectEdge = (edge: MixerGraphEdge) => {
     if (edge.kind === 'send') {
       if (edge.legacyField) {
@@ -1023,12 +1081,18 @@ export function MixerGraph() {
                 step="0.01"
                 value={selectedEdge.level}
                 aria-label="Selected connection send level"
+                aria-valuetext={`${Math.round(selectedEdge.level * 100)}%`}
+                title="Send amount — right-click for automation"
                 onChange={(event) => setEdgeSendLevel(selectedEdge, parseFloat(event.target.value))}
                 onDoubleClick={() => setEdgeSendLevel(selectedEdge, 0)}
+                onContextMenu={event => {
+                  const target = edgeAutomationTarget(selectedEdge);
+                  if (target) openAutomationMenu(event, target, selectedEdge.level);
+                }}
                 {...sliderGesture('Adjust send level')}
                 className={`w-24 h-1 accent-emerald-500 bg-neutral-300 dark:bg-neutral-700 rounded appearance-none cursor-ew-resize ${sliderThumb} [&::-webkit-slider-thumb]:bg-emerald-500 [&::-moz-range-thumb]:bg-emerald-500`}
               />
-              <span className="font-mono tabular-nums text-neutral-500 w-7 text-right">{Math.round(selectedEdge.level * 100)}%</span>
+              <span data-send-value className="font-mono tabular-nums text-neutral-500 w-7 text-right">{Math.round(selectedEdge.level * 100)}%</span>
               {!selectedEdge.legacyField && selectedEdge.sendId && (
                 <button
                   type="button"
@@ -1062,6 +1126,8 @@ export function MixerGraph() {
           </button>
         </div>
       )}
+
+      {automationMenuElement}
 
       <div
         data-graph-hud

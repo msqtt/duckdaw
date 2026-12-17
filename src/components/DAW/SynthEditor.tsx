@@ -4,19 +4,19 @@ import { useDAWStore, type EnvConfig, type Track } from '../../store/dawStore';
 import { getInstrumentPlugin } from '../../lib/plugins/registry';
 import { resolveParams, visiblePluginParams } from '../../lib/plugins/params';
 import type { ParamSpec, ParamValue } from '../../lib/plugins/types';
-import { instrumentDefaultEnv } from '../../lib/plugins/instruments';
+import {
+  applyEnvelopeParam,
+  defaultEnvelopeFor,
+  envelopeFieldForParam,
+  envelopeParamSpecs,
+  supportsInstrumentEnvelope,
+} from '../../lib/plugins/envelope';
+import { instrumentAutomationTarget } from '../../lib/automation';
 import { ParamControl } from './ParamControl';
 import { PresetControls } from './PresetControls';
 import { InstrumentVisual } from './pluginVisuals/InstrumentVisuals';
 import { InstrumentAudition } from './InstrumentAudition';
 import { Dialog } from '../ui/Dialog';
-
-const ADSR: ParamSpec[] = [
-  { key: 'attack', label: 'Attack', type: 'float', min: 0.001, max: 2, step: 0.001, default: 0.01, unit: 's', group: 'Envelope' },
-  { key: 'decay', label: 'Decay', type: 'float', min: 0.01, max: 2, step: 0.01, default: 0.2, unit: 's', group: 'Envelope' },
-  { key: 'sustain', label: 'Sustain', type: 'float', min: 0, max: 1, step: 0.01, default: 0.5, group: 'Envelope' },
-  { key: 'release', label: 'Release', type: 'float', min: 0.01, max: 4, step: 0.01, default: 0.5, unit: 's', group: 'Envelope' },
-];
 
 function groupSpecs(specs: ParamSpec[]): [string, ParamSpec[]][] {
   const groups = new Map<string, ParamSpec[]>();
@@ -37,15 +37,16 @@ export function SynthEditor({ track, onClose }: { track: Track; onClose: () => v
   const updateTrack = useDAWStore(state => state.updateTrack);
   const plugin = getInstrumentPlugin(track.instrument ?? 'synth');
   const resolved = resolveParams(plugin?.params ?? [], track.instrumentParams);
-  const supportsEnv = (track.instrument ?? 'synth') !== 'drum';
+  const supportsEnv = plugin ? supportsInstrumentEnvelope(plugin) : (track.instrument ?? 'synth') !== 'drum';
   const editableParams = visiblePluginParams(plugin?.params ?? [], supportsEnv);
-  const currentEnv: EnvConfig = track.env ?? instrumentDefaultEnv[track.instrument ?? 'synth'] ?? { attack: 0.01, decay: 0.2, sustain: 0.5, release: 0.5 };
+  const currentEnv: EnvConfig = track.env ?? defaultEnvelopeFor(track.instrument);
+  const envSpecs = envelopeParamSpecs(currentEnv);
 
   const setParam = (key: string, value: ParamValue) => {
     updateTrack(track.id, { instrumentParams: { ...track.instrumentParams, [key]: value } });
   };
   const setEnv = (key: string, value: ParamValue) => {
-    updateTrack(track.id, { env: { ...currentEnv, [key]: Number(value) } });
+    updateTrack(track.id, { env: applyEnvelopeParam(currentEnv, key, Number(value)) });
   };
 
   return (
@@ -91,9 +92,19 @@ export function SynthEditor({ track, onClose }: { track: Track; onClose: () => v
             <section className="flex flex-col gap-2">
               <h3 className="text-[10px] font-bold uppercase tracking-wider text-neutral-400">Envelope</h3>
               <div className="grid grid-cols-2 gap-x-5 gap-y-3">
-                {ADSR.map(spec => (
-                  <ParamControl key={spec.key} spec={spec} value={currentEnv[spec.key as keyof EnvConfig]} onChange={value => setEnv(spec.key, value)} />
-                ))}
+                {envSpecs.map(spec => {
+                  const field = envelopeFieldForParam(spec.key);
+                  if (!field) return null;
+                  return (
+                    <ParamControl
+                      key={spec.key}
+                      spec={spec}
+                      value={currentEnv[field]}
+                      onChange={value => setEnv(spec.key, value)}
+                      automationTarget={instrumentAutomationTarget(track.id, spec.key)}
+                    />
+                  );
+                })}
               </div>
             </section>
           )}
@@ -103,7 +114,13 @@ export function SynthEditor({ track, onClose }: { track: Track; onClose: () => v
               <h3 className="text-[10px] font-bold uppercase tracking-wider text-neutral-400">{group}</h3>
               <div className="grid grid-cols-2 gap-x-5 gap-y-3">
                 {specs.map(spec => (
-                  <ParamControl key={spec.key} spec={spec} value={resolved[spec.key]} onChange={value => setParam(spec.key, value)} />
+                  <ParamControl
+                    key={spec.key}
+                    spec={spec}
+                    value={resolved[spec.key]}
+                    onChange={value => setParam(spec.key, value)}
+                    automationTarget={instrumentAutomationTarget(track.id, spec.key)}
+                  />
                 ))}
               </div>
             </section>

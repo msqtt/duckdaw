@@ -291,4 +291,71 @@ describe('cross-component compliance contracts', () => {
     expect(midiGate).toBeGreaterThan(crossfade);
     expect(normalize).toBeGreaterThan(midiGate);
   });
+
+  it('offers right-click automation menus on every numeric plugin and mixer control', () => {
+    const paramControl = source('../components/DAW/ParamControl.tsx');
+    const synthEditor = source('../components/DAW/SynthEditor.tsx');
+    const effectEditor = source('../components/DAW/EffectEditor.tsx');
+    const mixer = source('../components/DAW/Mixer.tsx');
+    const graph = source('../components/DAW/MixerGraph.tsx');
+    const trackHeader = source('../components/DAW/TrackHeader.tsx');
+    const menu = source('../components/DAW/AutomationMenu.tsx');
+
+    expect(paramControl).toContain('useAutomationMenu');
+    expect(paramControl).toContain('data-automation-control');
+    expect(paramControl).toContain('onContextMenu');
+    expect(synthEditor).toContain('instrumentAutomationTarget(track.id, spec.key)');
+    expect(synthEditor).toContain('envelopeParamSpecs(currentEnv)');
+    expect(effectEditor).toContain('insertAutomationTarget(target, effect.id, spec.key)');
+
+    expect(mixer).toContain('useAutomationMenu');
+    expect(mixer).toContain("trackAutomationTarget(track.id, 'volume')");
+    expect(mixer).toContain("trackAutomationTarget(track.id, 'pan')");
+    expect(mixer).toContain("busAutomationTarget(bus.id, 'volume')");
+    expect(mixer).toContain("busAutomationTarget(bus.id, 'pan')");
+    expect(mixer).toContain("masterAutomationTarget('volume')");
+    expect(mixer).toContain('sendAutomationTarget(track.id, send.id)');
+
+    expect(graph).toContain('useAutomationMenu');
+    expect(graph).toContain("trackAutomationTarget(track.id, 'volume')");
+    expect(graph).toContain("trackAutomationTarget(track.id, 'pan')");
+    expect(graph).toContain("busAutomationTarget(bus.id, 'volume')");
+    expect(graph).toContain("busAutomationTarget(bus.id, 'pan')");
+    expect(graph).toContain("masterAutomationTarget('volume')");
+    expect(graph).toContain('edgeAutomationTarget');
+    expect(trackHeader).toContain('useAutomationMenu');
+    expect(trackHeader).toContain('trackAutomationTarget');
+
+    for (const label of [
+      'Add automation lane',
+      'Hide automation lane',
+      'Show automation lane',
+      'Arm automation lane',
+      'Disarm automation lane',
+      'Collapse automation lane',
+      'Expand automation lane',
+      'Remove automation lane',
+    ]) {
+      expect(menu).toContain(label);
+    }
+  });
+
+  it('shows explicit quantitative readouts for every mixer fader, pan knob and send', () => {
+    const mixer = source('../components/DAW/Mixer.tsx');
+    const graph = source('../components/DAW/MixerGraph.tsx');
+    const trackHeader = source('../components/DAW/TrackHeader.tsx');
+    expect(mixer).toContain('data-fader-value');
+    expect(mixer).toContain('data-pan-value');
+    expect(mixer).toContain('data-send-value');
+    expect(mixer).toContain('formatDb(db)');
+    expect(mixer).toContain('volumeToDb(value)');
+    expect(mixer).toContain('formatPan(value)');
+    expect(mixer).toContain('aria-valuetext={`${Math.round(send.level * 100)}%`}');
+    expect(graph).toContain('data-fader-value');
+    expect(graph).toContain('data-pan-value');
+    expect(graph).toContain('data-send-value');
+    expect(graph).toContain('formatDb(volumeToDb(volume))');
+    expect(trackHeader).toContain('data-fader-value');
+    expect(trackHeader).toContain('formatDb(volumeToDb(track.volume))');
+  });
 });

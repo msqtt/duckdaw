@@ -8,6 +8,9 @@ import '../../lib/plugins/builtins';
 import { startPointerDrag } from '../../lib/pointerDrag';
 import { SynthEditor } from './SynthEditor';
 import { AutomationPicker } from './AutomationLanes';
+import { useAutomationMenu } from './AutomationMenu';
+import { trackAutomationTarget } from '../../lib/automation';
+import { formatDb, volumeToDb } from '../../lib/mixerUtils';
 
 function TrackHeaderComponent({ track, index, onDeletePrompt, dragTargetIndex, setDragTargetIndex }: { track: Track, index: number, key?: React.Key, onDeletePrompt?: (type: 'track'|'clip', id: string) => void, dragTargetIndex?: number | null, setDragTargetIndex?: (i: number | null) => void }) {
   const { updateTrack, selectTrack, selectedTrackId, deleteTrack, reorderTrack } = useDAWStore(useShallow(state => ({
@@ -24,6 +27,8 @@ function TrackHeaderComponent({ track, index, onDeletePrompt, dragTargetIndex, s
   const [canDrag, setCanDrag] = useState(true);
   const [synthOpen, setSynthOpen] = useState(false);
   const missingInstrument = Boolean(track.type === 'midi' && track.instrument && !getInstrumentPlugin(track.instrument));
+  const { openMenu, menuElement } = useAutomationMenu();
+  const volumeTarget = trackAutomationTarget(track.id, 'volume');
 
   return (
     <div 
@@ -220,19 +225,22 @@ function TrackHeaderComponent({ track, index, onDeletePrompt, dragTargetIndex, s
                 type="range" 
                 min="0" max="1" step="0.01" 
                 aria-label={`${track.name} volume`}
-                aria-valuetext={`${Math.round(track.volume * 100)}%`}
+                aria-valuetext={formatDb(volumeToDb(track.volume))}
+                title="Track volume — right-click for automation"
                 value={track.volume}
                 onClick={e => e.stopPropagation()}
                 onChange={(e) => updateTrack(track.id, { volume: parseFloat(e.target.value) })}
+                onContextMenu={e => openMenu(e, volumeTarget, track.volume)}
                 onPointerDown={() => beginGesture('Adjust track volume')}
                 onPointerUp={() => commitGesture()}
                 onPointerCancel={() => cancelGesture()}
                 onBlur={() => commitGesture()}
                 className="flex-1 h-1 bg-neutral-200 dark:bg-neutral-700 rounded-full appearance-none cursor-ew-resize accent-emerald-500 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-2.5 [&::-webkit-slider-thumb]:h-2.5 [&::-webkit-slider-thumb]:bg-emerald-500 [&::-webkit-slider-thumb]:rounded-full [&::-moz-range-thumb]:appearance-none [&::-moz-range-thumb]:w-2.5 [&::-moz-range-thumb]:h-2.5 [&::-moz-range-thumb]:bg-emerald-500 [&::-moz-range-thumb]:rounded-full"
             />
-            <span className="text-[10px] text-neutral-400 w-6 text-right tabular-nums">
-                {Math.round(track.volume * 100)}
+            <span data-fader-value className="text-[10px] text-neutral-400 w-14 text-right font-mono tabular-nums">
+                {formatDb(volumeToDb(track.volume))}
             </span>
+            {menuElement}
         </div>
         {synthOpen && <SynthEditor track={track} onClose={() => setSynthOpen(false)} />}
     </div>
