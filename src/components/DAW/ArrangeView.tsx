@@ -1,10 +1,11 @@
 import { useDAWStore, beginGesture, commitGesture, cancelGesture, Track, Clip } from '../../store/dawStore';
 import { Volume2, VolumeX, Headphones, Plus, Trash2, Edit2, Music, Mic, ChevronLeft, ChevronRight } from 'lucide-react';
-import React, { useRef, useState, useEffect } from 'react';
+import React, { useRef, useState, useEffect, useMemo } from 'react';
 import * as Tone from 'tone';
 import { Dropdown } from '../ui/Dropdown';
 import toast from 'react-hot-toast';
 import { beatsToTransportPosition, beatsPerBar, transportPositionToBeats } from '../../lib/time';
+import { computeTimelineBeats, visibleBarRange, zoomAroundCursor, fitZoom, formatBarsBeats } from '../../lib/navigation';
 import { subscribeFrame } from '../../lib/ticker';
 import { decodeAudioFile, primeWaveformFromBuffer } from '../../lib/waveformCache';
 import { ConfirmModal } from '../ui/ConfirmModal';
@@ -19,7 +20,7 @@ import { startPointerDrag, resolveClipSnap, collectClipSnapTargets } from '../..
 import { useShallow } from 'zustand/react/shallow';
 
 export function ArrangeView() {
-  const { tracks, clips, addTrack, addClip, selectedTrackId, zoom, setZoom, updateClip, duplicateClip, selectClip, selectedClipIds, deleteClip, deleteTrack, snapGridSize, snapToGrid, timeSignature, loopStart, loopEnd, setLoopRegion, isLooping, toggleLoop, markers, addMarker, updateMarker, deleteMarker, activeArrangementId, splitClipsAt, cropClipsToRange, glueClips, reverseClips, setClipGain, normalizeClips, quantizeClips, alignClipsToBeat, autoCrossfadeClips } = useDAWStore(useShallow(state => ({
+  const { tracks, clips, addTrack, addClip, selectedTrackId, zoom, setZoom, updateClip, duplicateClip, selectClip, selectedClipIds, deleteClip, deleteTrack, snapGridSize, snapToGrid, timeSignature, loopStart, loopEnd, setLoopRegion, isLooping, toggleLoop, followPlayhead, markers, addMarker, updateMarker, deleteMarker, activeArrangementId, splitClipsAt, cropClipsToRange, glueClips, reverseClips, setClipGain, normalizeClips, quantizeClips, alignClipsToBeat, autoCrossfadeClips } = useDAWStore(useShallow(state => ({
       tracks: state.tracks,
       clips: state.clips,
       addTrack: state.addTrack,
@@ -41,6 +42,7 @@ export function ArrangeView() {
       setLoopRegion: state.setLoopRegion,
       isLooping: state.isLooping,
       toggleLoop: state.toggleLoop,
+      followPlayhead: state.followPlayhead,
       markers: state.markers,
       addMarker: state.addMarker,
       updateMarker: state.updateMarker,
@@ -66,8 +68,17 @@ export function ArrangeView() {
   }
   const SNAP = snapToGrid ? snapGridSize : 0.015625;
   const VISUAL_SNAP = snapGridSize;
-  const totalBeats = 1000; // Large timeline
+  const [playheadBeat, setPlayheadBeat] = useState(0);
+  const totalBeats = useMemo(() => computeTimelineBeats({
+      clips: activeClips,
+      markers,
+      loopStart,
+      loopEnd,
+      playhead: playheadBeat,
+      signature: timeSignature,
+  }), [activeClips, markers, loopStart, loopEnd, playheadBeat, timeSignature]);
   const BEATS_PER_BAR = beatsPerBar(timeSignature);
+  const pxPerBar = BEATS_PER_BAR * PIXELS_PER_BEAT;
   const RULER_HEIGHT = 32; // h-8
 
   // Dynamic SVG Generator for Grid
@@ -91,6 +102,57 @@ export function ArrangeView() {
   const containerRef = useRef<HTMLDivElement>(null);
   const lanesRef = useRef<HTMLDivElement>(null);
   const sidebarRef = useRef<HTMLDivElement>(null);
+  const rulerRef = useRef<HTMLDivElement>(null);
+  const [viewport, setViewport] = useState({ scrollLeft: 0, width: 800 });
+  const viewportState = useRef({ scrollLeft: 0, width: 800 });
+  const barRange = visibleBarRange({ scrollLeft: viewport.scrollLeft, viewportWidth: viewport.width, pxPerBeat: PIXELS_PER_BEAT, signature: timeSignature, totalBeats });
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const update = () => {
+      const next = { scrollLeft: el.scrollLeft, width: el.clientWidth };
+      viewportState.current = next;
+      setViewport(next);
+    };
+    update();
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update) : null;
+    observer?.observe(el);
+    return () => observer?.disconnect();
+  }, []);
+
+  const seekToBeat = (beat: number) => {
+    const state = useDAWStore.getState();
+    const snapped = Math.max(0, Math.round(beat / SNAP) * SNAP);
+    Tone.Transport.position = beatsToTransportPosition(snapped, state.timeSignature);
+  };
+
+  const fitToRange = (startBeat: number, endBeat: number) => {
+    const el = containerRef.current;
+    if (!el) return;
+    const fit = fitZoom({ viewportWidth: el.clientWidth, startBeat, endBeat });
+    setZoom(fit.zoom);
+    requestAnimationFrame(() => {
+      if (containerRef.current) containerRef.current.scrollLeft = fit.scrollLeft;
+    });
+  };
+
+  const fitProject = () => {
+    const end = activeClips.length > 0
+      ? Math.max(...activeClips.map(clip => clip.start + clip.duration))
+      : Math.max(loopEnd, BEATS_PER_BAR * 4);
+    fitToRange(0, Math.max(end, BEATS_PER_BAR * 4));
+  };
+
+  const fitSelection = () => {
+    const selected = activeClips.filter(clip => selectedClipIds.includes(clip.id));
+    if (selected.length === 0) { fitProject(); return; }
+    const start = Math.min(...selected.map(clip => clip.start));
+    const end = Math.max(...selected.map(clip => clip.start + clip.duration));
+    fitToRange(start, end);
+  };
+
+  const fitLoop = () => fitToRange(loopStart, loopEnd);
 
   useEffect(() => {
     const handleDragEndGlobal = () => {
@@ -411,22 +473,125 @@ export function ArrangeView() {
   };
 
   useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const onWheel = (event: WheelEvent) => {
+      if (event.ctrlKey || event.metaKey) {
+        event.preventDefault();
+        const rect = container.getBoundingClientRect();
+        const cursorOffsetX = event.clientX - rect.left;
+        const currentZoom = useDAWStore.getState().zoom;
+        const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
+        const next = zoomAroundCursor({
+          zoom: currentZoom,
+          nextZoom: currentZoom * factor,
+          scrollLeft: container.scrollLeft,
+          cursorOffsetX,
+        });
+        setZoom(next.zoom);
+        requestAnimationFrame(() => {
+          if (containerRef.current) containerRef.current.scrollLeft = next.scrollLeft;
+        });
+      } else if (event.shiftKey && Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
+        event.preventDefault();
+        container.scrollLeft += event.deltaY;
+      }
+    };
+    container.addEventListener('wheel', onWheel, { passive: false });
+    return () => container.removeEventListener('wheel', onWheel);
+  }, [setZoom]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement || target?.isContentEditable) return;
+      if (document.querySelector('[role="dialog"]')) return;
+      const state = useDAWStore.getState();
+      if (state.bottomPanel === 'piano-roll') return;
+      if (event.code === 'Equal' || event.code === 'NumpadAdd' || event.code === 'Minus' || event.code === 'NumpadSubtract') {
+        event.preventDefault();
+        const factor = (event.code === 'Equal' || event.code === 'NumpadAdd') ? 1.15 : 1 / 1.15;
+        const container = containerRef.current;
+        if (container) {
+          const cursorOffsetX = container.clientWidth / 2;
+          const next = zoomAroundCursor({
+            zoom: state.zoom,
+            nextZoom: state.zoom * factor,
+            scrollLeft: container.scrollLeft,
+            cursorOffsetX,
+          });
+          setZoom(next.zoom);
+          requestAnimationFrame(() => {
+            if (containerRef.current) containerRef.current.scrollLeft = next.scrollLeft;
+          });
+        } else {
+          setZoom(state.zoom * factor);
+        }
+        return;
+      }
+      if (event.code === 'KeyL' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault();
+        state.toggleLoop();
+        return;
+      }
+      if (event.code === 'KeyF' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault();
+        fitProject();
+        return;
+      }
+      if (event.code === 'Home') {
+        event.preventDefault();
+        seekToBeat(0);
+        if (containerRef.current) containerRef.current.scrollLeft = 0;
+        return;
+      }
+      if (event.code === 'End') {
+        event.preventDefault();
+        const end = useDAWStore.getState().clips
+          .filter(clip => clip.arrangementId === useDAWStore.getState().activeArrangementId)
+          .reduce((max, clip) => Math.max(max, clip.start + clip.duration), 0);
+        seekToBeat(end);
+        return;
+      }
+      if (event.code === 'Comma' || event.code === 'Period') {
+        event.preventDefault();
+        const current = transportPositionToBeats(Tone.Transport.position.toString(), state.timeSignature);
+        const sorted = [...state.markers].sort((a, b) => a.position - b.position);
+        if (sorted.length === 0) return;
+        const target = event.code === 'Period'
+          ? sorted.find(marker => marker.position > current + 0.01) ?? sorted[0]
+          : [...sorted].reverse().find(marker => marker.position < current - 0.01) ?? sorted[sorted.length - 1];
+        seekToBeat(target.position);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [setZoom, fitProject]);
+
+  useEffect(() => {
     const updatePlayhead = () => {
       const line = document.getElementById('playhead-line');
       const handle = document.getElementById('playhead-handle');
       const running = Tone.context.state === 'running';
       const ticks = Tone.Transport.ticks / Tone.Transport.PPQ;
-      const px = (running ? ticks : transportPositionToBeats(Tone.Transport.position.toString(), useDAWStore.getState().timeSignature)) * PIXELS_PER_BEAT;
+      const beat = running ? ticks : transportPositionToBeats(Tone.Transport.position.toString(), useDAWStore.getState().timeSignature);
+      const px = beat * PIXELS_PER_BEAT;
 
       if (line) line.style.transform = `translateX(${px}px)`;
       if (handle) handle.style.transform = `translateX(${px}px)`;
 
-      if (running && containerRef.current) {
+      if (running) {
+        const snappedBeat = Math.floor(beat * 4) / 4;
+        setPlayheadBeat(prev => (Math.abs(prev - snappedBeat) < 1e-6 ? prev : snappedBeat));
+      }
+
+      if (running && useDAWStore.getState().followPlayhead && containerRef.current) {
         const container = containerRef.current;
         const scrollLeft = container.scrollLeft;
         const width = container.clientWidth;
         if (px > scrollLeft + width - 50) container.scrollLeft = px - width + 50;
-        else if (px < scrollLeft) container.scrollLeft = px;
+        else if (px < scrollLeft) container.scrollLeft = px - 50;
       }
     };
     updatePlayhead();
@@ -568,6 +733,9 @@ export function ArrangeView() {
             if (sidebarRef.current) {
                 sidebarRef.current.scrollTop = e.currentTarget.scrollTop;
             }
+            const next = { scrollLeft: e.currentTarget.scrollLeft, width: e.currentTarget.clientWidth };
+            viewportState.current = next;
+            setViewport(next);
         }}
       >
         {/* Marquee box */}
@@ -584,7 +752,8 @@ export function ArrangeView() {
         )}
         
         {/* Timeline Ruler */}
-        <div 
+        <div
+          ref={rulerRef}
           className="h-8 border-b border-neutral-300 dark:border-neutral-800 sticky top-0 z-40 flex text-xs text-neutral-500 overflow-visible cursor-crosshair bg-neutral-50 dark:bg-neutral-900"
           style={{ width: `${totalBeats * PIXELS_PER_BEAT}px` }}
           onDoubleClick={(e) => {
@@ -596,156 +765,55 @@ export function ArrangeView() {
               e.stopPropagation();
           }}
           onPointerDown={(e) => {
+              if (e.button !== 0) return;
               e.stopPropagation();
-              const rect = e.currentTarget.getBoundingClientRect();
-              const startX = e.clientX - rect.left;
-              const startBeat = Math.max(0, startX / PIXELS_PER_BEAT);
-
-              let isDragging = false;
-              let loopEnabled = isLooping;
-
-              const onMove = (moveEvent: PointerEvent) => {
-                  isDragging = true;
-                  const currentX = moveEvent.clientX - rect.left;
-                  const currentBeat = Math.max(0, currentX / PIXELS_PER_BEAT);
-                  const minB = Math.min(startBeat, currentBeat);
-                  const maxB = Math.max(startBeat, currentBeat);
-                  const snappedMin = Math.round(minB / SNAP) * SNAP;
-                  const snappedMax = Math.max(snappedMin + SNAP, Math.round(maxB / SNAP) * SNAP);
-                  if (!isDragging) beginGesture('Edit loop region');
-                  setLoopRegion(snappedMin, snappedMax);
-                  if (!loopEnabled) {
-                      toggleLoop();
-                      loopEnabled = true;
-                  }
-              };
-
-              const onUp = (upEvent: PointerEvent) => {
-                  window.removeEventListener('pointermove', onMove);
-                  window.removeEventListener('pointerup', onUp);
-                  if (isDragging) {
-                     commitGesture();
+              const ruler = rulerRef.current;
+              if (!ruler) return;
+              const rect = ruler.getBoundingClientRect();
+              const beatAt = (clientX: number) => Math.max(0, Math.round((((clientX - rect.left) / PIXELS_PER_BEAT) / SNAP)) * SNAP);
+              const startBeat = beatAt(e.clientX);
+              Tone.Transport.position = beatsToTransportPosition(startBeat, useDAWStore.getState().timeSignature);
+              let gestureActive = false;
+              startPointerDrag({
+                startX: e.clientX,
+                startY: e.clientY,
+                pointerId: e.pointerId,
+                threshold: 2,
+                onMove: ({ clientX, shiftKey }) => {
+                  const beat = beatAt(clientX);
+                  if (shiftKey) {
+                    if (!gestureActive) { beginGesture('Edit loop region'); gestureActive = true; }
+                    const min = Math.min(startBeat, beat);
+                    const max = Math.max(min + SNAP, beat);
+                    setLoopRegion(min, max);
                   } else {
-                     const clickX = upEvent.clientX - rect.left;
-                     const beat = Math.max(0, clickX / PIXELS_PER_BEAT);
-                     // Set playback position
-                     const snapped = Math.round(beat / SNAP) * SNAP;
-                     Tone.Transport.position = beatsToTransportPosition(snapped, timeSignature);
+                    seekToBeat(beat);
                   }
-              };
-
-              window.addEventListener('pointermove', onMove);
-              window.addEventListener('pointerup', onUp);
+                },
+                onEnd: ({ clientX, shiftKey, moved }) => {
+                  if (gestureActive) { commitGesture(); return; }
+                  if (moved && !shiftKey) seekToBeat(beatAt(clientX));
+                },
+                onCancel: () => { if (gestureActive) cancelGesture(); },
+              });
           }}
         >
-          {isLooping && (
-             <div 
-                className="absolute top-0 bottom-0 pointer-events-none z-20"
-                style={{
-                   left: `${loopStart * PIXELS_PER_BEAT}px`,
-                   width: `${(loopEnd - loopStart) * PIXELS_PER_BEAT}px`
-                }}
-             >
-                <div 
-                    className="absolute inset-x-3 inset-y-0 bg-emerald-500/10 pointer-events-auto cursor-grab active:cursor-grabbing hover:bg-emerald-500/20 transition-colors" 
-                    onPointerDown={(e) => {
-                       e.stopPropagation();
-                       e.currentTarget.setPointerCapture(e.pointerId);
-                       const loopWidthBeats = loopEnd - loopStart;
-                       const startX = e.clientX;
-                       const initialLoopStart = loopStart;
-                       beginGesture('Move loop region');
-                       
-                       const onMove = (moveEvent: PointerEvent) => {
-                           const deltaX = moveEvent.clientX - startX;
-                           const deltaBeat = deltaX / PIXELS_PER_BEAT;
-                           const newStartBeat = Math.max(0, initialLoopStart + deltaBeat);
-                           const snappedMin = Math.round(newStartBeat / SNAP) * SNAP;
-                           setLoopRegion(snappedMin, snappedMin + loopWidthBeats);
-                       };
-                       const onUp = () => {
-                           window.removeEventListener('pointermove', onMove);
-                           window.removeEventListener('pointerup', onUp);
-                           window.removeEventListener('pointercancel', onCancel);
-                           commitGesture();
-                       };
-                       const onCancel = () => {
-                           window.removeEventListener('pointermove', onMove);
-                           window.removeEventListener('pointerup', onUp);
-                           window.removeEventListener('pointercancel', onCancel);
-                           cancelGesture();
-                       };
-                       window.addEventListener('pointermove', onMove);
-                       window.addEventListener('pointerup', onUp);
-                       window.addEventListener('pointercancel', onCancel);
-                    }}
-                />
-                <div className="absolute inset-y-0 left-0 w-px bg-emerald-500" />
-                <div className="absolute inset-y-0 right-0 w-px bg-emerald-500" />
-                
-                <div 
-                   className="absolute left-0 top-0 bottom-0 w-3 -translate-x-[1.5px] pointer-events-auto cursor-ew-resize hover:bg-emerald-500 hover:opacity-50 transition-colors"
-                   onPointerDown={(e) => {
-                       e.stopPropagation();
-                       e.currentTarget.setPointerCapture(e.pointerId);
-                       const rect = e.currentTarget.parentElement!.parentElement!.getBoundingClientRect();
-                       beginGesture('Resize loop region');
-                       const onMove = (moveEvent: PointerEvent) => {
-                           const currentX = moveEvent.clientX - rect.left;
-                           const currentBeat = Math.max(0, currentX / PIXELS_PER_BEAT);
-                           const snappedMin = Math.round(currentBeat / SNAP) * SNAP;
-                           if (snappedMin < loopEnd) {
-                              setLoopRegion(snappedMin, loopEnd);
-                           }
-                       };
-                       const onUp = () => {
-                           window.removeEventListener('pointermove', onMove);
-                           window.removeEventListener('pointerup', onUp);
-                           commitGesture();
-                       };
-                       window.addEventListener('pointermove', onMove);
-                       window.addEventListener('pointerup', onUp);
-                       window.addEventListener('pointercancel', () => cancelGesture());
-                   }}
-                />
-                
-                <div 
-                   className="absolute right-0 top-0 bottom-0 w-3 translate-x-[1.5px] pointer-events-auto cursor-ew-resize hover:bg-emerald-500 hover:opacity-50 transition-colors"
-                   onPointerDown={(e) => {
-                       e.stopPropagation();
-                       e.currentTarget.setPointerCapture(e.pointerId);
-                       const rect = e.currentTarget.parentElement!.parentElement!.getBoundingClientRect();
-                       beginGesture('Resize loop region');
-                       const onMove = (moveEvent: PointerEvent) => {
-                           const currentX = moveEvent.clientX - rect.left;
-                           const currentBeat = Math.max(0, currentX / PIXELS_PER_BEAT);
-                           const snappedMax = Math.round(currentBeat / SNAP) * SNAP;
-                           if (snappedMax > loopStart) {
-                              setLoopRegion(loopStart, snappedMax);
-                           }
-                       };
-                       const onUp = () => {
-                           window.removeEventListener('pointermove', onMove);
-                           window.removeEventListener('pointerup', onUp);
-                           commitGesture();
-                       };
-                       window.addEventListener('pointermove', onMove);
-                       window.addEventListener('pointerup', onUp);
-                       window.addEventListener('pointercancel', () => cancelGesture());
-                   }}
-                />
-             </div>
-          )}
-          {Array.from({ length: Math.ceil(totalBeats / BEATS_PER_BAR) }).map((_, i) => (
-            <div
-              key={i}
-              className="pl-1 border-l border-neutral-300 dark:border-neutral-800 flex-shrink-0"
-              style={{ width: `${BEATS_PER_BAR * PIXELS_PER_BEAT}px` }}
-            >
-              {i + 1}
-            </div>
-          ))}
-          
+          {/* Virtualized bar labels/ticks */}
+          {Array.from({ length: Math.max(0, barRange.lastBar - barRange.firstBar + 1) }).map((_, offset) => {
+            const bar = barRange.firstBar + offset;
+            const isMajor = bar % barRange.step === 0;
+            if (!isMajor && pxPerBar < 14) return null;
+            return (
+              <div
+                key={bar}
+                className="absolute top-0 bottom-0 border-l border-neutral-300 dark:border-neutral-800 pl-1 pointer-events-none"
+                style={{ left: `${bar * pxPerBar}px`, width: `${pxPerBar}px` }}
+              >
+                {isMajor && <span className="select-none">{bar + 1}</span>}
+              </div>
+            );
+          })}
+
           {/* Markers */}
           {markers.map(marker => (
              <div
@@ -779,10 +847,7 @@ export function ArrangeView() {
                      if (moved) {
                        commitGesture();
                      } else {
-                       const posStr = beatsToTransportPosition(startPosition, timeSignature);
-                       if ((Tone as any).Transport && typeof (Tone as any).Transport.position !== 'undefined') {
-                         (Tone as any).Transport.position = posStr;
-                       }
+                       seekToBeat(startPosition);
                      }
                    },
                    onCancel: () => cancelGesture(),
@@ -797,29 +862,119 @@ export function ArrangeView() {
              </div>
           ))}
 
+          {/* Loop region: always visible, interactive lane at the bottom edge */}
+          <div
+            className="absolute top-0 bottom-0 pointer-events-none z-10"
+            style={{
+              left: `${loopStart * PIXELS_PER_BEAT}px`,
+              width: `${Math.max(1, (loopEnd - loopStart) * PIXELS_PER_BEAT)}px`,
+            }}
+          >
+            <div className={`absolute inset-0 border-x border-emerald-500/70 ${isLooping ? 'bg-emerald-500/15' : 'bg-emerald-500/[0.06] border-dashed'}`} />
+            <div className="absolute left-1 top-0.5 text-[9px] font-mono text-emerald-600 dark:text-emerald-400">
+              {formatBarsBeats(loopStart, timeSignature)}–{formatBarsBeats(loopEnd, timeSignature)}
+            </div>
+          </div>
+          <div
+            className={`absolute bottom-0 h-2.5 z-30 rounded-sm transition-colors ${isLooping ? 'bg-emerald-500/70 hover:bg-emerald-500' : 'bg-emerald-500/35 hover:bg-emerald-500/70'} cursor-grab active:cursor-grabbing`}
+            style={{
+              left: `${loopStart * PIXELS_PER_BEAT}px`,
+              width: `${Math.max(4, (loopEnd - loopStart) * PIXELS_PER_BEAT)}px`,
+            }}
+            title={`Loop ${formatBarsBeats(loopStart, timeSignature)} – ${formatBarsBeats(loopEnd, timeSignature)} (Shift+drag ruler to create)`}
+            onPointerDown={(e) => {
+              if (e.button !== 0) return;
+              e.stopPropagation();
+              const initialStart = loopStart;
+              const initialEnd = loopEnd;
+              const widthBeats = initialEnd - initialStart;
+              startPointerDrag({
+                startX: e.clientX,
+                startY: e.clientY,
+                pointerId: e.pointerId,
+                threshold: 2,
+                onStart: () => beginGesture('Move loop region'),
+                onMove: ({ dx }) => {
+                  const rawStart = Math.max(0, initialStart + dx / PIXELS_PER_BEAT);
+                  const snapped = Math.round(rawStart / SNAP) * SNAP;
+                  setLoopRegion(snapped, snapped + widthBeats);
+                },
+                onEnd: ({ moved }) => (moved ? commitGesture() : cancelGesture()),
+                onCancel: () => cancelGesture(),
+              });
+            }}
+          >
+            <div
+              className="absolute -left-1 top-0 bottom-0 w-2.5 cursor-ew-resize rounded-l bg-emerald-500 hover:bg-emerald-400"
+              title="Drag loop start"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                if (e.button !== 0) return;
+                const initialEnd = loopEnd;
+                startPointerDrag({
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  pointerId: e.pointerId,
+                  threshold: 1,
+                  onStart: () => beginGesture('Resize loop start'),
+                  onMove: ({ clientX }) => {
+                    const ruler = rulerRef.current;
+                    if (!ruler) return;
+                    const rect = ruler.getBoundingClientRect();
+                    const beat = Math.max(0, Math.round((((clientX - rect.left) / PIXELS_PER_BEAT) / SNAP)) * SNAP);
+                    if (beat < initialEnd - SNAP) setLoopRegion(beat, initialEnd);
+                  },
+                  onEnd: ({ moved }) => (moved ? commitGesture() : cancelGesture()),
+                  onCancel: () => cancelGesture(),
+                });
+              }}
+            />
+            <div
+              className="absolute -right-1 top-0 bottom-0 w-2.5 cursor-ew-resize rounded-r bg-emerald-500 hover:bg-emerald-400"
+              title="Drag loop end"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                if (e.button !== 0) return;
+                const initialStart = loopStart;
+                startPointerDrag({
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  pointerId: e.pointerId,
+                  threshold: 1,
+                  onStart: () => beginGesture('Resize loop end'),
+                  onMove: ({ clientX }) => {
+                    const ruler = rulerRef.current;
+                    if (!ruler) return;
+                    const rect = ruler.getBoundingClientRect();
+                    const beat = Math.max(0, Math.round((((clientX - rect.left) / PIXELS_PER_BEAT) / SNAP)) * SNAP);
+                    if (beat > initialStart + SNAP) setLoopRegion(initialStart, beat);
+                  },
+                  onEnd: ({ moved }) => (moved ? commitGesture() : cancelGesture()),
+                  onCancel: () => cancelGesture(),
+                });
+              }}
+            />
+          </div>
+
           {/* Playhead handle */}
           <div id="playhead-handle" className="absolute top-0 bottom-0 pointer-events-none z-30" style={{ left: '0px' }}>
               <div 
                   className="w-4 h-4 border-2 border-emerald-500 rounded-full absolute top-[calc(50%-8px)] -translate-x-[calc(50%-0.5px)] bg-neutral-100 dark:bg-neutral-900 pointer-events-auto cursor-ew-resize hover:bg-emerald-100 dark:hover:bg-emerald-900 transition-colors" 
                   onPointerDown={(e) => {
                       e.stopPropagation();
-                      e.currentTarget.setPointerCapture(e.pointerId);
-                      const container = containerRef.current;
-                      if (!container) return;
-                      
-                      const onMove = (moveEvent: PointerEvent) => {
-                         const rect = container.getBoundingClientRect();
-                         const x = moveEvent.clientX - rect.left + container.scrollLeft;
-                         const beat = Math.max(0, x / PIXELS_PER_BEAT);
-                         const snapped = Math.round(beat / SNAP) * SNAP;
-                         Tone.Transport.position = beatsToTransportPosition(snapped, timeSignature);
-                      };
-                      const onUp = (upEvent: PointerEvent) => {
-                         window.removeEventListener('pointermove', onMove);
-                         window.removeEventListener('pointerup', onUp);
-                      };
-                      window.addEventListener('pointermove', onMove);
-                      window.addEventListener('pointerup', onUp);
+                      const ruler = rulerRef.current;
+                      if (!ruler) return;
+                      const rect = ruler.getBoundingClientRect();
+                      startPointerDrag({
+                        startX: e.clientX,
+                        startY: e.clientY,
+                        pointerId: e.pointerId,
+                        threshold: 1,
+                        onMove: ({ clientX }) => {
+                          const beat = Math.max(0, (clientX - rect.left) / PIXELS_PER_BEAT);
+                          seekToBeat(beat);
+                        },
+                      });
                   }}
               />
           </div>
@@ -1118,17 +1273,193 @@ export function ArrangeView() {
             }}
         />
 
-        {/* Zoom Controls */}
-        <div className="fixed bottom-6 right-6 flex items-center gap-2 bg-white/95 dark:bg-neutral-800/95 p-2 rounded-full shadow-lg border border-neutral-200 dark:border-neutral-700 z-50 text-neutral-800 dark:text-white backdrop-blur-sm transition-colors">
-           <span className="text-xs font-bold px-2 text-neutral-500 dark:text-neutral-300">ZOOM</span>
-           <input 
-              type="range"
-              min="5" max="80"
-              value={zoom}
-              onChange={e => setZoom(parseInt(e.target.value))}
-              className="w-24 accent-emerald-500 h-1 bg-neutral-200 dark:bg-neutral-700 rounded-lg appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:bg-emerald-500 [&::-webkit-slider-thumb]:rounded-full [&::-moz-range-thumb]:bg-emerald-500 [&::-moz-range-thumb]:border-none [&::-moz-range-thumb]:h-3 [&::-moz-range-thumb]:w-3 [&::-moz-range-thumb]:rounded-full"
-           />
+        {/* Minimap & Navigation Controls */}
+        <div className="fixed bottom-6 right-6 flex flex-col gap-2 items-end z-50">
+          <div
+            className="w-72 bg-white/95 dark:bg-neutral-800/95 p-2 rounded-lg shadow-lg border border-neutral-200 dark:border-neutral-700 backdrop-blur-sm"
+            aria-label="Timeline minimap"
+          >
+            <div
+              className="relative h-16 w-full bg-neutral-100 dark:bg-neutral-900 rounded overflow-hidden cursor-pointer select-none"
+              title="Click or drag to navigate timeline"
+              onPointerDown={(e) => {
+                if (e.button !== 0) return;
+                e.stopPropagation();
+                const mapEl = e.currentTarget;
+                const rect = mapEl.getBoundingClientRect();
+                const navigate = (clientX: number) => {
+                  const beat = Math.max(0, Math.min(totalBeats, ((clientX - rect.left) / rect.width) * totalBeats));
+                  const container = containerRef.current;
+                  if (container) container.scrollLeft = Math.max(0, beat * PIXELS_PER_BEAT - container.clientWidth / 2);
+                  seekToBeat(beat);
+                };
+                navigate(e.clientX);
+                startPointerDrag({
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  pointerId: e.pointerId,
+                  threshold: 0,
+                  onMove: ({ clientX }) => navigate(clientX),
+                });
+              }}
+            >
+              {/* loop range */}
+              <div
+                className={`absolute top-0 bottom-0 ${isLooping ? 'bg-emerald-500/20' : 'bg-emerald-500/10'} border-x border-emerald-500/50 pointer-events-none`}
+                style={{
+                  left: `${(loopStart / totalBeats) * 100}%`,
+                  width: `${Math.max(0.5, ((loopEnd - loopStart) / totalBeats) * 100)}%`,
+                }}
+              />
+              {/* clip distribution */}
+              {activeClips.map(clip => {
+                const trackIndex = Math.max(0, tracks.findIndex(track => track.id === clip.trackId));
+                const trackCount = Math.max(1, tracks.length);
+                const laneHeight = 100 / trackCount;
+                const leftPct = (clip.start / totalBeats) * 100;
+                const widthPct = Math.max(0.5, (clip.duration / totalBeats) * 100);
+                return (
+                  <div
+                    key={clip.id}
+                    className="absolute rounded-[1px] pointer-events-none"
+                    style={{
+                      left: `${leftPct}%`,
+                      width: `${widthPct}%`,
+                      top: `${trackIndex * laneHeight}%`,
+                      height: `${Math.max(2, laneHeight)}%`,
+                      backgroundColor: tracks[trackIndex]?.color ?? '#10b981',
+                      opacity: selectedClipIds.includes(clip.id) ? 0.95 : 0.6,
+                    }}
+                  />
+                );
+              })}
+              {/* markers */}
+              {markers.map(marker => (
+                <div
+                  key={marker.id}
+                  className="absolute top-0 bottom-0 w-px pointer-events-none"
+                  style={{ left: `${(marker.position / totalBeats) * 100}%`, backgroundColor: marker.color }}
+                />
+              ))}
+              {/* viewport window */}
+              <div
+                className="absolute top-0 bottom-0 border border-white/80 dark:border-white/60 bg-white/15 pointer-events-none"
+                style={{
+                  left: `${Math.min(100, (viewport.scrollLeft / PIXELS_PER_BEAT / totalBeats) * 100)}%`,
+                  width: `${Math.max(2, Math.min(100, (viewport.width / PIXELS_PER_BEAT / totalBeats) * 100))}%`,
+                }}
+              />
+              {/* playhead */}
+              <div
+                className="absolute top-0 bottom-0 w-0.5 bg-emerald-400 pointer-events-none"
+                style={{ left: `${(playheadBeat / totalBeats) * 100}%` }}
+              />
+            </div>
+            <div className="flex items-center justify-between mt-1.5 text-[10px] text-neutral-500 dark:text-neutral-400 font-mono">
+              <span className="tabular-nums">{formatBarsBeats(playheadBeat, timeSignature)}</span>
+              <span className="tabular-nums">Bar 1–{Math.ceil(totalBeats / BEATS_PER_BAR)}</span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-end gap-1.5 bg-white/95 dark:bg-neutral-800/95 p-2 rounded-lg shadow-lg border border-neutral-200 dark:border-neutral-700 text-neutral-800 dark:text-white backdrop-blur-sm text-[10px]">
+            <span className="font-bold px-1 text-neutral-500 dark:text-neutral-300">LOOP</span>
+            <input
+              aria-label="Loop start bar beat"
+              title="Loop start (beats)"
+              type="number"
+              min={0}
+              step={SNAP}
+              value={Number(loopStart.toFixed(3))}
+              onChange={(e) => {
+                const value = Math.max(0, Number(e.target.value));
+                if (!Number.isFinite(value)) return;
+                setLoopRegion(Math.min(value, loopEnd - SNAP), loopEnd);
+              }}
+              className="w-14 bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded px-1 py-0.5 font-mono"
+            />
+            <input
+              aria-label="Loop end bar beat"
+              title="Loop end (beats)"
+              type="number"
+              min={0}
+              step={SNAP}
+              value={Number(loopEnd.toFixed(3))}
+              onChange={(e) => {
+                const value = Math.max(0, Number(e.target.value));
+                if (!Number.isFinite(value)) return;
+                setLoopRegion(loopStart, Math.max(loopStart + SNAP, value));
+              }}
+              className="w-14 bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded px-1 py-0.5 font-mono"
+            />
+            <button
+              title="Set loop from selected clips"
+              onClick={() => {
+                const selected = activeClips.filter(clip => selectedClipIds.includes(clip.id));
+                if (selected.length === 0) return;
+                const start = Math.min(...selected.map(clip => clip.start));
+                const end = Math.max(...selected.map(clip => clip.start + clip.duration));
+                beginGesture('Set loop from selection');
+                setLoopRegion(start, Math.max(start + SNAP, end));
+                commitGesture();
+              }}
+              className="px-1.5 py-0.5 rounded border border-neutral-300 dark:border-neutral-600 hover:bg-neutral-200 dark:hover:bg-neutral-700"
+            >From Sel</button>
+            <button
+              title="Fit loop in view"
+              onClick={fitLoop}
+              className="px-1.5 py-0.5 rounded border border-neutral-300 dark:border-neutral-600 hover:bg-neutral-200 dark:hover:bg-neutral-700"
+            >Fit Loop</button>
+            <div className="w-px h-4 bg-neutral-300 dark:bg-neutral-600 mx-0.5" />
+            <button
+              title="Fit entire project (F)"
+              onClick={fitProject}
+              className="px-1.5 py-0.5 rounded border border-neutral-300 dark:border-neutral-600 hover:bg-neutral-200 dark:hover:bg-neutral-700"
+            >Fit Project</button>
+            <button
+              title="Fit selected clips"
+              onClick={fitSelection}
+              className="px-1.5 py-0.5 rounded border border-neutral-300 dark:border-neutral-600 hover:bg-neutral-200 dark:hover:bg-neutral-700"
+            >Fit Selection</button>
+          </div>
+
+          <div className="flex items-center gap-2 bg-white/95 dark:bg-neutral-800/95 p-2 rounded-full shadow-lg border border-neutral-200 dark:border-neutral-700 text-neutral-800 dark:text-white backdrop-blur-sm transition-colors">
+             <span className="text-xs font-bold px-2 text-neutral-500 dark:text-neutral-300">ZOOM</span>
+             <button
+               aria-label="Zoom out"
+               title="Zoom out (-)"
+               onClick={() => {
+                 const container = containerRef.current;
+                 if (!container) return;
+                 const next = zoomAroundCursor({ zoom, nextZoom: zoom / 1.15, scrollLeft: container.scrollLeft, cursorOffsetX: container.clientWidth / 2 });
+                 setZoom(next.zoom);
+                 requestAnimationFrame(() => { if (containerRef.current) containerRef.current.scrollLeft = next.scrollLeft; });
+               }}
+               className="px-1.5 text-neutral-500 hover:text-neutral-900 dark:hover:text-white"
+             >−</button>
+             <input 
+                type="range"
+                aria-label="Timeline zoom"
+                min="5" max="160"
+                value={zoom}
+                onChange={e => setZoom(parseInt(e.target.value))}
+                className="w-24 accent-emerald-500 h-1 bg-neutral-200 dark:bg-neutral-700 rounded-lg appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:bg-emerald-500 [&::-webkit-slider-thumb]:rounded-full [&::-moz-range-thumb]:bg-emerald-500 [&::-moz-range-thumb]:border-none [&::-moz-range-thumb]:h-3 [&::-moz-range-thumb]:w-3 [&::-moz-range-thumb]:rounded-full"
+             />
+             <button
+               aria-label="Zoom in"
+               title="Zoom in (+)"
+               onClick={() => {
+                 const container = containerRef.current;
+                 if (!container) return;
+                 const next = zoomAroundCursor({ zoom, nextZoom: zoom * 1.15, scrollLeft: container.scrollLeft, cursorOffsetX: container.clientWidth / 2 });
+                 setZoom(next.zoom);
+                 requestAnimationFrame(() => { if (containerRef.current) containerRef.current.scrollLeft = next.scrollLeft; });
+               }}
+               className="px-1.5 text-neutral-500 hover:text-neutral-900 dark:hover:text-white"
+             >+</button>
+             <span className="font-mono text-[10px] w-8 text-right tabular-nums">{Math.round(zoom)}</span>
+          </div>
         </div>
+
       </div>
     </div>
     </>

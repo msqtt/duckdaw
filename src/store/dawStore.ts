@@ -196,6 +196,7 @@ export interface DAWState extends PersistedProjectState {
   panelFullScreen: boolean;
   exportModalOpen: boolean;
   zoom: number; // Pixels per beat
+  followPlayhead: boolean;
   lastNoteDuration: number;
   isDirty: boolean; // Unsaved changes
   
@@ -205,6 +206,7 @@ export interface DAWState extends PersistedProjectState {
   setBpm: (bpm: number) => void;
   setTimeSignature: (ts: [number, number]) => void;
   setZoom: (zoom: number) => void;
+  setFollowPlayhead: (follow: boolean) => void;
   setSnapGridSize: (size: number) => void;
   setSnapMode: (mode: SnapMode) => void;
   setSnapToGrid: (snap: boolean) => void;
@@ -462,6 +464,7 @@ export const dawStore = createStore<DAWState>()(
       bpm: 120,
       timeSignature: [4, 4],
       zoom: 20,
+      followPlayhead: true,
       bottomPanel: null,
       panelHeight: 300,
       panelFullScreen: false,
@@ -594,7 +597,8 @@ export const dawStore = createStore<DAWState>()(
 
       setBpm: (bpm) => set({ bpm, isDirty: true }),
       setTimeSignature: (ts) => set(state => ({ timeSignature: ts, snapGridSize: state.snapMode === 'bar' ? resolveSnapBeats('bar', ts) : state.snapGridSize, isDirty: true })),
-      setZoom: (zoom) => set({ zoom }),
+      setZoom: (zoom) => set({ zoom: Math.max(5, Math.min(160, zoom)) }),
+      setFollowPlayhead: (follow) => set({ followPlayhead: follow }),
       setSnapGridSize: (size) => set({ snapGridSize: size }),
       setSnapMode: (mode) => set(state => ({ snapMode: mode, snapGridSize: resolveSnapBeats(mode, state.timeSignature) })),
       setSnapToGrid: (snap) => set({ snapToGrid: snap }),
@@ -1456,6 +1460,8 @@ export const dawStore = createStore<DAWState>()(
         selectedTrackId: state.selectedTrackId,
         selectedClipIds: state.selectedClipIds,
         selectedNoteIds: state.selectedNoteIds,
+        zoom: state.zoom,
+        followPlayhead: state.followPlayhead,
       }),
       limit: HISTORY_LIMIT,
       onSave: (pastState, currentState) => {

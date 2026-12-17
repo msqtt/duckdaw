@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import * as Tone from 'tone';
-import { Play, Square, Circle, Settings2, Download, Mic, LayoutGrid, Sliders, Undo2, Redo2, Repeat, Bell, ChevronDown } from 'lucide-react';
+import { Play, Square, Circle, Settings2, Download, Mic, LayoutGrid, Sliders, Undo2, Redo2, Repeat, Bell, ChevronDown, Crosshair } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { useDAWStore, useTemporalStore, beginGesture, commitGesture, getUndoLabel, getRedoLabel } from '../../store/dawStore';
 import { engine } from '../../lib/audioEngine';
@@ -8,7 +8,8 @@ import { SettingsModal } from './SettingsModal';
 import { ConfirmModal } from '../ui/ConfirmModal';
 import { PromptModal } from '../ui/PromptModal';
 import { Dropdown } from '../ui/Dropdown';
-import { SNAP_MODES, type SnapMode } from '../../lib/time';
+import { SNAP_MODES, beatsToTransportPosition, transportPositionToBeats, type SnapMode } from '../../lib/time';
+import { TapTempoTracker, formatBarsBeats, parsePositionInput } from '../../lib/navigation';
 import { subscribeFrame } from '../../lib/ticker';
 import { MasterVisualizer } from './MasterVisualizer';
 import { createNewProject, deleteTemplate, saveProject, openProject, getRecentProjects, openRecentProject, RecentProject, saveAsTemplate, getTemplates, openTemplate, ProjectTemplate } from '../../lib/projectStorage';
@@ -26,7 +27,7 @@ export function TopBar() {
     getTemplates().then(setTemplates).catch(error => toast.error(`Failed to load templates: ${error instanceof Error ? error.message : String(error)}`));
   }, []);
 
-  const { projectName, tracks, selectedTrackId, isDirty, isPlaying, isRecording, isMicRecording, toggleMicRecording, togglePlay, stop, toggleRecording, bpm, setBpm, timeSignature, setTimeSignature, snapToGrid, setSnapToGrid, snapGridSize, setSnapGridSize, snapMode, setSnapMode, bottomPanel, setBottomPanel, theme, toggleTheme, setExportModalOpen, isLooping, toggleLoop, metronomeOn, toggleMetronome, metronomeSound, setMetronomeSound, metronomeVolume, setMetronomeVolume, metronomeSubdivisions, setMetronomeSubdivisions, arrangements, activeArrangementId, setArrangement, addArrangement, deleteArrangement, undo: undoAction, redo: redoAction } = useDAWStore(useShallow(state => ({
+  const { projectName, tracks, selectedTrackId, isDirty, isPlaying, isRecording, isMicRecording, toggleMicRecording, togglePlay, stop, toggleRecording, bpm, setBpm, timeSignature, setTimeSignature, snapToGrid, setSnapToGrid, snapGridSize, setSnapGridSize, snapMode, setSnapMode, bottomPanel, setBottomPanel, theme, toggleTheme, setExportModalOpen, isLooping, toggleLoop, followPlayhead, setFollowPlayhead, metronomeOn, toggleMetronome, metronomeSound, setMetronomeSound, metronomeVolume, setMetronomeVolume, metronomeSubdivisions, setMetronomeSubdivisions, arrangements, activeArrangementId, setArrangement, addArrangement, deleteArrangement, undo: undoAction, redo: redoAction } = useDAWStore(useShallow(state => ({
       projectName: state.projectName,
       tracks: state.tracks,
       selectedTrackId: state.selectedTrackId,
@@ -55,6 +56,8 @@ export function TopBar() {
       setExportModalOpen: state.setExportModalOpen,
       isLooping: state.isLooping,
       toggleLoop: state.toggleLoop,
+      followPlayhead: state.followPlayhead,
+      setFollowPlayhead: state.setFollowPlayhead,
       metronomeOn: state.metronomeOn,
       toggleMetronome: state.toggleMetronome,
       metronomeSound: state.metronomeSound,
@@ -99,25 +102,80 @@ export function TopBar() {
 
   const timeDisplayRef = React.useRef<HTMLSpanElement>(null);
   const [bpmInput, setBpmInput] = useState(bpm.toString());
+  const [timeMode, setTimeMode] = useState<'time' | 'bars'>('time');
+  const [positionInput, setPositionInput] = useState('');
+  const tapTracker = React.useRef(new TapTempoTracker());
+  const tapGestureActive = React.useRef(false);
+  const tapCommitTimer = React.useRef<number | null>(null);
+
+  const seekToBeat = (beat: number) => {
+    const state = useDAWStore.getState();
+    const clamped = Math.max(0, Number.isFinite(beat) ? beat : 0);
+    Tone.Transport.position = beatsToTransportPosition(clamped, state.timeSignature);
+  };
+
+  const tapTempo = () => {
+    const result = tapTracker.current.tap();
+    if (!result) return;
+    if (!tapGestureActive.current) {
+      beginGesture('Tap tempo');
+      tapGestureActive.current = true;
+    }
+    setBpm(result.bpm);
+    setBpmInput(result.bpm.toString());
+    engine.setBpm(result.bpm);
+    if (tapCommitTimer.current) window.clearTimeout(tapCommitTimer.current);
+    tapCommitTimer.current = window.setTimeout(() => {
+      commitGesture();
+      tapGestureActive.current = false;
+      tapCommitTimer.current = null;
+    }, 1500);
+  };
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement || target?.isContentEditable) return;
+      if (document.querySelector('[role="dialog"]')) return;
+      if (event.code === 'KeyT') {
+        event.preventDefault();
+        tapTempo();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [setBpm]);
 
   useEffect(() => {
     let lastText = '';
     const updateTime = () => {
-      // Real elapsed time, not the sixteenth-note fraction of the transport position.
-      // Write straight to the DOM so the 60fps clock does not re-render the top bar.
-      const time = Tone.Transport.seconds;
-      const mins = Math.floor(time / 60);
-      const secs = Math.floor(time % 60);
-      const ms = Math.floor((time % 1) * 1000);
-      const text = `${mins}:${secs.toString().padStart(2, '0')}.${ms.toString().padStart(3, '0')}`;
+      const running = Tone.context.state === 'running';
+      const beats = running
+        ? Tone.Transport.ticks / Tone.Transport.PPQ
+        : transportPositionToBeats(Tone.Transport.position.toString(), useDAWStore.getState().timeSignature);
+      let text: string;
+      if (timeMode === 'bars') {
+        text = formatBarsBeats(beats, useDAWStore.getState().timeSignature);
+      } else {
+        const time = Tone.Transport.seconds;
+        const mins = Math.floor(time / 60);
+        const secs = Math.floor(time % 60);
+        const ms = Math.floor((time % 1) * 1000);
+        text = `${mins}:${secs.toString().padStart(2, '0')}.${ms.toString().padStart(3, '0')}`;
+      }
       if (text !== lastText && timeDisplayRef.current) {
         lastText = text;
         timeDisplayRef.current.textContent = text;
       }
     };
     updateTime();
-    return subscribeFrame(updateTime);
-  }, []);
+    const unsub = subscribeFrame(updateTime);
+    return () => {
+      unsub();
+      if (tapCommitTimer.current) { window.clearTimeout(tapCommitTimer.current); commitGesture(); tapCommitTimer.current = null; tapGestureActive.current = false; }
+    };
+  }, [timeMode]);
 
   const handlePlay = async () => {
     if (Tone.context.state !== 'running') {
@@ -365,10 +423,19 @@ export function TopBar() {
           <button 
             className={`p-2 rounded transition-colors ${isLooping ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-500' : 'hover:bg-neutral-300 dark:hover:bg-neutral-700'}`}
             onClick={toggleLoop}
-            title="Cycle Mode"
+            title="Cycle Mode (L)"
             aria-label="Toggle cycle mode"
           >
             <Repeat size={18} />
+          </button>
+          <button
+            className={`p-2 rounded transition-colors ${followPlayhead ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-500' : 'hover:bg-neutral-300 dark:hover:bg-neutral-700'}`}
+            onClick={() => setFollowPlayhead(!followPlayhead)}
+            title="Follow Playhead"
+            aria-label="Toggle follow playhead"
+            aria-pressed={followPlayhead}
+          >
+            <Crosshair size={18} />
           </button>
           <div 
              className="relative"
@@ -464,7 +531,7 @@ export function TopBar() {
                }}
                onWheel={(e) => {
                  const newBpm = Math.max(20, Math.min(300, bpm - Math.sign(e.deltaY)));
-                 beginGesture('Change BPM');
+                 if (bpmWheelTimer.current === null) beginGesture('Change BPM');
                  setBpm(newBpm);
                  setBpmInput(newBpm.toString());
                  engine.setBpm(newBpm);
@@ -472,6 +539,13 @@ export function TopBar() {
                  bpmWheelTimer.current = window.setTimeout(() => { commitGesture(); bpmWheelTimer.current = null; }, 400);
                }}
             />
+            <button
+              type="button"
+              onClick={tapTempo}
+              title="Tap tempo (T)"
+              aria-label="Tap tempo"
+              className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 hover:border-emerald-500 hover:text-emerald-500 transition-colors"
+            >Tap</button>
           </div>
           <div className="w-px h-6 bg-neutral-400 dark:bg-neutral-700" />
           <div className="flex items-center gap-2">
@@ -506,9 +580,38 @@ export function TopBar() {
              />
           </div>
           <div className="w-px h-6 bg-neutral-400 dark:bg-neutral-700" />
-          <div className="font-mono w-20 text-center text-sm font-semibold tracking-wider tabular-nums">
-             <span ref={timeDisplayRef}>0:00.000</span>
-          </div>
+          <button
+            type="button"
+            onClick={() => setTimeMode(mode => mode === 'time' ? 'bars' : 'time')}
+            title="Click to switch clock between min:sec and bars:beats:sixteenths"
+            aria-label="Toggle time display format"
+            className="font-mono w-20 text-center text-sm font-semibold tracking-wider tabular-nums hover:text-emerald-500 transition-colors"
+          >
+             <span ref={timeDisplayRef}>{timeMode === 'time' ? '0:00.000' : '1:1:0'}</span>
+          </button>
+          <input
+            aria-label="Go to position"
+            title="Go to position: bar (e.g. 33) or bar:beat (17:2), Enter to jump"
+            placeholder="Go to…"
+            value={positionInput}
+            onChange={(e) => setPositionInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                const beat = parsePositionInput(positionInput, useDAWStore.getState().timeSignature);
+                if (beat !== null) {
+                  seekToBeat(beat);
+                  setPositionInput('');
+                } else {
+                  toast.error('Enter a bar (33) or bar:beat (17:2)');
+                }
+                e.currentTarget.blur();
+              } else if (e.key === 'Escape') {
+                setPositionInput('');
+                e.currentTarget.blur();
+              }
+            }}
+            className="w-16 bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded px-1.5 py-0.5 font-mono text-[11px] outline-none focus:border-emerald-500"
+          />
         </div>
       </div>
 

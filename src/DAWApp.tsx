@@ -12,6 +12,7 @@ import { Mixer } from './components/DAW/Mixer';
 import { ExportModal } from './components/DAW/ExportModal';
 import { MidiImportModal, type MidiImportFileEntry } from './components/DAW/MidiImportModal';
 import { ConfirmModal } from './components/ui/ConfirmModal';
+import { ShortcutOverlay } from './components/ui/ShortcutOverlay';
 import { dawStore, useDAWStore, cancelGesture, isGestureActive } from './store/dawStore';
 import { useShallow } from 'zustand/react/shallow';
 import { engine } from './lib/audioEngine';
@@ -37,6 +38,7 @@ export default function DAWApp() {
   const [recoveryAvailable, setRecoveryAvailable] = useState(false);
   const [midiImportFiles, setMidiImportFiles] = useState<MidiImportFileEntry[]>([]);
   const [midiImportStartBeat, setMidiImportStartBeat] = useState(0);
+  const [showShortcuts, setShowShortcuts] = useState(false);
   const micRecordingStartBeat = useRef(0);
   const micRecordingTrackId = useRef<string | null>(null);
   const midiCapture = useRef(new MidiCapture());
@@ -96,9 +98,16 @@ export default function DAWApp() {
     // Keyboard shortcuts
     const handleKeyDown = async (e: KeyboardEvent) => {
       // Don't trigger if user is typing in an input
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement || (e.target as HTMLElement | null)?.isContentEditable) return;
       
       const state = useDAWStore.getState();
+
+      if ((e.key === '?' || (e.key === '/' && e.shiftKey)) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (document.querySelector('[role="dialog"]')) return;
+        e.preventDefault();
+        setShowShortcuts(true);
+        return;
+      }
 
       if (e.code === 'Escape') {
         // Let open dialogs handle their own Escape first.
@@ -509,6 +518,7 @@ export default function DAWApp() {
           }
         }}
       />
+      <ShortcutOverlay isOpen={showShortcuts} onClose={() => setShowShortcuts(false)} />
       <Toaster position="bottom-right" toastOptions={{ className: 'dark:bg-neutral-800 dark:text-neutral-100', style: { borderRadius: '8px', background: '#333', color: '#fff' } }} />
     </div>
   );
