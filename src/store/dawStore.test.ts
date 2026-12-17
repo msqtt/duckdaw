@@ -8,6 +8,11 @@ const fullProject: PersistedProjectState = {
   projectId: 'round-trip-id',
   createdAt: '2026-08-17T00:00:00.000Z',
   projectName: 'Round Trip Project',
+  projectAuthor: 'Tester',
+  projectDescription: 'Round trip metadata',
+  projectTags: ['dubstep', 'test'],
+  sampleRate: 48000,
+  bitDepth: 24,
   bpm: 96,
   timeSignature: [7, 8],
   tempoEvents: [{ beat: 0, bpm: 96 }, { beat: 16, bpm: 110 }],
@@ -274,5 +279,37 @@ describe('musical timing maps', () => {
     expect(dawStore.getState().isDirty).toBe(true);
     store.undo();
     expect(dawStore.getState().keySignature).toEqual({ root: 0, scale: 'minor' });
+  });
+});
+
+
+describe('project metadata', () => {
+  it('updates metadata with validation and undo support', () => {
+    dawStore.getState().loadProject({ projectId: 'meta-project', projectName: 'Meta', bpm: 120, tracks: [], clips: [] });
+    dawStore.getState().setProjectMeta({
+      projectName: 'Dubstep WIP',
+      projectAuthor: 'Artist',
+      projectDescription: 'Heavy drop',
+      projectTags: ['dubstep', 'dubstep', '  bass  ', ''],
+      sampleRate: 96000,
+      bitDepth: 32,
+    });
+    expect(dawStore.getState()).toMatchObject({
+      projectName: 'Dubstep WIP',
+      projectAuthor: 'Artist',
+      projectDescription: 'Heavy drop',
+      projectTags: ['dubstep', 'bass'],
+      sampleRate: 96000,
+      bitDepth: 32,
+      isDirty: true,
+    });
+    dawStore.getState().setProjectMeta({ sampleRate: 12345, bitDepth: 64 });
+    expect(dawStore.getState().sampleRate).toBe(96000);
+    expect(dawStore.getState().bitDepth).toBe(32);
+    expect(dawStore.getState().getProjectData()).toMatchObject({
+      projectAuthor: 'Artist', projectTags: ['dubstep', 'bass'], sampleRate: 96000, bitDepth: 32,
+    });
+    dawStore.getState().undo();
+    expect(dawStore.getState()).toMatchObject({ projectName: 'Meta', projectAuthor: '', sampleRate: 48000 });
   });
 });

@@ -7,6 +7,7 @@ import { engine } from '../../lib/audioEngine';
 import { SettingsModal } from './SettingsModal';
 import { RecordSettingsModal } from './RecordSettingsModal';
 import { TimingPanel } from './TimingPanel';
+import { ProjectSettingsModal } from './ProjectSettingsModal';
 import { ConfirmModal } from '../ui/ConfirmModal';
 import { PromptModal } from '../ui/PromptModal';
 import { Dropdown } from '../ui/Dropdown';
@@ -92,6 +93,7 @@ export function TopBar() {
   const [showSettings, setShowSettings] = useState(false);
   const [showRecordSettings, setShowRecordSettings] = useState(false);
   const [showTimingPanel, setShowTimingPanel] = useState(false);
+  const [showProjectSettings, setShowProjectSettings] = useState(false);
   const [showMetronomeMenu, setShowMetronomeMenu] = useState(false);
   const [confirmDeleteArrangement, setConfirmDeleteArrangement] = useState(false);
   const [namePrompt, setNamePrompt] = useState<null | { kind: 'template' } | { kind: 'arrangement'; duplicate: boolean }>(null);
@@ -255,7 +257,7 @@ export function TopBar() {
               ...(recentProjects.length > 0 ? [{ value: 'divider_recent', label: '--- Recent Projects ---' }] : []),
               ...recentProjects.map((rp, i) => ({
                 value: `recent_${i}`,
-                label: rp.name,
+                label: `${rp.name}${!rp.handle && rp.hasPackage ? ' (browser copy)' : ''}`,
               }))
             ]}
             onChange={async (val) => {
@@ -289,7 +291,7 @@ export function TopBar() {
                 const rp = recentProjects[idx];
                 if (rp) {
                   try {
-                    await openRecentProject(rp.handle);
+                    await openRecentProject(rp);
                     toast.success('Recent project loaded');
                   } catch (e: any) {
                     toast.error(`Failed to load: ${e.message}`);
@@ -338,10 +340,15 @@ export function TopBar() {
             }
           />
           <div className="h-4 w-px bg-neutral-300 dark:bg-neutral-700 mx-2" />
-          <div className="text-sm font-medium text-neutral-600 dark:text-neutral-400 cursor-default truncate max-w-32" title={projectName}>
+          <button
+            onClick={() => setShowProjectSettings(true)}
+            className="text-sm font-medium text-neutral-600 dark:text-neutral-400 hover:text-emerald-500 dark:hover:text-emerald-400 cursor-pointer truncate max-w-40 py-1 transition-colors"
+            title={`${projectName} — project settings`}
+            aria-label="Open project settings"
+          >
             {projectName}
             {isDirty && <span className="text-emerald-500 ml-1 font-bold">*</span>}
-          </div>
+          </button>
           <div className="h-4 w-px bg-neutral-300 dark:bg-neutral-700 mx-1" />
           <Dropdown
             align="left"
@@ -693,6 +700,7 @@ export function TopBar() {
       {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
       <RecordSettingsModal isOpen={showRecordSettings} onClose={() => setShowRecordSettings(false)} />
       <TimingPanel isOpen={showTimingPanel} onClose={() => setShowTimingPanel(false)} />
+      <ProjectSettingsModal isOpen={showProjectSettings} onClose={() => setShowProjectSettings(false)} />
       <ConfirmModal
         isOpen={confirmDeleteArrangement}
         onClose={() => setConfirmDeleteArrangement(false)}

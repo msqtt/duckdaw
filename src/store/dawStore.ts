@@ -188,10 +188,29 @@ export interface PersistedProjectState {
   timeSignatureEvents?: TimeSignatureEvent[];
   swing?: SwingSettings;
   keySignature?: KeySignature;
+  projectAuthor?: string;
+  projectDescription?: string;
+  projectTags?: string[];
+  sampleRate?: number;
+  bitDepth?: number;
+}
+
+export interface ProjectMetadata {
+  projectName: string;
+  projectAuthor: string;
+  projectDescription: string;
+  projectTags: string[];
+  sampleRate: number;
+  bitDepth: number;
 }
 
 export interface DAWState extends PersistedProjectState {
   recordSettings: RecordSettings;
+  projectAuthor: string;
+  projectDescription: string;
+  projectTags: string[];
+  sampleRate: number;
+  bitDepth: number;
   tempoEvents: TempoEvent[];
   timeSignatureEvents: TimeSignatureEvent[];
   swing: SwingSettings;
@@ -219,6 +238,7 @@ export interface DAWState extends PersistedProjectState {
   
   // Actions
   setProjectName: (name: string) => void;
+  setProjectMeta: (updates: Partial<ProjectMetadata>) => void;
   setDirty: (dirty: boolean) => void;
   setBpm: (bpm: number) => void;
   setTimeSignature: (ts: [number, number]) => void;
@@ -382,19 +402,22 @@ type TrackedSnapshot = Pick<DAWState,
   | 'metronomeOn' | 'metronomeVolume' | 'metronomeSound' | 'metronomeSubdivisions' | 'masterVolume'
   | 'tracks' | 'clips' | 'buses' | 'masterInserts' | 'automationLanes' | 'markers' | 'arrangements' | 'activeArrangementId'
   | 'selectedTrackId' | 'selectedClipIds' | 'selectedNoteIds'
-  | 'tempoEvents' | 'timeSignatureEvents' | 'swing' | 'keySignature'>;
+  | 'tempoEvents' | 'timeSignatureEvents' | 'swing' | 'keySignature'
+  | 'projectAuthor' | 'projectDescription' | 'projectTags' | 'sampleRate' | 'bitDepth'>;
 
 function pickTracked(state: DAWState): TrackedSnapshot {
   const { projectName, bpm, timeSignature, isLooping, loopStart, loopEnd,
     metronomeOn, metronomeVolume, metronomeSound, metronomeSubdivisions, masterVolume,
     tracks, clips, buses, masterInserts, automationLanes, markers, arrangements, activeArrangementId,
     selectedTrackId, selectedClipIds, selectedNoteIds,
-    tempoEvents, timeSignatureEvents, swing, keySignature } = state;
+    tempoEvents, timeSignatureEvents, swing, keySignature,
+    projectAuthor, projectDescription, projectTags, sampleRate, bitDepth } = state;
   return { projectName, bpm, timeSignature, isLooping, loopStart, loopEnd,
     metronomeOn, metronomeVolume, metronomeSound, metronomeSubdivisions, masterVolume,
     tracks, clips, buses, masterInserts, automationLanes, markers, arrangements, activeArrangementId,
     selectedTrackId, selectedClipIds, selectedNoteIds,
-    tempoEvents, timeSignatureEvents, swing, keySignature };
+    tempoEvents, timeSignatureEvents, swing, keySignature,
+    projectAuthor, projectDescription, projectTags, sampleRate, bitDepth };
 }
 
 // Wrap a continuous interaction (drag, slider, loop resize) so the whole
@@ -450,6 +473,9 @@ export function resetHistory() {
 
 function inferHistoryLabel(past: Partial<TrackedSnapshot>, current: Partial<TrackedSnapshot>): string {
   if (past.projectName !== current.projectName) return 'Rename project';
+  if (past.projectAuthor !== current.projectAuthor || past.projectDescription !== current.projectDescription
+    || past.projectTags !== current.projectTags || past.sampleRate !== current.sampleRate
+    || past.bitDepth !== current.bitDepth) return 'Edit project info';
   if (past.bpm !== current.bpm) return 'Change BPM';
   if (past.tempoEvents !== current.tempoEvents) return 'Change tempo';
   if (past.timeSignature !== current.timeSignature) return 'Change time signature';
@@ -493,6 +519,11 @@ export const dawStore = createStore<DAWState>()(
       projectId: crypto.randomUUID(),
       createdAt: new Date().toISOString(),
       projectName: 'My DuckDAW Project',
+      projectAuthor: '',
+      projectDescription: '',
+      projectTags: [],
+      sampleRate: 48000,
+      bitDepth: 24,
       markers: [],
       arrangements: [{ id: 'main', name: 'Main Arrangement' }],
       activeArrangementId: 'main',
@@ -633,6 +664,19 @@ export const dawStore = createStore<DAWState>()(
       selectedTrackId: 'track-1',
       
       setProjectName: (name) => set({ projectName: name, isDirty: true }),
+      setProjectMeta: (updates) => set(state => ({
+        projectName: updates.projectName !== undefined ? (updates.projectName.trim() || state.projectName) : state.projectName,
+        projectAuthor: updates.projectAuthor !== undefined ? updates.projectAuthor.slice(0, 120) : state.projectAuthor,
+        projectDescription: updates.projectDescription !== undefined ? updates.projectDescription.slice(0, 2000) : state.projectDescription,
+        projectTags: updates.projectTags !== undefined
+          ? [...new Set(updates.projectTags.map(tag => tag.trim()).filter(Boolean))].slice(0, 20)
+          : state.projectTags,
+        sampleRate: updates.sampleRate !== undefined && [44100, 48000, 88200, 96000].includes(updates.sampleRate)
+          ? updates.sampleRate : state.sampleRate,
+        bitDepth: updates.bitDepth !== undefined && [16, 24, 32].includes(updates.bitDepth)
+          ? updates.bitDepth : state.bitDepth,
+        isDirty: true,
+      })),
       setDirty: (dirty) => set({ isDirty: dirty }),
 
       setBpm: (bpm) => set(state => {
@@ -773,6 +817,11 @@ export const dawStore = createStore<DAWState>()(
           projectId: data.projectId ?? crypto.randomUUID(),
           createdAt: data.createdAt ?? new Date().toISOString(),
           projectName: data.projectName ?? 'New Project',
+          projectAuthor: data.projectAuthor ?? '',
+          projectDescription: data.projectDescription ?? '',
+          projectTags: Array.isArray(data.projectTags) ? data.projectTags.filter((tag): tag is string => typeof tag === 'string') : [],
+          sampleRate: [44100, 48000, 88200, 96000].includes(data.sampleRate ?? 0) ? data.sampleRate! : 48000,
+          bitDepth: [16, 24, 32].includes(data.bitDepth ?? 0) ? data.bitDepth! : 24,
           bpm,
           timeSignature,
           tempoEvents,
@@ -814,6 +863,11 @@ export const dawStore = createStore<DAWState>()(
           projectId: state.projectId,
           createdAt: state.createdAt,
           projectName: state.projectName,
+          projectAuthor: state.projectAuthor,
+          projectDescription: state.projectDescription,
+          projectTags: state.projectTags,
+          sampleRate: state.sampleRate,
+          bitDepth: state.bitDepth,
           bpm: state.bpm,
           timeSignature: state.timeSignature,
           tempoEvents: state.tempoEvents,
@@ -1621,6 +1675,11 @@ export const dawStore = createStore<DAWState>()(
     {
       partialize: (state) => ({
         projectName: state.projectName,
+        projectAuthor: state.projectAuthor,
+        projectDescription: state.projectDescription,
+        projectTags: state.projectTags,
+        sampleRate: state.sampleRate,
+        bitDepth: state.bitDepth,
         bpm: state.bpm,
         timeSignature: state.timeSignature,
         tempoEvents: state.tempoEvents,

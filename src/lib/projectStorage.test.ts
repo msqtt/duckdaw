@@ -359,3 +359,63 @@ it('rejects a bus output that references a missing bus', async () => {
   await expect(loadDuckDawPackage(await zip.generateAsync({ type: 'blob' })))
     .rejects.toThrow(/bus output reference/i);
 });
+
+it('migrates 1.0 projects through the registry to timing maps and metadata defaults', () => {
+  const migrated = migrateProject({
+    meta: { version: '1.0.0', projectId: 'old' },
+    transport: { bpm: 140, timeSignature: [3, 4] },
+    tracks: [{ id: 't', name: 'T', type: 'midi', volume: 0.8, pan: 0 }],
+    clips: [],
+  }, '1.0.0');
+  expect(migrated.meta.version).toBe('1.2.0');
+  expect(migrated.buses.map((b: any) => b.id)).toEqual(['bus-reverb', 'bus-delay']);
+  expect(migrated.tracks[0]).toMatchObject({ insertEffects: [], sends: [], reverb: 0, delay: 0 });
+  expect(migrated.tempoEvents).toEqual([{ beat: 0, bpm: 140 }]);
+  expect(migrated.timeSignatureEvents).toEqual([{ beat: 0, numerator: 3, denominator: 4 }]);
+  expect(migrated.swing).toEqual({ grid: '8th', amount: 0 });
+  expect(migrated.keySignature).toEqual({ root: 0, scale: 'minor' });
+  expect(migrated.automationLanes).toEqual([]);
+});
+
+it('rejects malformed nested project fields with specific errors', async () => {
+  const cases: [string, (project: any) => void, RegExp][] = [
+    ['track env', project => { project.tracks[0].env = { attack: -1, decay: 0.2, sustain: 0.5, release: 0.5 }; }, /instrument envelope/i],
+    ['track params', project => { project.tracks[0].instrumentParams = { cutoff: [1, 2] }; }, /instrument parameter/i],
+    ['tempo map', project => { project.tempoEvents = [{ beat: 0, bpm: 120 }, { beat: 0, bpm: 140 }]; }, /tempo map/i],
+    ['meter map', project => { project.timeSignatureEvents = [{ beat: 0, numerator: 3, denominator: 5 }]; }, /time signature map/i],
+    ['swing', project => { project.swing = { grid: '8th', amount: 2 }; }, /swing/i],
+    ['key', project => { project.keySignature = { root: 12, scale: 'minor' }; }, /key signature/i],
+    ['metadata', project => { project.meta.sampleRate = 12345; }, /metadata/i],
+    ['clip offset', project => { project.clips[0].offset = -1; }, /clip/i],
+    ['automation', project => {
+      project.automationLanes = [{ id: 'a', target: { scope: 'track', trackId: 'ghost', param: 'volume' }, points: [], visible: true, armed: true }];
+    }, /automation track reference/i],
+  ];
+  for (const [, mutate, pattern] of cases) {
+    const blob = await createDuckDawPackage('Malformed');
+    const zip = await JSZip.loadAsync(await blob.arrayBuffer());
+    const project = JSON.parse(await zip.file('project.json')!.async('text'));
+    mutate(project);
+    zip.file('project.json', JSON.stringify(project));
+    await expect(loadDuckDawPackage(await zip.generateAsync({ type: 'blob' }))).rejects.toThrow(pattern);
+  }
+});
+
+it('round-trips metadata, tempo maps, swing and key signature', async () => {
+  const blob = await createDuckDawPackage('Meta');
+  const zip = await JSZip.loadAsync(await blob.arrayBuffer());
+  const project = JSON.parse(await zip.file('project.json')!.async('text'));
+  project.meta = { ...project.meta, author: 'Artist', description: 'Desc', tags: ['a', 'b'], sampleRate: 96000, bitDepth: 32 };
+  project.tempoEvents = [{ beat: 0, bpm: 120 }, { beat: 16, bpm: 150 }];
+  project.timeSignatureEvents = [{ beat: 0, numerator: 4, denominator: 4 }, { beat: 16, numerator: 5, denominator: 4 }];
+  project.swing = { grid: '16th', amount: 0.3 };
+  project.keySignature = { root: 2, scale: 'dorian' };
+  zip.file('project.json', JSON.stringify(project));
+  const pkg = await loadDuckDawPackage(await zip.generateAsync({ type: 'blob' }));
+  expect(pkg.project).toMatchObject({
+    projectAuthor: 'Artist', projectDescription: 'Desc', projectTags: ['a', 'b'],
+    sampleRate: 96000, bitDepth: 32, swing: { grid: '16th', amount: 0.3 },
+    keySignature: { root: 2, scale: 'dorian' },
+    tempoEvents: [{ beat: 0, bpm: 120 }, { beat: 16, bpm: 150 }],
+  });
+});

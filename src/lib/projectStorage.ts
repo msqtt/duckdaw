@@ -9,6 +9,10 @@ import {
   type MetronomeSound,
   type PersistedProjectState,
 } from '../store/dawStore';
+import { migrateProjectToLatest, projectDataToPersisted, LATEST_PROJECT_VERSION } from './projectMigrations';
+import { SCALE_INTERVALS } from './timing';
+import { listPluginPresets, parsePluginPresets } from './pluginPresets';
+import { confirmDialog } from './confirmService';
 
 // A basic structure, matching the spec
 
@@ -29,6 +33,9 @@ export interface Manifest {
     presets?: string[];
   };
   description?: string;
+  tags?: string[];
+  bitDepth?: number;
+  schema?: number;
 }
 
 export interface ProjectPackage {
@@ -128,8 +135,38 @@ function validateProjectData(project: any): void {
     if (typeof track?.id !== 'string' || track.id.length === 0 || trackIds.has(track.id)
       || (track.type !== 'midi' && track.type !== 'audio')
       || !Number.isFinite(track.volume) || track.volume < 0 || track.volume > 2
-      || !Number.isFinite(track.pan) || track.pan < -1 || track.pan > 1) {
+      || !Number.isFinite(track.pan) || track.pan < -1 || track.pan > 1
+      || (track.name != null && typeof track.name !== 'string')
+      || (track.color != null && typeof track.color !== 'string')
+      || (track.instrument != null && (typeof track.instrument !== 'string' || track.instrument.length === 0))
+      || (track.armed != null && typeof track.armed !== 'boolean')
+      || (track.isMuted != null && typeof track.isMuted !== 'boolean')
+      || (track.isSolo != null && typeof track.isSolo !== 'boolean')
+      || (track.reverb != null && (!Number.isFinite(track.reverb) || track.reverb < 0 || track.reverb > 1))
+      || (track.delay != null && (!Number.isFinite(track.delay) || track.delay < 0 || track.delay > 1))) {
       throw new Error('Invalid or duplicate DuckDAW track');
+    }
+    if (track.instrumentParams != null) {
+      if (typeof track.instrumentParams !== 'object' || Array.isArray(track.instrumentParams)) {
+        throw new Error('Invalid DuckDAW instrument parameters');
+      }
+      for (const value of Object.values(track.instrumentParams)) {
+        if (!['string', 'number', 'boolean'].includes(typeof value)
+          || (typeof value === 'number' && !Number.isFinite(value))) {
+          throw new Error('Invalid DuckDAW instrument parameter value');
+        }
+      }
+    }
+    if (track.env != null) {
+      if (typeof track.env !== 'object' || Array.isArray(track.env)) {
+        throw new Error('Invalid DuckDAW instrument envelope');
+      }
+      const { attack, decay, sustain, release } = track.env;
+      if (![attack, decay, sustain, release].every((value: unknown) => Number.isFinite(value))
+        || attack < 0 || attack > 30 || decay < 0 || decay > 30 || release < 0 || release > 30
+        || sustain < 0 || sustain > 1) {
+        throw new Error('Invalid DuckDAW instrument envelope');
+      }
     }
     trackIds.add(track.id);
   }
@@ -142,7 +179,13 @@ function validateProjectData(project: any): void {
       || (clip.type === 'audio' && clip.mimeType != null
         && (typeof clip.mimeType !== 'string' || !clip.mimeType.startsWith('audio/')))
       || !Number.isFinite(clip.start) || clip.start < 0
-      || !Number.isFinite(clip.duration) || clip.duration <= 0) {
+      || !Number.isFinite(clip.duration) || clip.duration <= 0
+      || (clip.name != null && typeof clip.name !== 'string')
+      || (clip.color != null && typeof clip.color !== 'string')
+      || (clip.offset != null && (!Number.isFinite(clip.offset) || clip.offset < 0))
+      || (clip.originalDuration != null && (!Number.isFinite(clip.originalDuration) || clip.originalDuration <= 0))
+      || (clip.offset != null && clip.originalDuration != null && clip.offset > clip.originalDuration)
+      || (clip.type === 'audio' && clip.bufferUrl != null && typeof clip.bufferUrl !== 'string')) {
       throw new Error('Invalid DuckDAW clip or track reference');
     }
     if (clip.type === 'midi') {
@@ -175,11 +218,61 @@ function validateProjectData(project: any): void {
   const markerIds = new Set<string>();
   for (const marker of Array.isArray(project.markers) ? project.markers : []) {
     if (typeof marker?.id !== 'string' || marker.id.length === 0 || markerIds.has(marker.id)
-      || !Number.isFinite(marker.position) || marker.position < 0) {
+      || !Number.isFinite(marker.position) || marker.position < 0
+      || (marker.name != null && typeof marker.name !== 'string')
+      || (marker.color != null && typeof marker.color !== 'string')) {
       throw new Error('Invalid or duplicate DuckDAW marker');
     }
     markerIds.add(marker.id);
   }
+
+  if (project.tempoEvents != null) {
+    if (!Array.isArray(project.tempoEvents)) throw new Error('Invalid DuckDAW tempo map');
+    let lastBeat = -1;
+    for (const event of project.tempoEvents) {
+      if (!Number.isFinite(event?.beat) || event.beat < 0 || event.beat <= lastBeat
+        || !Number.isFinite(event?.bpm) || event.bpm < 20 || event.bpm > 300) {
+        throw new Error('Invalid DuckDAW tempo map');
+      }
+      lastBeat = event.beat;
+    }
+  }
+  if (project.timeSignatureEvents != null) {
+    if (!Array.isArray(project.timeSignatureEvents)) throw new Error('Invalid DuckDAW time signature map');
+    let lastBeat = -1;
+    for (const event of project.timeSignatureEvents) {
+      const numerator = event?.numerator;
+      const denominator = event?.denominator;
+      if (!Number.isFinite(event?.beat) || event.beat < 0 || event.beat <= lastBeat
+        || !Number.isInteger(numerator) || numerator < 1 || numerator > 32
+        || !Number.isInteger(denominator) || denominator < 1 || denominator > 32
+        || (denominator & (denominator - 1)) !== 0) {
+        throw new Error('Invalid DuckDAW time signature map');
+      }
+      lastBeat = event.beat;
+    }
+  }
+  if (project.swing != null) {
+    const { grid, amount } = project.swing;
+    if ((grid !== '8th' && grid !== '16th') || !Number.isFinite(amount) || amount < 0 || amount > 1) {
+      throw new Error('Invalid DuckDAW swing settings');
+    }
+  }
+  if (project.keySignature != null) {
+    const { root, scale } = project.keySignature;
+    if (!Number.isInteger(root) || root < 0 || root > 11 || !(scale in SCALE_INTERVALS)) {
+      throw new Error('Invalid DuckDAW key signature');
+    }
+  }
+  const meta = project.meta ?? {};
+  if ((meta.author != null && typeof meta.author !== 'string')
+    || (meta.description != null && typeof meta.description !== 'string')
+    || (meta.tags != null && (!Array.isArray(meta.tags) || meta.tags.some((tag: unknown) => typeof tag !== 'string')))
+    || (meta.sampleRate != null && ![44100, 48000, 88200, 96000].includes(meta.sampleRate))
+    || (meta.bitDepth != null && ![16, 24, 32].includes(meta.bitDepth))) {
+    throw new Error('Invalid DuckDAW project metadata');
+  }
+  validateAutomationLanes(project, trackIds, new Set((project.buses ?? []).map((bus: any) => bus.id)));
 
   const bpm = project.transport?.bpm;
   if (!Number.isFinite(bpm) || bpm < 20 || bpm > 300) throw new Error('Invalid DuckDAW BPM');
@@ -213,6 +306,40 @@ function validateEffectInstances(effects: unknown, label: string): void {
       throw new Error(`Invalid DuckDAW ${label} effect instance`);
     }
     ids.add(effect.id);
+  }
+}
+
+function validateAutomationLanes(project: any, trackIds: Set<string>, busIds: Set<string>): void {
+  const lanes = project.automationLanes ?? project.automation;
+  if (lanes == null) return;
+  if (!Array.isArray(lanes)) throw new Error('Invalid DuckDAW automation lanes');
+  const SCOPES = ['track', 'bus', 'master', 'send', 'insert', 'instrument'];
+  const laneIds = new Set<string>();
+  for (const lane of lanes) {
+    if (typeof lane?.id !== 'string' || lane.id.length === 0 || laneIds.has(lane.id)
+      || typeof lane.visible !== 'boolean' || typeof lane.armed !== 'boolean'
+      || lane.target == null || typeof lane.target !== 'object'
+      || !SCOPES.includes(lane.target.scope) || typeof lane.target.param !== 'string' || lane.target.param.length === 0
+      || !Array.isArray(lane.points)) {
+      throw new Error('Invalid DuckDAW automation lane');
+    }
+    if (lane.target.trackId != null && !trackIds.has(lane.target.trackId)) {
+      throw new Error('Invalid DuckDAW automation track reference');
+    }
+    if (lane.target.busId != null && !busIds.has(lane.target.busId)) {
+      throw new Error('Invalid DuckDAW automation bus reference');
+    }
+    const pointIds = new Set<string>();
+    for (const point of lane.points) {
+      if (typeof point?.id !== 'string' || point.id.length === 0 || pointIds.has(point.id)
+        || !Number.isFinite(point.beat) || point.beat < 0
+        || !Number.isFinite(point.value) || point.value < 0 || point.value > 1
+        || !['linear', 'hold', 'exp'].includes(point.curve)) {
+        throw new Error('Invalid DuckDAW automation point');
+      }
+      pointIds.add(point.id);
+    }
+    laneIds.add(lane.id);
   }
 }
 
@@ -256,40 +383,45 @@ function validateMixGraph(project: any): void {
   }
 }
 
-// Upgrade older persisted projects (pre-1.2) to the current mixing shape so
-// legacy files load with default buses and empty insert/send chains.
-export function migrateProject(project: any): any {
+// Upgrade older persisted projects (1.0 -> 1.1 -> 1.2) through the migration
+// registry so legacy files gain buses, insert/send chains and timing maps.
+export function migrateProject(project: any, version?: string): any {
   if (project == null || typeof project !== 'object') return project;
-  const buses = Array.isArray(project.buses) ? project.buses : createDefaultBuses();
-  const tracks = Array.isArray(project.tracks)
-    ? project.tracks.map((track: any) => ({
-        ...track,
-        insertEffects: Array.isArray(track.insertEffects) ? track.insertEffects : [],
-        sends: Array.isArray(track.sends) ? track.sends : [],
-      }))
-    : project.tracks;
-  return {
-    ...project,
-    tracks,
-    buses,
-    masterInserts: Array.isArray(project.masterInserts) ? project.masterInserts : [],
-  };
+  return migrateProjectToLatest(project, version);
 }
 
 export function validatePersistedProjectState(project: Partial<PersistedProjectState>): void {
+  const migrated = migrateProject(project);
+  const legacy = project as any;
+  const hasPackageShape = legacy.transport != null || legacy.meta != null;
+  const source = hasPackageShape ? projectDataToPersisted(migrated) : migrated;
   validateProjectData({
-    tracks: project.tracks,
-    clips: project.clips,
-    markers: project.markers ?? [],
-    arrangements: project.arrangements,
-    activeArrangementId: project.activeArrangementId,
-    transport: {
-      bpm: project.bpm ?? 120,
-      timeSignature: project.timeSignature ?? [4, 4],
-      loopStart: project.loopStart,
-      loopEnd: project.loopEnd,
+    tracks: source.tracks,
+    clips: source.clips,
+    markers: source.markers ?? [],
+    arrangements: source.arrangements,
+    activeArrangementId: source.activeArrangementId,
+    tempoEvents: source.tempoEvents,
+    timeSignatureEvents: source.timeSignatureEvents,
+    swing: source.swing,
+    keySignature: source.keySignature,
+    automationLanes: source.automationLanes,
+    buses: source.buses,
+    masterInserts: source.masterInserts,
+    meta: {
+      author: migrated.meta?.author ?? source.projectAuthor,
+      description: migrated.meta?.description ?? source.projectDescription,
+      tags: migrated.meta?.tags ?? source.projectTags,
+      sampleRate: migrated.meta?.sampleRate ?? source.sampleRate,
+      bitDepth: migrated.meta?.bitDepth ?? source.bitDepth,
     },
-    master: { volume: project.masterVolume ?? 0.8 },
+    transport: {
+      bpm: source.bpm ?? 120,
+      timeSignature: source.timeSignature ?? [4, 4],
+      loopStart: source.loopStart,
+      loopEnd: source.loopEnd,
+    },
+    master: { volume: source.masterVolume ?? 0.8 },
   });
 }
 
@@ -329,6 +461,24 @@ export async function createDuckDawPackage(
     }
   }
 
+  const presetResources: string[] = [];
+  try {
+    const presets = await listPluginPresets();
+    for (const preset of presets) {
+      const filename = `${preset.id}.json`;
+      zip.file(`presets/${filename}`, JSON.stringify(preset, null, 2));
+      presetResources.push(filename);
+    }
+  } catch {
+    // Preset storage is optional; projects still pack without it.
+  }
+
+  const projectAuthor = store.projectAuthor ?? '';
+  const projectDescription = description ?? store.projectDescription ?? '';
+  const projectTags = Array.isArray(store.projectTags) ? store.projectTags : [];
+  const sampleRate = store.sampleRate ?? 48000;
+  const bitDepth = store.bitDepth ?? 24;
+
   const manifest: Manifest = {
     format: 'duckdaw',
     version: DUCKDAW_FORMAT_VERSION,
@@ -337,12 +487,16 @@ export async function createDuckDawPackage(
     updatedAt: new Date().toISOString(),
     projectId,
     name: projectName,
+    author: projectAuthor || undefined,
+    description: projectDescription || undefined,
+    tags: projectTags.length > 0 ? projectTags : undefined,
+    sampleRate,
+    bitDepth,
     bpm: store.bpm,
     timeSignature: store.timeSignature,
-    description,
     resources: {
       samples: samplePaths,
-      presets: []
+      presets: presetResources
     }
   };
 
@@ -357,12 +511,19 @@ export async function createDuckDawPackage(
   const projectData = {
     meta: {
       version: DUCKDAW_FORMAT_VERSION,
-      projectId: manifest.projectId
+      projectId: manifest.projectId,
+      name: projectName,
+      author: projectAuthor,
+      description: projectDescription,
+      tags: projectTags,
+      sampleRate,
+      bitDepth,
+      createdAt,
     },
     transport: {
       bpm: store.bpm,
       timeSignature: store.timeSignature,
-      swing: 0,
+      swing: store.swing?.amount ?? 0,
       isLooping: store.isLooping,
       loopStart: store.loopStart,
       loopEnd: store.loopEnd,
@@ -382,7 +543,7 @@ export async function createDuckDawPackage(
     buses: store.buses,
     masterInserts: store.masterInserts,
     automation: store.automationLanes,
-    tempoTrack: store.tempoEvents ?? [{ position: 0, bpm: store.bpm, curve: 'linear' }],
+    tempoTrack: (store.tempoEvents ?? [{ beat: 0, bpm: store.bpm }]).map(event => ({ position: event.beat, beat: event.beat, bpm: event.bpm, curve: 'linear' })),
     tempoEvents: store.tempoEvents ?? [{ beat: 0, bpm: store.bpm }],
     timeSignatureEvents: store.timeSignatureEvents ?? [{ beat: 0, numerator: store.timeSignature[0], denominator: store.timeSignature[1] }],
     swing: store.swing ?? { grid: '8th', amount: 0 },
@@ -441,10 +602,8 @@ export async function loadDuckDawPackage(file: File | Blob): Promise<ProjectPack
   if (project.transport?.bpm != null && manifest.bpm != null && project.transport.bpm !== manifest.bpm) {
     throw new Error('DuckDAW BPM metadata mismatch');
   }
-  const migrated = migrateProject(project);
-  project.tracks = migrated.tracks;
-  project.buses = migrated.buses;
-  project.masterInserts = migrated.masterInserts;
+  const migrated = migrateProject(project, project.meta?.version);
+  Object.assign(project, migrated);
   validateProjectData(project);
 
   const declaredSampleSet = new Set(declaredSamples);
@@ -457,6 +616,11 @@ export async function loadDuckDawPackage(file: File | Blob): Promise<ProjectPack
     if (size > MAX_SAMPLE_BYTES) throw new Error(`DuckDAW audio resource exceeds the size limit: ${sampleName}`);
     totalSampleBytes += size;
     if (totalSampleBytes > MAX_TOTAL_SAMPLE_BYTES) throw new Error('DuckDAW audio resources exceed the total size limit');
+  }
+  for (const presetName of manifest.resources?.presets ?? []) {
+    const presetEntry = loadedZip.file(`presets/${presetName}`);
+    if (!presetEntry) throw new Error(`DuckDAW preset resource is missing: ${presetName}`);
+    if (getUncompressedSize(presetEntry) > MAX_MANIFEST_BYTES) throw new Error(`DuckDAW preset exceeds the size limit: ${presetName}`);
   }
   for (const clip of project.clips) {
     if (clip.type === 'audio' && clip.bufferUrl != null
@@ -480,6 +644,19 @@ export async function loadDuckDawPackage(file: File | Blob): Promise<ProjectPack
     for (const samplePath of manifest.resources.samples) {
       const fileData = await loadedZip.file(`samples/${samplePath}`)?.async('arraybuffer');
       if (fileData) samples.set(samplePath, fileData);
+    }
+  }
+
+  if (manifest.resources?.presets) {
+    for (const presetName of manifest.resources.presets) {
+      const text = await loadedZip.file(`presets/${presetName}`)?.async('text');
+      if (!text) continue;
+      try {
+        const [parsed] = parsePluginPresets(JSON.stringify({ presets: [JSON.parse(text)] }));
+        if (parsed) presets.set(presetName, parsed as unknown as object);
+      } catch {
+        throw new Error(`Invalid DuckDAW preset resource: ${presetName}`);
+      }
     }
   }
 
@@ -507,11 +684,17 @@ export async function loadDuckDawPackage(file: File | Blob): Promise<ProjectPack
     : arrangements[0].id;
   const transport = project.transport ?? {};
   const metronome = transport.metronome ?? {};
+  const meta = project.meta ?? {};
 
   const compatibleProject: PersistedProjectState = {
     projectId: manifest.projectId,
     createdAt: manifest.createdAt ?? new Date().toISOString(),
-    projectName: manifest.name ?? 'New Project',
+    projectName: meta.name ?? manifest.name ?? 'New Project',
+    projectAuthor: meta.author ?? manifest.author ?? '',
+    projectDescription: meta.description ?? manifest.description ?? '',
+    projectTags: Array.isArray(meta.tags) ? meta.tags : (Array.isArray(manifest.tags) ? manifest.tags : []),
+    sampleRate: meta.sampleRate ?? manifest.sampleRate ?? 48000,
+    bitDepth: meta.bitDepth ?? manifest.bitDepth ?? 24,
     bpm: transport.bpm ?? manifest.bpm ?? 120,
     timeSignature: transport.timeSignature ?? manifest.timeSignature ?? [4, 4],
     tempoEvents: Array.isArray(project.tempoEvents)
@@ -568,8 +751,10 @@ const FILE_HANDLE_KEY = 'duckdaw_current_file_handle';
 const RECENT_PROJECTS_KEY = 'duckdaw_recent_projects';
 const TEMPLATES_KEY = 'duckdaw_templates';
 const RECOVERY_SNAPSHOT_KEY = 'duckdaw_recovery_snapshot_v1';
+const RECOVERY_HISTORY_KEY = 'duckdaw_recovery_history_v2';
 const RECOVERY_SAMPLE_PREFIX = 'duckdaw_recovery_sample_v2:';
 const RECOVERY_SAMPLE_URL_PREFIX = 'recovery-sample:';
+const MAX_RECOVERY_SNAPSHOTS = 5;
 
 interface LegacyRecoverySnapshot {
   projectId: string;
@@ -579,10 +764,20 @@ interface LegacyRecoverySnapshot {
 
 export interface RecoverySnapshot {
   version: 2;
+  id: string;
   projectId: string;
+  name: string;
   updatedAt: number;
   project: PersistedProjectState;
   sampleKeys: string[];
+}
+
+export interface RecoverySnapshotSummary {
+  id: string;
+  projectId: string;
+  name: string;
+  updatedAt: number;
+  sampleCount: number;
 }
 
 type StoredRecoverySnapshot = RecoverySnapshot | LegacyRecoverySnapshot;
@@ -596,8 +791,55 @@ interface CachedRecoverySample {
 // to be fetched and hashed once per URL; subsequent autosaves reuse this cache.
 const recoverySampleCache = new Map<string, CachedRecoverySample>();
 
-function isLegacySnapshot(snapshot: StoredRecoverySnapshot): snapshot is LegacyRecoverySnapshot {
-  return !('version' in snapshot) || snapshot.version !== 2;
+function isLegacySnapshot(snapshot: StoredRecoverySnapshot | null | undefined): snapshot is LegacyRecoverySnapshot {
+  return Boolean(snapshot) && (!('version' in (snapshot as object)) || (snapshot as any).version !== 2);
+}
+
+function normalizeV2Snapshot(raw: any): RecoverySnapshot | null {
+  if (!raw || raw.version !== 2 || !raw.project || typeof raw.project !== 'object') return null;
+  return {
+    version: 2,
+    id: typeof raw.id === 'string' && raw.id ? raw.id : `${raw.projectId ?? 'project'}:${raw.updatedAt ?? 0}`,
+    projectId: raw.projectId,
+    name: typeof raw.name === 'string' ? raw.name : (raw.project.projectName ?? 'Untitled'),
+    updatedAt: Number(raw.updatedAt) || Date.now(),
+    project: raw.project,
+    sampleKeys: Array.isArray(raw.sampleKeys) ? raw.sampleKeys.filter((key: unknown): key is string => typeof key === 'string') : [],
+  };
+}
+
+async function readRecoveryHistory(): Promise<RecoverySnapshot[]> {
+  const stored = await idb.get<unknown>(RECOVERY_HISTORY_KEY);
+  if (Array.isArray(stored)) {
+    return stored.map(normalizeV2Snapshot).filter((snapshot): snapshot is RecoverySnapshot => snapshot !== null);
+  }
+  const single = await idb.get<StoredRecoverySnapshot>(RECOVERY_SNAPSHOT_KEY);
+  if (single && !isLegacySnapshot(single)) {
+    const normalized = normalizeV2Snapshot(single);
+    return normalized ? [normalized] : [];
+  }
+  return [];
+}
+
+async function writeRecoveryHistory(history: RecoverySnapshot[]): Promise<void> {
+  await idb.set(RECOVERY_HISTORY_KEY, history);
+  if (history[0]) await idb.set(RECOVERY_SNAPSHOT_KEY, history[0]);
+  else await idb.del(RECOVERY_SNAPSHOT_KEY);
+}
+
+function historySampleKeys(history: RecoverySnapshot[]): Set<string> {
+  const keys = new Set<string>();
+  for (const snapshot of history) {
+    for (const key of snapshot.sampleKeys) keys.add(key);
+  }
+  return keys;
+}
+
+async function pruneRecoverySamples(history: RecoverySnapshot[], candidateKeys: Set<string>): Promise<void> {
+  const retained = historySampleKeys(history);
+  for (const key of candidateKeys) {
+    if (!retained.has(key)) await idb.del(`${RECOVERY_SAMPLE_PREFIX}${key}`);
+  }
 }
 
 async function fingerprintSample(bytes: ArrayBuffer): Promise<string> {
@@ -619,8 +861,12 @@ async function fingerprintSample(bytes: ArrayBuffer): Promise<string> {
 
 export async function saveRecoverySnapshot(): Promise<RecoverySnapshot> {
   const state = useDAWStore.getState();
-  const previous = await idb.get<StoredRecoverySnapshot>(RECOVERY_SNAPSHOT_KEY);
-  const previousKeys = new Set(previous && !isLegacySnapshot(previous) ? previous.sampleKeys : []);
+  const history = await readRecoveryHistory();
+  const knownKeys = historySampleKeys(history);
+  const legacySingle = await idb.get<StoredRecoverySnapshot>(RECOVERY_SNAPSHOT_KEY);
+  if (legacySingle && !isLegacySnapshot(legacySingle)) {
+    for (const key of (legacySingle as RecoverySnapshot).sampleKeys ?? []) knownKeys.add(key);
+  }
   const project = JSON.parse(JSON.stringify(state.getProjectData())) as PersistedProjectState;
   const usedKeys = new Set<string>();
   const writtenKeys = new Set<string>();
@@ -636,51 +882,75 @@ export async function saveRecoverySnapshot(): Promise<RecoverySnapshot> {
     }
     const sampleKey = cached.key;
     usedKeys.add(sampleKey);
-    if (!previousKeys.has(sampleKey) && !writtenKeys.has(sampleKey)) {
+    if (!knownKeys.has(sampleKey) && !writtenKeys.has(sampleKey)) {
       await idb.set(`${RECOVERY_SAMPLE_PREFIX}${sampleKey}`, cached.bytes);
       writtenKeys.add(sampleKey);
     }
     clip.bufferUrl = `${RECOVERY_SAMPLE_URL_PREFIX}${sampleKey}`;
   }
 
-  for (const staleKey of previousKeys) {
-    if (!usedKeys.has(staleKey)) {
-      await idb.del(`${RECOVERY_SAMPLE_PREFIX}${staleKey}`);
-    }
-  }
-
+  const now = Date.now();
   const snapshot: RecoverySnapshot = {
     version: 2,
+    id: `${state.projectId}:${now}:${Math.random().toString(36).slice(2, 7)}`,
     projectId: state.projectId,
-    updatedAt: Date.now(),
+    name: state.projectName || project.projectName || 'Untitled',
+    updatedAt: now,
     project,
     sampleKeys: [...usedKeys],
   };
-  await idb.set(RECOVERY_SNAPSHOT_KEY, snapshot);
+  const nextHistory = [snapshot, ...history].slice(0, MAX_RECOVERY_SNAPSHOTS);
+  await writeRecoveryHistory(nextHistory);
+  await pruneRecoverySamples(nextHistory, knownKeys);
   return snapshot;
 }
 
 export async function getRecoverySnapshot(): Promise<RecoverySnapshot | null> {
-  const snapshot = await idb.get<StoredRecoverySnapshot>(RECOVERY_SNAPSHOT_KEY);
-  if (!snapshot || isLegacySnapshot(snapshot)) return null;
-  return snapshot;
+  const history = await readRecoveryHistory();
+  return history[0] ?? null;
+}
+
+export async function listRecoverySnapshots(): Promise<RecoverySnapshotSummary[]> {
+  const history = await readRecoveryHistory();
+  return history.map(snapshot => ({
+    id: snapshot.id,
+    projectId: snapshot.projectId,
+    name: snapshot.name,
+    updatedAt: snapshot.updatedAt,
+    sampleCount: snapshot.sampleKeys.length,
+  }));
+}
+
+export async function deleteRecoverySnapshot(id: string): Promise<void> {
+  const history = await readRecoveryHistory();
+  const removed = history.find(snapshot => snapshot.id === id);
+  if (!removed) return;
+  const remaining = history.filter(snapshot => snapshot.id !== id);
+  await writeRecoveryHistory(remaining);
+  await pruneRecoverySamples(remaining, new Set(removed.sampleKeys));
 }
 
 export async function clearRecoverySnapshot(): Promise<void> {
-  const snapshot = await idb.get<StoredRecoverySnapshot>(RECOVERY_SNAPSHOT_KEY);
-  if (snapshot && !isLegacySnapshot(snapshot)) {
-    for (const key of snapshot.sampleKeys) {
-      await idb.del(`${RECOVERY_SAMPLE_PREFIX}${key}`);
-    }
+  const history = await readRecoveryHistory();
+  const keys = historySampleKeys(history);
+  const single = await idb.get<StoredRecoverySnapshot>(RECOVERY_SNAPSHOT_KEY);
+  if (single && !isLegacySnapshot(single)) {
+    for (const key of single.sampleKeys ?? []) keys.add(key);
   }
+  for (const key of keys) await idb.del(`${RECOVERY_SAMPLE_PREFIX}${key}`);
+  await idb.del(RECOVERY_HISTORY_KEY);
   await idb.del(RECOVERY_SNAPSHOT_KEY);
 }
 
-export async function restoreRecoverySnapshot(): Promise<boolean> {
-  const snapshot = await idb.get<StoredRecoverySnapshot>(RECOVERY_SNAPSHOT_KEY);
-  if (!snapshot) return false;
-  if (isLegacySnapshot(snapshot)) {
-    const pkg = await loadDuckDawPackage(new Blob([snapshot.packageData], { type: 'application/zip' }));
+export async function restoreRecoverySnapshot(snapshotId?: string): Promise<boolean> {
+  const history = await readRecoveryHistory();
+  const chosenId = snapshotId ?? history[0]?.id;
+  const snapshot = chosenId ? history.find(item => item.id === chosenId) : undefined;
+  if (!snapshot) {
+    if (snapshotId) throw new Error('Recovery snapshot not found');
+    const single = await idb.get<StoredRecoverySnapshot>(RECOVERY_SNAPSHOT_KEY);
+    if (!single || !isLegacySnapshot(single)) return false;
+    const pkg = await loadDuckDawPackage(new Blob([single.packageData], { type: 'application/zip' }));
     useDAWStore.getState().loadProject(pkg.project);
   } else {
     const project = JSON.parse(JSON.stringify(snapshot.project)) as PersistedProjectState;
@@ -694,6 +964,9 @@ export async function restoreRecoverySnapshot(): Promise<boolean> {
       clip.mimeType = mimeType;
     }
     useDAWStore.getState().loadProject(project);
+    const remaining = history.filter(item => item.id !== snapshot.id);
+    await writeRecoveryHistory(remaining);
+    await pruneRecoverySamples(remaining, new Set(snapshot.sampleKeys));
   }
   useDAWStore.getState().setDirty(true);
   await idb.del(FILE_HANDLE_KEY);
@@ -701,10 +974,15 @@ export async function restoreRecoverySnapshot(): Promise<boolean> {
 }
 
 export interface RecentProject {
+  id: string;
   name: string;
-  handle: any;
+  handle?: any;
   lastOpened: number;
+  hasPackage?: boolean;
 }
+
+const RECENT_PACKAGE_PREFIX = 'duckdaw_recent_package_v1:';
+const MAX_RECENT_PACKAGE_BYTES = 64 * 1024 * 1024;
 
 export interface ProjectTemplate {
   name: string;
@@ -760,16 +1038,61 @@ export async function openTemplate(templateData: ArrayBuffer) {
 }
 
 export async function getRecentProjects(): Promise<RecentProject[]> {
-  const recents = await idb.get<RecentProject[]>(RECENT_PROJECTS_KEY);
-  return recents || [];
+  const recents = await idb.get<any[]>(RECENT_PROJECTS_KEY);
+  if (!Array.isArray(recents)) return [];
+  return recents.map((entry, index) => ({
+    id: typeof entry?.id === 'string' && entry.id ? entry.id : `legacy-${entry?.name ?? 'project'}-${entry?.lastOpened ?? index}`,
+    name: typeof entry?.name === 'string' ? entry.name : 'Untitled',
+    handle: entry?.handle,
+    lastOpened: Number(entry?.lastOpened) || 0,
+    hasPackage: Boolean(entry?.hasPackage),
+  }));
 }
 
-async function addToRecentProjects(name: string, handle: any) {
+async function addToRecentProjects(name: string, handle: any, packageSource?: Blob | ArrayBuffer | null): Promise<RecentProject> {
   let recents = await getRecentProjects();
-  recents = recents.filter(r => r.name !== name);
-  recents.unshift({ name, handle, lastOpened: Date.now() });
-  if (recents.length > 10) recents = recents.slice(0, 10);
+  const previous = recents.find(entry => entry.name === name);
+  const id = previous?.id && !previous.id.startsWith('legacy-') ? previous.id : crypto.randomUUID();
+  let hasPackage = previous?.hasPackage ?? false;
+  if (packageSource) {
+    try {
+      const bytes = packageSource instanceof Blob ? await packageSource.arrayBuffer() : packageSource;
+      if (bytes.byteLength <= MAX_RECENT_PACKAGE_BYTES) {
+        await idb.set(`${RECENT_PACKAGE_PREFIX}${id}`, bytes);
+        hasPackage = true;
+      }
+    } catch {
+      // Fallback caching is best-effort; the file handle remains primary.
+    }
+  }
+  recents = recents.filter(entry => entry.name !== name && entry.id !== id);
+  const next: RecentProject = { id, name, handle, lastOpened: Date.now(), hasPackage };
+  recents.unshift(next);
+  if (recents.length > 10) {
+    for (const dropped of recents.slice(10)) {
+      if (dropped.hasPackage) await idb.del(`${RECENT_PACKAGE_PREFIX}${dropped.id}`);
+    }
+    recents = recents.slice(0, 10);
+  }
   await idb.set(RECENT_PROJECTS_KEY, recents);
+  return next;
+}
+
+export async function getRecentProjectPackage(id: string): Promise<ArrayBuffer | null> {
+  return (await idb.get<ArrayBuffer>(`${RECENT_PACKAGE_PREFIX}${id}`)) ?? null;
+}
+
+export async function deleteRecentProject(id: string): Promise<void> {
+  const recents = await getRecentProjects();
+  const target = recents.find(entry => entry.id === id);
+  if (target) await idb.del(`${RECENT_PACKAGE_PREFIX}${id}`);
+  await idb.set(RECENT_PROJECTS_KEY, recents.filter(entry => entry.id !== id));
+}
+
+export async function clearRecentProjects(): Promise<void> {
+  const recents = await getRecentProjects();
+  for (const entry of recents) await idb.del(`${RECENT_PACKAGE_PREFIX}${entry.id}`);
+  await idb.del(RECENT_PROJECTS_KEY);
 }
 
 export async function clearSavedFileHandle(): Promise<void> {
@@ -792,6 +1115,7 @@ export async function saveProject(forceDialog = false, isAutoSave = false): Prom
        // Fallback to blob download
        const blob = await createDuckDawPackage();
        await saveToFileSystemAsDownload(blob, store.projectName);
+       await addToRecentProjects(store.projectName, undefined, blob);
        if (unchangedSinceSnapshot()) {
          store.setDirty(false);
          await clearRecoverySnapshot();
@@ -830,14 +1154,14 @@ export async function saveProject(forceDialog = false, isAutoSave = false): Prom
       store.setDirty(false);
       await clearRecoverySnapshot();
     }
-    await addToRecentProjects(store.projectName, handle);
+    await addToRecentProjects(store.projectName, handle, blob);
     return 'saved';
   }
   return 'skipped';
 }
 
 export async function openProject() {
-  if (!confirmDiscardChanges()) return false;
+  if (!(await confirmDiscardChanges())) return false;
   if (!('showOpenFilePicker' in window)) {
      // User has to use the old generic SettingsModal import
      throw new Error('File handling not supported in this browser. Please use Settings dialog.');
@@ -882,53 +1206,85 @@ export async function openProject() {
     await idb.set(FILE_HANDLE_KEY, handles[0]);
     useDAWStore.getState().setDirty(false);
   }
-  await addToRecentProjects(useDAWStore.getState().projectName, handles[0]);
+  await addToRecentProjects(useDAWStore.getState().projectName, handles[0], isLegacy ? null : file);
   return true;
 }
 
-export async function openRecentProject(handle: any) {
-  if (!confirmDiscardChanges()) return false;
-  // Check permission
-  if (await handle.queryPermission({ mode: 'read' }) !== 'granted') {
-    if (await handle.requestPermission({ mode: 'read' }) !== 'granted') {
-       throw new Error('Permission denied to read file.');
+async function loadRecentPackage(entry: RecentProject): Promise<boolean> {
+  const bytes = await getRecentProjectPackage(entry.id);
+  if (!bytes) throw new Error('No saved copy available for this recent project. Open the file from disk instead.');
+  const pkg = await loadDuckDawPackage(new Blob([bytes], { type: 'application/zip' }));
+  useDAWStore.getState().loadProject(pkg.project);
+  useDAWStore.getState().setProjectName(pkg.manifest.name || entry.name);
+  resetHistory();
+  await idb.del(FILE_HANDLE_KEY);
+  useDAWStore.getState().setDirty(true);
+  return true;
+}
+
+export async function openRecentProject(input: RecentProject | any) {
+  if (!(await confirmDiscardChanges())) return false;
+  const isEntry = input != null && typeof input === 'object' && 'lastOpened' in input && 'id' in input;
+  const entry: RecentProject = isEntry
+    ? input as RecentProject
+    : { id: input?.id ?? '', name: input?.name ?? 'Recent project', handle: input, lastOpened: 0, hasPackage: false };
+  const handle = entry.handle;
+  if (handle) {
+    try {
+      if (await handle.queryPermission({ mode: 'read' }) !== 'granted') {
+        if (await handle.requestPermission({ mode: 'read' }) !== 'granted') {
+          throw new Error('Permission denied to read file.');
+        }
+      }
+      const file = await handle.getFile();
+      const isLegacy = file.name.endsWith('.json');
+      if (isLegacy) {
+        const text = await file.text();
+        const legacyProject = migrateProject(JSON.parse(text));
+        validatePersistedProjectState(legacyProject);
+        useDAWStore.getState().loadProject(legacyProject);
+        useDAWStore.getState().setProjectName(file.name.replace('.json', ''));
+      } else {
+        const pkg = await loadDuckDawPackage(file);
+        useDAWStore.getState().loadProject(pkg.project);
+        useDAWStore.getState().setProjectName(pkg.manifest.name || file.name.replace('.duckdaw', ''));
+      }
+      resetHistory();
+      if (isLegacy) {
+        await idb.del(FILE_HANDLE_KEY);
+        useDAWStore.getState().setDirty(true);
+      } else {
+        await idb.set(FILE_HANDLE_KEY, handle);
+        useDAWStore.getState().setDirty(false);
+      }
+      await addToRecentProjects(useDAWStore.getState().projectName, handle, isLegacy ? null : file);
+      return true;
+    } catch (error: any) {
+      if (error?.name === 'AbortError') return false;
+      if (!entry.hasPackage && entry.id) throw error;
+      if (entry.hasPackage && entry.id) return loadRecentPackage(entry);
+      throw error;
     }
   }
-  
-  const file = await handle.getFile();
-  const isLegacy = file.name.endsWith('.json');
-  let pkg;
-  if (isLegacy) {
-    const text = await file.text();
-    const legacyProject = JSON.parse(text);
-    validatePersistedProjectState(legacyProject);
-    useDAWStore.getState().loadProject(legacyProject);
-    useDAWStore.getState().setProjectName(file.name.replace('.json', ''));
-  } else {
-    pkg = await loadDuckDawPackage(file);
-    useDAWStore.getState().loadProject(pkg.project);
-    useDAWStore.getState().setProjectName(pkg.manifest.name || file.name.replace('.duckdaw', ''));
-  }
-  
-  resetHistory();
-  if (isLegacy) {
-    await idb.del(FILE_HANDLE_KEY);
-    useDAWStore.getState().setDirty(true);
-  } else {
-    await idb.set(FILE_HANDLE_KEY, handle);
-    useDAWStore.getState().setDirty(false);
-  }
-  await addToRecentProjects(useDAWStore.getState().projectName, handle);
-  return true;
+  if (entry.id) return loadRecentPackage(entry);
+  throw new Error('Recent project is no longer available.');
 }
 
-export function confirmDiscardChanges(): boolean {
+async function confirmDiscardChanges(): Promise<boolean> {
   const state = useDAWStore.getState();
-  return !state.isDirty || window.confirm('You have unsaved changes. Discard them and continue?');
+  if (!state.isDirty) return true;
+  return confirmDialog({
+    title: 'Unsaved changes',
+    message: 'You have unsaved changes. Discard them and continue?',
+    confirmText: 'Discard changes',
+    cancelText: 'Keep editing',
+  });
 }
+
+export { confirmDiscardChanges };
 
 export async function createNewProject(): Promise<boolean> {
-  if (!confirmDiscardChanges()) return false;
+  if (!(await confirmDiscardChanges())) return false;
 
   await idb.del(FILE_HANDLE_KEY);
   await clearRecoverySnapshot();

@@ -10,7 +10,9 @@ vi.mock('idb-keyval', () => ({
 
 import {
   clearRecoverySnapshot,
+  deleteRecoverySnapshot,
   getRecoverySnapshot,
+  listRecoverySnapshots,
   restoreRecoverySnapshot,
   saveRecoverySnapshot,
 } from './projectStorage';
@@ -94,6 +96,35 @@ describe('project recovery snapshots', () => {
       bpm: 88,
       isDirty: true,
     });
+  });
+
+  it('keeps versioned history snapshots and can restore or delete a specific one', async () => {
+    dawStore.getState().setProjectName('Version One');
+    const first = await saveRecoverySnapshot();
+    dawStore.getState().setProjectName('Version Two');
+    const second = await saveRecoverySnapshot();
+
+    const summaries = await listRecoverySnapshots();
+    expect(summaries.map(item => item.id)).toEqual([second.id, first.id]);
+    expect(summaries[0].name).toBe('Version Two');
+
+    await expect(restoreRecoverySnapshot(first.id)).resolves.toBe(true);
+    expect(dawStore.getState().projectName).toBe('Version One');
+    expect((await listRecoverySnapshots()).map(item => item.id)).toEqual([second.id]);
+
+    await deleteRecoverySnapshot(second.id);
+    expect(await getRecoverySnapshot()).toBeNull();
+  });
+
+  it('caps recovery history at five snapshots', async () => {
+    for (let i = 0; i < 7; i++) {
+      dawStore.getState().setProjectName(`Version ${i}`);
+      await saveRecoverySnapshot();
+    }
+    const summaries = await listRecoverySnapshots();
+    expect(summaries).toHaveLength(5);
+    expect(summaries[0].name).toBe('Version 6');
+    expect(summaries[4].name).toBe('Version 2');
   });
 
   it('clears a recovery snapshot after explicit discard or save', async () => {

@@ -15,9 +15,12 @@ vi.stubGlobal('window', { confirm: confirmMock });
 import {
   createNewProject,
   deleteTemplate,
+  getRecentProjects,
   getTemplates,
+  openRecentProject,
   openTemplate,
   saveAsTemplate,
+  saveProject,
 } from './projectStorage';
 import { dawStore } from '../store/dawStore';
 
@@ -41,6 +44,35 @@ describe('project lifecycle and templates', () => {
       }],
       markers: [{ id: 'm1', name: 'Start', position: 0, color: '#fff' }],
     });
+  });
+
+  it('caches recent project packages and reopens them when file handles are unavailable', async () => {
+    const writable = { write: vi.fn(), close: vi.fn() };
+    const handle = {
+      name: 'Source.duckdaw',
+      queryPermission: vi.fn(async () => 'granted'),
+      requestPermission: vi.fn(async () => 'granted'),
+      createWritable: vi.fn(async () => writable),
+    };
+    vi.stubGlobal('window', { confirm: confirmMock, showSaveFilePicker: vi.fn(async () => handle) });
+    await expect(saveProject()).resolves.toBe('saved');
+    const recents = await getRecentProjects();
+    expect(recents[0]).toMatchObject({ name: 'Source', hasPackage: true });
+    expect(recents[0].handle).toBe(handle);
+
+    dawStore.getState().loadProject({ projectId: 'other', projectName: 'Other', bpm: 120, tracks: [], clips: [] });
+    const blockedHandle = {
+      queryPermission: vi.fn(async () => 'denied'),
+      requestPermission: vi.fn(async () => 'denied'),
+      getFile: vi.fn(async () => { throw new Error('should not read'); }),
+    };
+    await expect(openRecentProject({ ...recents[0], handle: blockedHandle })).resolves.toBe(true);
+    expect(dawStore.getState().projectId).toBe('source-project');
+    expect(dawStore.getState().projectName).toBe('Source');
+
+    dawStore.getState().loadProject({ projectId: 'third', projectName: 'Third', bpm: 120, tracks: [], clips: [] });
+    await expect(openRecentProject({ ...recents[0], handle: undefined })).resolves.toBe(true);
+    expect(dawStore.getState().projectId).toBe('source-project');
   });
 
   it('does not discard a dirty project when the user cancels New', async () => {

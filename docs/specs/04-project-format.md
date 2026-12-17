@@ -2,7 +2,7 @@
 
 ## 1. 格式标识
 
-- 当前格式版本：`1.1.0`；
+- 当前格式版本：`1.2.0`（历史 `1.0.x → 1.1.0 → 1.2.0` 通过迁移注册表自动升级）；
 - 扩展名：`.duckdaw`；
 - 容器：ZIP；
 - JSON 编码：UTF-8；
@@ -18,7 +18,7 @@ project.duckdaw
 ├── project.json        # 必需：工程主体
 ├── samples/            # 可选：音频资源
 │   └── <resource-id>.<ext>
-└── presets/            # 保留：未来预设资源
+└── presets/            # 可选：插件预设资源（v1.2 起写出/读取）
     └── <resource-id>.json
 ```
 
@@ -319,3 +319,51 @@ v1.1 当前写出 `tempoTrack` 和 `automation` 作为前向兼容占位；在 U
 - loop/metronome/master 设置；
 - legacy JSON；
 - 缺失资源、错误引用、损坏 ZIP 和未来版本拒绝。
+
+
+## 10. v1.2.0 更新（与当前校验/迁移代码同步）
+
+### 10.1 新增字段
+
+```ts
+interface ProjectMetaV1_2 {
+  version: '1.2.0';
+  projectId: string;
+  name?: string;
+  author?: string;          // <= 120 chars
+  description?: string;     // <= 2000 chars
+  tags?: string[];          // 最多 20 个，去重
+  sampleRate?: 44100 | 48000 | 88200 | 96000;
+  bitDepth?: 16 | 24 | 32;
+  createdAt?: string;
+}
+
+interface TrackV1_2 {
+  instrument?: string;                              // 未知插件保留 id 并显示缺失警告
+  instrumentParams?: Record<string, string|number|boolean>; // number 必须有限
+  env?: { attack: number; decay: number; sustain: number; release: number }; // 0..30 / sustain 0..1
+  reverb?: number;                                  // 0..1
+  delay?: number;                                   // 0..1
+  armed?: boolean;
+}
+```
+
+- `project.json` 顶层新增 `tempoEvents`（`beat` 严格递增、0..、bpm 20..300）、`timeSignatureEvents`（分母为 2 的幂，1..32）、`swing`（`grid: '8th'|'16th'`，`amount: 0..1`）、`keySignature`（`root: 0..11`，`scale` 为支持的音阶名）。
+- `tempoTrack` 继续写出 `{ position, beat, bpm, curve }` 以兼容旧工具；`tempoEvents` 为权威数据。
+- Clip 可选字段校验：`name`、`color`、`offset >= 0`、`originalDuration > 0` 且 `offset <= originalDuration`、音频 `bufferUrl` 必须为字符串；`fadeIn/fadeOut/gain/loop/loopLength/reverse/stretchRatio/pitchSemitones` 沿用原有范围校验。
+- 自动化通道校验：唯一 id、`target.scope ∈ track|bus|master|send|insert|instrument`、引用的 track/bus 必须存在、点 id 唯一、`beat >= 0`、`value ∈ 0..1`、`curve ∈ linear|hold|exp`。
+- `manifest.json` 新增可选 `tags`、`bitDepth`，并用 `resources.presets` 列出 `presets/<id>.json`；缺失或越界的资源/预设会使加载失败。
+- 任何非法或越界字段抛出带有具体实体名（track/clip/note/tempo map/automation/metadata 等）的错误，不会部分加载。
+
+### 10.2 迁移注册表
+
+- `1.0.x → 1.1.0`：补齐 `buses`（默认混响/延迟总线）、`masterInserts`、track 的 `insertEffects/sends`。
+- `1.1.0 → 1.2.0`：补齐 `meta` 元数据默认值、`tempoEvents`（从 `tempoTrack`/`bpm` 推导）、`timeSignatureEvents`、`swing`、`keySignature`、`automationLanes`、track 默认 `reverb/delay`、`arrangements/activeArrangementId`，并将 `meta.version` 更新为 `1.2.0`。
+- 大于当前主版本的文件直接拒绝；迁移实现必须幂等，供旧 JSON 与旧 ZIP 统一走 `migrateProject`。
+
+### 10.3 存储与恢复（实现说明，不进入包格式）
+
+- 恢复快照在 IndexedDB 中保留最近 5 个版本（`duckdaw_recovery_history_v2`），样本按内容指纹去重并在所有快照间共享；设置面板可查看、恢复、删除单个快照或全部清理。
+- 最近项目额外在 IndexedDB 缓存一份 `.duckdaw` 包副本；浏览器不支持 File System Access API 或权限丢失时可回退打开，并标记 `(browser copy)`。
+- 丢弃未保存改动的确认使用应用内对话框（无宿主环境回退 `window.confirm`）。
+- 插件预设（乐器参数 + 包络 / 效果参数）存储在 IndexedDB，并支持 JSON 导入导出；未知插件保留参数并在编辑器中提示替换。

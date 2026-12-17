@@ -3,7 +3,7 @@ import { useDAWStore, Track, InstrumentType, beginGesture, commitGesture, cancel
 import { Volume2, VolumeX, Headphones, Music, Mic, Trash2, Edit2, SlidersHorizontal } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { Dropdown } from '../ui/Dropdown';
-import { listInstrumentPlugins } from '../../lib/plugins/registry';
+import { getInstrumentPlugin, listInstrumentPlugins } from '../../lib/plugins/registry';
 import '../../lib/plugins/builtins';
 import { startPointerDrag } from '../../lib/pointerDrag';
 import { SynthEditor } from './SynthEditor';
@@ -23,6 +23,7 @@ function TrackHeaderComponent({ track, index, onDeletePrompt, dragTargetIndex, s
   const [nameInput, setNameInput] = useState(track.name);
   const [canDrag, setCanDrag] = useState(true);
   const [synthOpen, setSynthOpen] = useState(false);
+  const missingInstrument = Boolean(track.type === 'midi' && track.instrument && !getInstrumentPlugin(track.instrument));
 
   return (
     <div 
@@ -113,15 +114,22 @@ function TrackHeaderComponent({ track, index, onDeletePrompt, dragTargetIndex, s
                 onClick={(e) => e.stopPropagation()}
               >
                 <Dropdown
-                  options={listInstrumentPlugins().map(plugin => ({ value: plugin.id, label: plugin.name }))}
+                  options={[
+                    ...(missingInstrument ? [{ value: track.instrument!, label: `${track.instrument} (missing plugin)` }] : []),
+                    ...listInstrumentPlugins().map(plugin => ({ value: plugin.id, label: plugin.name })),
+                  ]}
                   value={track.instrument ?? 'synth'}
                   onChange={(val) => updateTrack(track.id, { instrument: val as InstrumentType, env: undefined })}
                   align="right"
                   triggerClassName="flex items-center gap-0.5 text-[10px] text-neutral-500 dark:text-neutral-400 hover:text-emerald-500 transition-colors cursor-pointer"
                   trigger={
-                    <span className="flex items-center gap-0.5 capitalize">
+                    <span
+                      className={`flex items-center gap-0.5 capitalize ${missingInstrument ? 'text-amber-500' : ''}`}
+                      title={missingInstrument ? `Plugin "${track.instrument}" is missing — pick a replacement instrument` : undefined}
+                    >
                       <Music size={12} />
                       {track.instrument ?? 'synth'}
+                      {missingInstrument && <span aria-label="Missing plugin">!</span>}
                     </span>
                   }
                 />

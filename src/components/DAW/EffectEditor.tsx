@@ -7,6 +7,7 @@ import { getEffectPlugin } from '../../lib/plugins/registry';
 import { resolveParams } from '../../lib/plugins/params';
 import type { ParamSpec, ParamValue } from '../../lib/plugins/types';
 import { ParamControl } from './ParamControl';
+import { PresetControls } from './PresetControls';
 
 function groupSpecs(specs: ParamSpec[]): [string, ParamSpec[]][] {
   const groups = new Map<string, ParamSpec[]>();
@@ -78,6 +79,17 @@ export function EffectEditor({ target, effect, onClose }: { target: EffectTarget
           </div>
 
           <div className="p-5 overflow-y-auto custom-scrollbar flex flex-col gap-5">
+            {!plugin && (
+              <div className="text-xs rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 px-3 py-2">
+                Effect plugin "{effect.pluginId}" is not installed. Its saved parameters are retained; remove or replace this insert in the rack.
+              </div>
+            )}
+            <PresetControls
+              pluginId={effect.pluginId}
+              kind="effect"
+              params={resolved}
+              onApply={preset => updateEffect(target, effect.id, { params: { ...preset.params } })}
+            />
             {plugin && groupSpecs(plugin.params).map(([group, specs]) => (
               <section key={group} className="flex flex-col gap-2">
                 <h3 className="text-[10px] font-bold uppercase tracking-wider text-neutral-400">{group}</h3>

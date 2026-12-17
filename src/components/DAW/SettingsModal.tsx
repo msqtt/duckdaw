@@ -3,7 +3,7 @@ import { dawStore, useDAWStore, resetHistory } from '../../store/dawStore';
 import { useShallow } from 'zustand/react/shallow';
 import { Github, FileDown, FileUp, Moon, Sun, X } from 'lucide-react';
 import { Dropdown } from '../ui/Dropdown';
-import { createDuckDawPackage, loadDuckDawPackage, saveProject, clearSavedFileHandle, confirmDiscardChanges, validatePersistedProjectState } from '../../lib/projectStorage';
+import { createDuckDawPackage, loadDuckDawPackage, saveProject, clearSavedFileHandle, confirmDiscardChanges, validatePersistedProjectState, listRecoverySnapshots, restoreRecoverySnapshot, deleteRecoverySnapshot, clearRecoverySnapshot, clearRecentProjects, getTemplates, deleteTemplate, type RecoverySnapshotSummary } from '../../lib/projectStorage';
 import toast from 'react-hot-toast';
 
 
@@ -25,6 +25,23 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   const [githubToken, setGithubToken] = useState(sessionStorage.getItem('github_token') || '');
   const [githubRepo, setGithubRepo] = useState(localStorage.getItem('github_repo') || '');
   const [githubPath, setGithubPath] = useState(localStorage.getItem('github_path') || 'webdaw_project.duckdaw');
+  const [snapshots, setSnapshots] = useState<RecoverySnapshotSummary[]>([]);
+  const [templateCount, setTemplateCount] = useState(0);
+  const [storageUsage, setStorageUsage] = useState<{ usage: number; quota: number } | null>(null);
+
+  const refreshStorageInfo = React.useCallback(() => {
+    listRecoverySnapshots().then(setSnapshots).catch(() => setSnapshots([]));
+    getTemplates().then(list => setTemplateCount(list.length)).catch(() => setTemplateCount(0));
+    if (navigator.storage?.estimate) {
+      navigator.storage.estimate().then(estimate => {
+        setStorageUsage({ usage: estimate.usage ?? 0, quota: estimate.quota ?? 0 });
+      }).catch(() => setStorageUsage(null));
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshStorageInfo();
+  }, [refreshStorageInfo]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -46,7 +63,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
 
   const handleImportLocal = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file || !confirmDiscardChanges()) return;
+    if (!file || !(await confirmDiscardChanges())) return;
     try {
       if (file.name.endsWith('.duckdaw') || file.name.endsWith('.zip')) {
         const pkg = await loadDuckDawPackage(file);
@@ -155,7 +172,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
       });
 
       if (res.ok) {
-        if (!confirmDiscardChanges()) return;
+        if (!(await confirmDiscardChanges())) return;
         const json = await res.json();
         const base64Content = json.content;
         
@@ -250,6 +267,90 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                 <FileUp size={16} /> Load File
                 <input type="file" accept=".json,.duckdaw,.zip" className="hidden" onChange={handleImportLocal} />
               </label>
+            </div>
+          </div>
+
+          {/* Storage & Recovery Section */}
+          <div className="space-y-3">
+            <h3 className="text-sm font-semibold uppercase text-neutral-500">Storage & Recovery</h3>
+            <div className="bg-neutral-200 dark:bg-neutral-800 rounded-lg p-3 space-y-2 text-xs">
+              {storageUsage && (
+                <div className="flex items-center justify-between">
+                  <span>Browser storage</span>
+                  <span className={storageUsage.quota > 0 && storageUsage.usage / storageUsage.quota > 0.8 ? 'text-amber-500 font-semibold' : ''}>
+                    {(storageUsage.usage / 1048576).toFixed(1)} MB / {(storageUsage.quota / 1048576).toFixed(0)} MB
+                  </span>
+                </div>
+              )}
+              <div className="max-h-32 overflow-y-auto space-y-1">
+                {snapshots.length === 0 && <p className="text-neutral-500">No autosave snapshots stored.</p>}
+                {snapshots.map(snapshot => (
+                  <div key={snapshot.id} className="flex items-center justify-between gap-2 bg-neutral-100 dark:bg-neutral-900 rounded px-2 py-1">
+                    <span className="truncate" title={snapshot.name}>
+                      {snapshot.name} · {new Date(snapshot.updatedAt).toLocaleString()}
+                    </span>
+                    <span className="flex items-center gap-1 flex-shrink-0">
+                      <button
+                        onClick={async () => {
+                          if (!(await confirmDiscardChanges())) return;
+                          try {
+                            await restoreRecoverySnapshot(snapshot.id);
+                            toast.success('Snapshot restored');
+                            onClose();
+                          } catch (error) {
+                            toast.error(`Restore failed: ${error instanceof Error ? error.message : String(error)}`);
+                          }
+                        }}
+                        className="px-1.5 py-0.5 rounded bg-emerald-600 text-white hover:bg-emerald-500"
+                      >
+                        Restore
+                      </button>
+                      <button
+                        onClick={async () => {
+                          await deleteRecoverySnapshot(snapshot.id);
+                          refreshStorageInfo();
+                        }}
+                        className="px-1.5 py-0.5 rounded bg-neutral-300 dark:bg-neutral-700 hover:bg-red-500 hover:text-white"
+                      >
+                        Delete
+                      </button>
+                    </span>
+                  </div>
+                ))}
+              </div>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <button
+                  onClick={async () => {
+                    await clearRecoverySnapshot();
+                    refreshStorageInfo();
+                    toast.success('Recovery snapshots cleared');
+                  }}
+                  className="px-2 py-1 rounded bg-neutral-300 dark:bg-neutral-700 hover:bg-neutral-400 dark:hover:bg-neutral-600"
+                >
+                  Clear snapshots
+                </button>
+                <button
+                  onClick={async () => {
+                    await clearRecentProjects();
+                    refreshStorageInfo();
+                    toast.success('Recent projects cleared');
+                  }}
+                  className="px-2 py-1 rounded bg-neutral-300 dark:bg-neutral-700 hover:bg-neutral-400 dark:hover:bg-neutral-600"
+                >
+                  Clear recent projects
+                </button>
+                <button
+                  disabled={templateCount === 0}
+                  onClick={async () => {
+                    for (let i = templateCount - 1; i >= 0; i--) await deleteTemplate(i);
+                    refreshStorageInfo();
+                    toast.success('Templates cleared');
+                  }}
+                  className="px-2 py-1 rounded bg-neutral-300 dark:bg-neutral-700 hover:bg-neutral-400 dark:hover:bg-neutral-600 disabled:opacity-40"
+                >
+                  Clear templates ({templateCount})
+                </button>
+              </div>
             </div>
           </div>
 
