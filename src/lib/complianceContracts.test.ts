@@ -99,4 +99,11 @@ describe('cross-component compliance contracts', () => {
     expect(settings).toContain('Customize Keyboard Shortcuts');
     expect(settings).toContain('Audio &amp; Devices');
   });
+
+  it('keeps useShallow selectors reference-stable to avoid infinite render loops', () => {
+    const lanes = source('../components/DAW/AutomationLanes.tsx');
+    expect(lanes).not.toContain('lanesCtx: {');
+    expect(lanes).toContain('useMemo<AutomationContext>');
+    expect(lanes).toContain('masterVolume: state.masterVolume');
+  });
 });

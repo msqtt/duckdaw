@@ -90,13 +90,17 @@ export function AutomationPicker({ trackId }: { trackId: string }) {
 }
 
 export function AutomationSidebarLanes({ trackId }: { trackId: string }) {
-  const { lanes, lanesCtx, firstTrackId, updateLane, removeLane } = useDAWStore(useShallow(state => ({
+  const { lanes, tracks, buses, masterInserts, masterVolume, firstTrackId, updateLane, removeLane } = useDAWStore(useShallow(state => ({
     lanes: state.automationLanes,
-    lanesCtx: { tracks: state.tracks, buses: state.buses, masterInserts: state.masterInserts, masterVolume: state.masterVolume },
+    tracks: state.tracks,
+    buses: state.buses,
+    masterInserts: state.masterInserts,
+    masterVolume: state.masterVolume,
     firstTrackId: state.tracks[0]?.id,
     updateLane: state.updateAutomationLane,
     removeLane: state.removeAutomationLane,
   })));
+  const lanesCtx = useMemo<AutomationContext>(() => ({ tracks, buses, masterInserts, masterVolume }), [tracks, buses, masterInserts, masterVolume]);
   const relevant = filterLanesForTrack(lanes, trackId, firstTrackId);
   if (relevant.length === 0) return null;
   return (
@@ -292,12 +296,16 @@ function AutomationLaneCanvas({ lane, descriptor, zoom, timelineWidth }: {
 }
 
 export function AutomationTrackLanes({ trackId, timelineWidth }: { trackId: string; timelineWidth: number }) {
-  const { lanes, lanesCtx, firstTrackId, zoom } = useDAWStore(useShallow(state => ({
+  const { lanes, tracks, buses, masterInserts, masterVolume, firstTrackId, zoom } = useDAWStore(useShallow(state => ({
     lanes: state.automationLanes,
-    lanesCtx: { tracks: state.tracks, buses: state.buses, masterInserts: state.masterInserts, masterVolume: state.masterVolume },
+    tracks: state.tracks,
+    buses: state.buses,
+    masterInserts: state.masterInserts,
+    masterVolume: state.masterVolume,
     firstTrackId: state.tracks[0]?.id,
     zoom: state.zoom,
   })));
+  const lanesCtx = useMemo<AutomationContext>(() => ({ tracks, buses, masterInserts, masterVolume }), [tracks, buses, masterInserts, masterVolume]);
   const relevant = filterLanesForTrack(lanes, trackId, firstTrackId);
   if (relevant.length === 0) return null;
   const targets = listAutomationTargets(lanesCtx);
