@@ -1,5 +1,5 @@
 import { useDAWStore, beginGesture, commitGesture, cancelGesture, Track, Clip } from '../../store/dawStore';
-import { Volume2, VolumeX, Headphones, Plus, Trash2, Edit2, Music, Mic, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Volume2, VolumeX, Headphones, Plus, Trash2, Edit2, Music, Mic, ChevronLeft, ChevronRight, ChevronDown } from 'lucide-react';
 import React, { useRef, useState, useEffect, useMemo } from 'react';
 import * as Tone from 'tone';
 import { Dropdown } from '../ui/Dropdown';
@@ -109,6 +109,7 @@ export function ArrangeView() {
   const [snapGuide, setSnapGuide] = useState<number | null>(null);
   const [dragTrackDropIndex, setDragTrackDropIndex] = useState<number | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState<{ type: 'track' | 'clip', id: string } | null>(null);
+  const [loopControlsOpen, setLoopControlsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const lanesRef = useRef<HTMLDivElement>(null);
   const sidebarRef = useRef<HTMLDivElement>(null);
@@ -1298,104 +1299,89 @@ export function ArrangeView() {
               <span className="tabular-nums">{formatMappedBarsBeats(timeSignatureEvents, playheadBeat)}</span>
               <span className="tabular-nums">Bar 1–{beatToBarBeatMapped(timeSignatureEvents, totalBeats).bar}</span>
             </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-end gap-1.5 bg-white/95 dark:bg-neutral-800/95 p-2 rounded-lg shadow-lg border border-neutral-200 dark:border-neutral-700 text-neutral-800 dark:text-white backdrop-blur-sm text-[10px]">
-            <span className="font-bold px-1 text-neutral-500 dark:text-neutral-300">LOOP</span>
-            <input
-              aria-label="Loop start bar beat"
-              title="Loop start (beats)"
-              type="number"
-              min={0}
-              step={SNAP}
-              value={Number(loopStart.toFixed(3))}
-              onChange={(e) => {
-                const value = Math.max(0, Number(e.target.value));
-                if (!Number.isFinite(value)) return;
-                setLoopRegion(Math.min(value, loopEnd - SNAP), loopEnd);
-              }}
-              className="w-14 bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded px-1 py-0.5 font-mono"
-            />
-            <input
-              aria-label="Loop end bar beat"
-              title="Loop end (beats)"
-              type="number"
-              min={0}
-              step={SNAP}
-              value={Number(loopEnd.toFixed(3))}
-              onChange={(e) => {
-                const value = Math.max(0, Number(e.target.value));
-                if (!Number.isFinite(value)) return;
-                setLoopRegion(loopStart, Math.max(loopStart + SNAP, value));
-              }}
-              className="w-14 bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded px-1 py-0.5 font-mono"
-            />
-            <button
-              title="Set loop from selected clips"
-              onClick={() => {
-                const selected = activeClips.filter(clip => selectedClipIds.includes(clip.id));
-                if (selected.length === 0) return;
-                const start = Math.min(...selected.map(clip => clip.start));
-                const end = Math.max(...selected.map(clip => clip.start + clip.duration));
-                beginGesture('Set loop from selection');
-                setLoopRegion(start, Math.max(start + SNAP, end));
-                commitGesture();
-              }}
-              className="px-1.5 py-0.5 rounded border border-neutral-300 dark:border-neutral-600 hover:bg-neutral-200 dark:hover:bg-neutral-700"
-            >From Sel</button>
-            <button
-              title="Fit loop in view"
-              onClick={fitLoop}
-              className="px-1.5 py-0.5 rounded border border-neutral-300 dark:border-neutral-600 hover:bg-neutral-200 dark:hover:bg-neutral-700"
-            >Fit Loop</button>
-            <div className="w-px h-4 bg-neutral-300 dark:bg-neutral-600 mx-0.5" />
-            <button
-              title="Fit entire project (F)"
-              onClick={fitProject}
-              className="px-1.5 py-0.5 rounded border border-neutral-300 dark:border-neutral-600 hover:bg-neutral-200 dark:hover:bg-neutral-700"
-            >Fit Project</button>
-            <button
-              title="Fit selected clips"
-              onClick={fitSelection}
-              className="px-1.5 py-0.5 rounded border border-neutral-300 dark:border-neutral-600 hover:bg-neutral-200 dark:hover:bg-neutral-700"
-            >Fit Selection</button>
-          </div>
-
-          <div className="flex items-center gap-2 bg-white/95 dark:bg-neutral-800/95 p-2 rounded-full shadow-lg border border-neutral-200 dark:border-neutral-700 text-neutral-800 dark:text-white backdrop-blur-sm transition-colors">
-             <span className="text-xs font-bold px-2 text-neutral-500 dark:text-neutral-300">ZOOM</span>
-             <button
-               aria-label="Zoom out"
-               title="Zoom out (-)"
-               onClick={() => {
-                 const container = containerRef.current;
-                 if (!container) return;
-                 const next = zoomAroundCursor({ zoom, nextZoom: zoom / 1.15, scrollLeft: container.scrollLeft, cursorOffsetX: container.clientWidth / 2 });
-                 setZoom(next.zoom);
-                 requestAnimationFrame(() => { if (containerRef.current) containerRef.current.scrollLeft = next.scrollLeft; });
-               }}
-               className="px-1.5 text-neutral-500 hover:text-neutral-900 dark:hover:text-white"
-             >−</button>
-             <input 
+            <div className="mt-2 pt-2 border-t border-neutral-200 dark:border-neutral-700 flex items-center gap-1.5 text-[10px] text-neutral-500 dark:text-neutral-300">
+              <span className="font-bold px-0.5">ZOOM</span>
+              <button
+                type="button"
+                aria-label="Zoom out"
+                title="Zoom out (-)"
+                onClick={() => {
+                  const container = containerRef.current;
+                  if (!container) return;
+                  const next = zoomAroundCursor({ zoom, nextZoom: zoom / 1.15, scrollLeft: container.scrollLeft, cursorOffsetX: container.clientWidth / 2 });
+                  setZoom(next.zoom);
+                  requestAnimationFrame(() => { if (containerRef.current) containerRef.current.scrollLeft = next.scrollLeft; });
+                }}
+                className="px-1 leading-none text-neutral-500 hover:text-neutral-900 dark:hover:text-white"
+              >−</button>
+              <input
                 type="range"
                 aria-label="Timeline zoom"
                 min="5" max="160"
                 value={zoom}
                 onChange={e => setZoom(parseInt(e.target.value))}
-                className="w-24 accent-emerald-500 h-1 bg-neutral-200 dark:bg-neutral-700 rounded-lg appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:bg-emerald-500 [&::-webkit-slider-thumb]:rounded-full [&::-moz-range-thumb]:bg-emerald-500 [&::-moz-range-thumb]:border-none [&::-moz-range-thumb]:h-3 [&::-moz-range-thumb]:w-3 [&::-moz-range-thumb]:rounded-full"
-             />
-             <button
-               aria-label="Zoom in"
-               title="Zoom in (+)"
-               onClick={() => {
-                 const container = containerRef.current;
-                 if (!container) return;
-                 const next = zoomAroundCursor({ zoom, nextZoom: zoom * 1.15, scrollLeft: container.scrollLeft, cursorOffsetX: container.clientWidth / 2 });
-                 setZoom(next.zoom);
-                 requestAnimationFrame(() => { if (containerRef.current) containerRef.current.scrollLeft = next.scrollLeft; });
-               }}
-               className="px-1.5 text-neutral-500 hover:text-neutral-900 dark:hover:text-white"
-             >+</button>
-             <span className="font-mono text-[10px] w-8 text-right tabular-nums">{Math.round(zoom)}</span>
+                className="flex-1 min-w-0 accent-emerald-500 h-1 bg-neutral-200 dark:bg-neutral-700 rounded-lg appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:bg-emerald-500 [&::-webkit-slider-thumb]:rounded-full [&::-moz-range-thumb]:bg-emerald-500 [&::-moz-range-thumb]:border-none [&::-moz-range-thumb]:h-3 [&::-moz-range-thumb]:w-3 [&::-moz-range-thumb]:rounded-full"
+              />
+              <button
+                type="button"
+                aria-label="Zoom in"
+                title="Zoom in (+)"
+                onClick={() => {
+                  const container = containerRef.current;
+                  if (!container) return;
+                  const next = zoomAroundCursor({ zoom, nextZoom: zoom * 1.15, scrollLeft: container.scrollLeft, cursorOffsetX: container.clientWidth / 2 });
+                  setZoom(next.zoom);
+                  requestAnimationFrame(() => { if (containerRef.current) containerRef.current.scrollLeft = next.scrollLeft; });
+                }}
+                className="px-1 leading-none text-neutral-500 hover:text-neutral-900 dark:hover:text-white"
+              >+</button>
+              <span className="font-mono w-7 text-right tabular-nums text-neutral-700 dark:text-neutral-100">{Math.round(zoom)}</span>
+            </div>
+          </div>
+
+          <div className="bg-white/95 dark:bg-neutral-800/95 rounded-lg shadow-lg border border-neutral-200 dark:border-neutral-700 backdrop-blur-sm text-[10px] text-neutral-800 dark:text-white">
+            <button
+              type="button"
+              aria-expanded={loopControlsOpen}
+              aria-controls="loop-fit-controls"
+              onClick={() => setLoopControlsOpen(open => !open)}
+              className="flex items-center gap-1.5 px-2 py-1.5 font-bold text-neutral-500 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white"
+            >
+              <span>LOOP</span>
+              <ChevronDown size={12} className={`transition-transform ${loopControlsOpen ? 'rotate-180' : ''}`} />
+            </button>
+            {loopControlsOpen && (
+              <div id="loop-fit-controls" className="grid grid-cols-2 gap-1 px-2 pb-2 w-52">
+                <button
+                  title="Set loop from selected clips"
+                  onClick={() => {
+                    const selected = activeClips.filter(clip => selectedClipIds.includes(clip.id));
+                    if (selected.length === 0) return;
+                    const start = Math.min(...selected.map(clip => clip.start));
+                    const end = Math.max(...selected.map(clip => clip.start + clip.duration));
+                    beginGesture('Set loop from selection');
+                    setLoopRegion(start, Math.max(start + SNAP, end));
+                    commitGesture();
+                  }}
+                  className="px-1.5 py-0.5 rounded border border-neutral-300 dark:border-neutral-600 hover:bg-neutral-200 dark:hover:bg-neutral-700"
+                >From Sel</button>
+                <button
+                  title="Fit loop in view"
+                  onClick={fitLoop}
+                  className="px-1.5 py-0.5 rounded border border-neutral-300 dark:border-neutral-600 hover:bg-neutral-200 dark:hover:bg-neutral-700"
+                >Fit Loop</button>
+                <button
+                  title="Fit entire project (F)"
+                  onClick={fitProject}
+                  className="px-1.5 py-0.5 rounded border border-neutral-300 dark:border-neutral-600 hover:bg-neutral-200 dark:hover:bg-neutral-700"
+                >Fit Project</button>
+                <button
+                  title="Fit selected clips"
+                  onClick={fitSelection}
+                  className="px-1.5 py-0.5 rounded border border-neutral-300 dark:border-neutral-600 hover:bg-neutral-200 dark:hover:bg-neutral-700"
+                >Fit Selection</button>
+              </div>
+            )}
           </div>
         </div>
 

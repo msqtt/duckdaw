@@ -188,4 +188,20 @@ describe('cross-component compliance contracts', () => {
     expect(about).toContain('info.authorAvatarUrl');
     expect(source('../../vite.config.ts')).toContain('__APP_BUILD_INFO__');
   });
+
+  it('keeps timeline zoom compact and loop controls collapsed by default', () => {
+    const arrange = source('../components/DAW/ArrangeView.tsx');
+    expect(arrange).toContain('const [loopControlsOpen, setLoopControlsOpen] = useState(false);');
+    expect(arrange).toContain('aria-expanded={loopControlsOpen}');
+    expect(arrange).not.toContain('Loop start bar beat');
+    expect(arrange).not.toContain('Loop end bar beat');
+    const minimapIndex = arrange.indexOf('aria-label="Timeline minimap"');
+    const zoomIndex = arrange.indexOf('aria-label="Timeline zoom"');
+    expect(minimapIndex).toBeGreaterThanOrEqual(0);
+    expect(zoomIndex).toBeGreaterThan(minimapIndex);
+    expect(arrange).toContain('>From Sel</button>');
+    expect(arrange).toContain('>Fit Loop</button>');
+    expect(arrange).toContain('>Fit Project</button>');
+    expect(arrange).toContain('>Fit Selection</button>');
+  });
 });
