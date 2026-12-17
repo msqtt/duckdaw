@@ -11,6 +11,7 @@ import { MixerGraph } from '../../lib/mixGraph';
 import { automationValuesAtBeat, beatAtTransportTime, type AutomatableTransport } from '../../lib/automation';
 import type { AutomationLane } from '../../store/dawStore';
 import { createInstrument } from '../../lib/instruments';
+import { isAbortError, renderParallelMixedAudio, type ParallelRenderArgs } from '../../lib/offlineRender';
 import { buildMidiBlob } from '../../lib/midiExport';
 import { encodeWav } from '../../lib/wavEncoder';
 import { clipLoopLength, expandClipNotes } from '../../lib/clipEdits';
@@ -40,7 +41,23 @@ interface RenderArgs {
   swing?: SwingSettings;
 }
 
-async function renderMixedAudio(args: RenderArgs): Promise<AudioBuffer> {
+async function renderMixedAudio(
+  args: RenderArgs,
+  options: { signal?: AbortSignal; onProgress?: (progress: number) => void } = {},
+): Promise<AudioBuffer> {
+  if (!options.signal?.aborted) {
+    try {
+      const parallel = await renderParallelMixedAudio(args as ParallelRenderArgs, options);
+      if (parallel) return parallel;
+    } catch (error) {
+      if (isAbortError(error) || options.signal?.aborted) throw error;
+      console.warn('Parallel offline render failed, falling back to Tone.Offline', error);
+    }
+  }
+  if (options.signal?.aborted) {
+    const abort = new DOMException('Export cancelled', 'AbortError');
+    throw abort;
+  }
   const { tracks, clips: renderClips, buses, masterInserts, bpm, masterVolume, automationLanes = [], plan } = args;
   const tempoEvents = normalizeTempoEvents(args.tempoEvents, bpm);
   normalizeTimeSignatureEvents(args.timeSignatureEvents);
@@ -253,6 +270,7 @@ export function ExportModal() {
   const [progress, setProgress] = useState(0);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const exportTokenRef = useRef(0);
+  const renderAbortRef = useRef<AbortController | null>(null);
   const isBusy = status === 'rendering' || status === 'encoding';
 
   useEffect(() => {
@@ -284,6 +302,8 @@ export function ExportModal() {
 
   const cancelExport = () => {
     exportTokenRef.current += 1;
+    renderAbortRef.current?.abort();
+    renderAbortRef.current = null;
     if (ffmpeg) {
       ffmpeg.terminate();
       ffmpeg = null;
@@ -337,10 +357,16 @@ export function ExportModal() {
 
   const handleExport = async () => {
     const token = ++exportTokenRef.current;
+    const controller = new AbortController();
+    renderAbortRef.current = controller;
     setStatus('rendering');
     setProgress(5);
     const transportWasRunning = Tone.Transport.state === 'started';
     if (transportWasRunning) Tone.Transport.pause();
+    const reportRenderProgress = (fraction: number) => {
+      if (cancelled(token)) return;
+      setProgress(prev => Math.max(prev, Math.min(90, Math.round(fraction * 90))));
+    };
 
     try {
       if (format === 'midi') {
@@ -388,7 +414,7 @@ export function ExportModal() {
             tempoEvents,
             timeSignatureEvents,
             swing,
-          });
+          }, { signal: controller.signal });
           if (cancelled(token)) return;
           const wav = encodeWav(rendered, {
             bitDepth: Number(bitDepth) as 16 | 24 | 32,
@@ -420,7 +446,7 @@ export function ExportModal() {
         tempoEvents,
         timeSignatureEvents,
         swing,
-      });
+      }, { signal: controller.signal, onProgress: reportRenderProgress });
       if (cancelled(token)) return;
       setStatus('encoding');
       setProgress(55);
@@ -444,10 +470,16 @@ export function ExportModal() {
       setStatus('done');
     } catch (error) {
       if (cancelled(token)) return;
+      if (isAbortError(error)) {
+        setStatus('idle');
+        setProgress(0);
+        return;
+      }
       setStatus('idle');
       setProgress(0);
       toast.error(`Export failed: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
+      if (renderAbortRef.current === controller) renderAbortRef.current = null;
       if (transportWasRunning && !cancelled(token)) Tone.Transport.start();
     }
   };

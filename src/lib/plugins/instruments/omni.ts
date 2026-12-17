@@ -2,6 +2,7 @@ import * as Tone from 'tone';
 import type { EnvConfig } from '../../../store/dawStore';
 import { resolveParams } from '../params';
 import type { InstrumentInstance, InstrumentPlugin, ParamSpec, ParamValue, ParamValues, PluginContext } from '../types';
+import { buildOfflineOmni } from './offline';
 
 const OSC_OPTIONS = [
   { value: 'sine', label: 'Sine' },
@@ -77,6 +78,8 @@ const gainDb = (value: number) => {
   const linear = clamp(value, 0, 4);
   return linear <= 0 ? -Infinity : 20 * Math.log10(linear);
 };
+
+const nowSeconds = () => (Tone as unknown as { now?: () => number }).now?.() ?? 0;
 
 interface OmniSettings {
   oscA: string;
@@ -189,6 +192,7 @@ interface OmniVoice {
   note: string | null;
   held: boolean;
   serial: number;
+  busyUntil: number;
   nodes: Tone.ToneAudioNode[];
 }
 
@@ -197,11 +201,11 @@ export class OmniSynth implements InstrumentInstance {
   private displayOut: Tone.Volume;
   private sum: Tone.Gain;
   private drive: Tone.Distortion;
-  private crush: Tone.BitCrusher;
-  private autoFilter: Tone.AutoFilter;
-  private tremolo: Tone.Tremolo;
-  private chorus: Tone.Chorus;
-  private delay: Tone.FeedbackDelay;
+  private crush: Tone.BitCrusher | null = null;
+  private autoFilter: Tone.AutoFilter | null = null;
+  private tremolo: Tone.Tremolo | null = null;
+  private chorus: Tone.Chorus | null = null;
+  private delay: Tone.FeedbackDelay | null = null;
   private voices: OmniVoice[] = [];
   private heldVoices = new Map<string, OmniVoice>();
   private serial = 0;
@@ -217,25 +221,7 @@ export class OmniSynth implements InstrumentInstance {
     this.sum = new Tone.Gain(1);
     this.drive = new Tone.Distortion(s.drive);
     this.drive.wet.value = 1;
-    this.crush = new Tone.BitCrusher(16);
-    this.applyCrush(s.crush);
-    this.autoFilter = new Tone.AutoFilter({
-      frequency: s.lfoRate,
-      baseFrequency: 120,
-      octaves: 2.7,
-      depth: 0.85,
-      wet: s.lfoTarget === 'filter' || s.lfoTarget === 'both' ? s.lfoDepth : 0,
-    }).start();
-    this.tremolo = new Tone.Tremolo({
-      frequency: s.lfoRate,
-      depth: 0.85,
-      spread: 0,
-      wet: s.lfoTarget === 'amp' || s.lfoTarget === 'both' ? s.lfoDepth : 0,
-    }).start();
-    this.chorus = new Tone.Chorus({ frequency: 1.2, delayTime: 3.5, depth: 0.55, wet: s.chorus }).start();
-    this.delay = new Tone.FeedbackDelay({ delayTime: s.delayTime, feedback: s.delayFeedback, wet: s.delayMix });
-
-    this.sum.chain(this.drive, this.crush, this.autoFilter, this.tremolo, this.chorus, this.delay, this.displayOut);
+    this.syncFx();
   }
 
   get volume() {
@@ -243,6 +229,7 @@ export class OmniSynth implements InstrumentInstance {
   }
 
   private applyCrush(bitsSetting: number) {
+    if (!this.crush) return;
     const active = bitsSetting > 0;
     const bits = clamp(Math.round(bitsSetting), 1, 16);
     const param = (this.crush as unknown as { bits?: { value: number } | number }).bits;
@@ -254,12 +241,71 @@ export class OmniSynth implements InstrumentInstance {
     this.crush.wet.value = active ? 1 : 0;
   }
 
+  private syncFx() {
+    const s = this.settings;
+    if (s.crush > 0) {
+      if (!this.crush) {
+        this.crush = new Tone.BitCrusher(clamp(Math.round(s.crush), 1, 16));
+        this.applyCrush(s.crush);
+      }
+    }
+    const filterLfo = s.lfoDepth > 0 && (s.lfoTarget === 'filter' || s.lfoTarget === 'both');
+    if (filterLfo && !this.autoFilter) {
+      this.autoFilter = new Tone.AutoFilter({
+        frequency: s.lfoRate,
+        baseFrequency: 120,
+        octaves: 2.7,
+        depth: 0.85,
+        wet: s.lfoDepth,
+      }).start();
+    }
+    const ampLfo = s.lfoDepth > 0 && (s.lfoTarget === 'amp' || s.lfoTarget === 'both');
+    if (ampLfo && !this.tremolo) {
+      this.tremolo = new Tone.Tremolo({
+        frequency: s.lfoRate,
+        depth: 0.85,
+        spread: 0,
+        wet: s.lfoDepth,
+      }).start();
+    }
+    if (s.chorus > 0 && !this.chorus) {
+      this.chorus = new Tone.Chorus({ frequency: 1.2, delayTime: 3.5, depth: 0.55, wet: s.chorus }).start();
+    }
+    if (s.delayMix > 0 && !this.delay) {
+      this.delay = new Tone.FeedbackDelay({ delayTime: s.delayTime, feedback: s.delayFeedback, wet: s.delayMix });
+    }
+    this.rewireFx();
+  }
+
+  private rewireFx() {
+    const s = this.settings;
+    const nodes: (Tone.ToneAudioNode | null)[] = [this.sum, this.drive, this.crush, this.autoFilter, this.tremolo, this.chorus, this.delay];
+    for (const node of nodes) {
+      if (!node) continue;
+      try { node.disconnect(); } catch { /* not connected yet */ }
+    }
+    const chain: Tone.ToneAudioNode[] = [this.sum, this.drive];
+    if (this.crush && s.crush > 0) chain.push(this.crush);
+    if (this.autoFilter && s.lfoDepth > 0 && (s.lfoTarget === 'filter' || s.lfoTarget === 'both')) chain.push(this.autoFilter);
+    if (this.tremolo && s.lfoDepth > 0 && (s.lfoTarget === 'amp' || s.lfoTarget === 'both')) chain.push(this.tremolo);
+    if (this.chorus && s.chorus > 0) chain.push(this.chorus);
+    if (this.delay && s.delayMix > 0) chain.push(this.delay);
+    chain.push(this.displayOut);
+    for (let i = 0; i < chain.length - 1; i += 1) chain[i].connect(chain[i + 1]);
+  }
+
   private applyLfo() {
     const s = this.settings;
-    if (this.autoFilter.frequency) this.autoFilter.frequency.value = s.lfoRate;
-    if (this.tremolo.frequency) this.tremolo.frequency.value = s.lfoRate;
-    this.autoFilter.wet.value = s.lfoTarget === 'filter' || s.lfoTarget === 'both' ? s.lfoDepth : 0;
-    this.tremolo.wet.value = s.lfoTarget === 'amp' || s.lfoTarget === 'both' ? s.lfoDepth : 0;
+    this.syncFx();
+    if (this.autoFilter) {
+      if (this.autoFilter.frequency) this.autoFilter.frequency.value = s.lfoRate;
+      this.autoFilter.wet.value = s.lfoTarget === 'filter' || s.lfoTarget === 'both' ? s.lfoDepth : 0;
+    }
+    if (this.tremolo) {
+      if (this.tremolo.frequency) this.tremolo.frequency.value = s.lfoRate;
+      this.tremolo.wet.value = s.lfoTarget === 'amp' || s.lfoTarget === 'both' ? s.lfoDepth : 0;
+    }
+    this.rewireFx();
   }
 
   private applyVoiceEnvelope(voice: OmniVoice) {
@@ -325,7 +371,7 @@ export class OmniSynth implements InstrumentInstance {
 
     return {
       layerA, layerB, sub, noise, gainA, gainB, subGain, noiseGain,
-      note: null, held: false, serial: 0,
+      note: null, held: false, serial: 0, busyUntil: 0,
       nodes: [layerA, layerB, sub, noise, gainA, gainB, subGain, noiseGain],
     };
   }
@@ -340,12 +386,14 @@ export class OmniSynth implements InstrumentInstance {
     try { voice.noise.triggerRelease(time); } catch { /* voice already idle */ }
     voice.held = false;
     voice.note = null;
+    voice.busyUntil = 0;
   }
 
   private allocateVoice(nextNote: string, time?: number): OmniVoice {
     const existing = this.heldVoices.get(nextNote);
     if (existing) return existing;
-    let voice = this.voices.find(candidate => !candidate.held && candidate.note === null);
+    const at = time ?? nowSeconds();
+    let voice = this.voices.find(candidate => !candidate.held && candidate.busyUntil <= at);
     if (!voice) {
       const free = this.voices.find(candidate => !candidate.held);
       if (free) {
@@ -359,6 +407,7 @@ export class OmniSynth implements InstrumentInstance {
         if (voice.note) this.heldVoices.delete(voice.note);
       }
     }
+    voice.busyUntil = 0;
     voice.note = nextNote;
     voice.held = true;
     voice.serial = ++this.serial;
@@ -387,18 +436,22 @@ export class OmniSynth implements InstrumentInstance {
     }
   }
 
-  // One-shot voices reuse the pool and free themselves at the scheduled end.
-  private allocateOneShot(time?: number): OmniVoice {
-    let voice = this.voices.find(candidate => !candidate.held);
-    if (voice) return voice;
-    if (this.voices.length < this.maxVoices) {
+  // One-shot voices reuse the pool based on scheduled note end times. This
+  // keeps offline rendering (where notes are scheduled ahead of the audio
+  // clock) from eagerly filling the whole pool for monophonic lines.
+  private allocateOneShot(start: number, end: number): OmniVoice {
+    let voice = this.voices.find(candidate => !candidate.held && candidate.busyUntil <= start);
+    if (!voice) voice = this.voices.find(candidate => !candidate.held);
+    if (!voice && this.voices.length < this.maxVoices) {
       voice = this.createVoice();
       this.voices.push(voice);
-      return voice;
     }
-    voice = this.voices.reduce((oldest, candidate) => candidate.serial < oldest.serial ? candidate : oldest, this.voices[0]);
-    this.releaseVoice(voice, time);
-    if (voice.note) this.heldVoices.delete(voice.note);
+    if (!voice) {
+      voice = this.voices.reduce((oldest, candidate) => candidate.busyUntil < oldest.busyUntil ? candidate : oldest, this.voices[0]);
+      this.releaseVoice(voice, start);
+      if (voice.note) this.heldVoices.delete(voice.note);
+    }
+    voice.busyUntil = Math.max(voice.busyUntil, end);
     return voice;
   }
 
@@ -427,32 +480,23 @@ export class OmniSynth implements InstrumentInstance {
 
   triggerAttackRelease(note: string, duration: number | string, time?: number, velocity = 0.8) {
     const s = this.settings;
-    const voice = this.allocateOneShot(time);
+    const startTime = time ?? nowSeconds();
+    const durationSeconds = typeof duration === 'number'
+      ? Math.max(0.001, duration)
+      : Math.max(0.001, Tone.Time(duration).toSeconds());
+    const endTime = startTime + durationSeconds + s.env.release + 0.02;
+    const voice = this.allocateOneShot(startTime, endTime);
     voice.note = note;
-    voice.held = true;
+    voice.held = false;
+    voice.busyUntil = endTime;
     voice.serial = ++this.serial;
     const noteA = this.transpose(note, s.octaveA * 12);
     const noteB = this.transpose(note, s.octaveB * 12);
-    try { voice.layerA.triggerAttackRelease(noteA, duration, time, velocity); } catch { /* ignore voice error */ }
-    try { voice.layerB.triggerAttackRelease(noteB, duration, time, velocity); } catch { /* ignore voice error */ }
-    try { voice.sub.triggerAttackRelease(this.transpose(note, -12 * s.subOct), duration, time, velocity); } catch { /* ignore voice error */ }
+    try { voice.layerA.triggerAttackRelease(noteA, duration, startTime, velocity); } catch { /* ignore voice error */ }
+    try { voice.layerB.triggerAttackRelease(noteB, duration, startTime, velocity); } catch { /* ignore voice error */ }
+    try { voice.sub.triggerAttackRelease(this.transpose(note, -12 * s.subOct), duration, startTime, velocity); } catch { /* ignore voice error */ }
     if (s.noise > 0) {
-      try { voice.noise.triggerAttackRelease(duration, time, velocity); } catch { /* ignore voice error */ }
-    }
-    // Release the pool slot once the note plus release has elapsed. Using the
-    // audio-context clock keeps live and offline rendering consistent.
-    const timer = typeof duration === 'number' ? duration : 0.25;
-    const releaseAfter = Math.max(0.05, timer + s.env.release + 0.05);
-    try {
-      const context = Tone.getContext() as unknown as { setTimeout?: (callback: () => void, delay: number) => unknown };
-      context.setTimeout?.(() => {
-        if (this.disposed) return;
-        if (voice.note === note && voice.serial > 0) {
-          voice.held = false;
-        }
-      }, releaseAfter);
-    } catch {
-      voice.held = false;
+      try { voice.noise.triggerAttackRelease(duration, startTime, velocity); } catch { /* ignore voice error */ }
     }
   }
 
@@ -542,19 +586,19 @@ export class OmniSynth implements InstrumentInstance {
         if (Number.isFinite(numeric)) { s.drive = clamp(numeric, 0, 1); this.drive.distortion = s.drive; }
         return;
       case 'crush':
-        if (Number.isFinite(numeric)) { s.crush = Math.round(clamp(numeric, 0, 16)); this.applyCrush(s.crush); }
+        if (Number.isFinite(numeric)) { s.crush = Math.round(clamp(numeric, 0, 16)); this.syncFx(); this.applyCrush(s.crush); }
         return;
       case 'chorus':
-        if (Number.isFinite(numeric)) { s.chorus = clamp(numeric, 0, 1); this.chorus.wet.value = s.chorus; }
+        if (Number.isFinite(numeric)) { s.chorus = clamp(numeric, 0, 1); this.syncFx(); if (this.chorus) this.chorus.wet.value = s.chorus; }
         return;
       case 'delayMix':
-        if (Number.isFinite(numeric)) { s.delayMix = clamp(numeric, 0, 1); this.delay.wet.value = s.delayMix; }
+        if (Number.isFinite(numeric)) { s.delayMix = clamp(numeric, 0, 1); this.syncFx(); if (this.delay) this.delay.wet.value = s.delayMix; }
         return;
       case 'delayTime':
-        if (Number.isFinite(numeric)) { s.delayTime = clamp(numeric, 0.02, 0.75); this.delay.delayTime.value = s.delayTime; }
+        if (Number.isFinite(numeric)) { s.delayTime = clamp(numeric, 0.02, 0.75); if (this.delay) this.delay.delayTime.value = s.delayTime; }
         return;
       case 'delayFeedback':
-        if (Number.isFinite(numeric)) { s.delayFeedback = clamp(numeric, 0, 0.85); this.delay.feedback.value = s.delayFeedback; }
+        if (Number.isFinite(numeric)) { s.delayFeedback = clamp(numeric, 0, 0.85); if (this.delay) this.delay.feedback.value = s.delayFeedback; }
         return;
       case 'level':
         if (Number.isFinite(numeric)) { s.level = clamp(numeric, 0, 1); this.displayOut.volume.value = gainDb(s.level); }
@@ -570,6 +614,7 @@ export class OmniSynth implements InstrumentInstance {
     this.voices = [];
     this.heldVoices.clear();
     for (const node of [this.delay, this.chorus, this.tremolo, this.autoFilter, this.crush, this.drive, this.sum, this.displayOut]) {
+      if (!node) continue;
       try { node.dispose(); } catch { /* already disposed */ }
     }
   }
@@ -584,6 +629,7 @@ export const omni: InstrumentPlugin = {
   create: (track, ctx) => {
     const resolved = resolveParams(omniParams, track.instrumentParams);
     const env = track.env ?? DEFAULT_ENV;
+    if (ctx.isOffline) return buildOfflineOmni(toSettings(resolved, { ...env }), ctx);
     return new OmniSynth(resolved, { ...env }, ctx);
   },
 };

@@ -5,6 +5,8 @@ import { getEffectPlugin } from './plugins/registry';
 import { resolveParams } from './plugins/params';
 import type { EffectInstance, PluginContext } from './plugins/types';
 import { createBusMixSettings, createTrackMixSettings, levelToDb, resolveAudibility, resolveRouting } from './mixSettings';
+import { NativeOfflineMixer } from './offlineMixer';
+import { RAW_OFFLINE_EFFECT_IDS } from './plugins/effects/offline';
 
 export interface MixerState {
   tracks: Track[];
@@ -36,6 +38,15 @@ interface InsertChain {
 
 const structureSignature = (fx: EffectInstanceData[]) =>
   JSON.stringify(fx.map(effect => [effect.id, effect.pluginId, effect.bypass]));
+
+const supportsNativeOfflineMixer = (state: MixerState) => {
+  const allEffects = [
+    ...state.tracks.flatMap(track => track.insertEffects ?? []),
+    ...state.buses.flatMap(bus => bus.insertEffects ?? []),
+    ...state.masterInserts,
+  ];
+  return allEffects.every(effect => effect.bypass || (RAW_OFFLINE_EFFECT_IDS.has(effect.pluginId) && !!getEffectPlugin(effect.pluginId)));
+};
 
 // Sync insert rack: input Gain -> effect chain -> output Gain. Unknown plugins are
 // dropped here (not at validation) so a missing third-party plugin never throws.
@@ -97,7 +108,7 @@ interface SendTap {
 interface TrackStrip {
   input: Tone.Gain;
   channel: Tone.Channel;
-  meter: Tone.Meter;
+  meter?: Tone.Meter;
   inserts: InsertChain;
   sends: Map<string, SendTap>;
   outputId: string;
@@ -108,7 +119,7 @@ interface TrackStrip {
 interface BusStrip {
   input: Tone.Gain;
   channel: Tone.Channel;
-  meter: Tone.Meter;
+  meter?: Tone.Meter;
   inserts: InsertChain;
   outputId: string;
   outputNode: Tone.ToneAudioNode | null;
@@ -123,7 +134,7 @@ interface MasterStrip {
   limiter: Tone.Limiter;
   headroom: Tone.Gain;
   softClip: Tone.WaveShaper;
-  meter: Tone.Meter;
+  meter?: Tone.Meter;
 }
 
 // One mixing graph shared by the live engine and the offline renderer so topology
@@ -139,10 +150,21 @@ export class MixerGraph {
   private scheduledEnds = new Map<string, number>();
   private readonly dest: Tone.ToneAudioNode;
   private readonly ctx: PluginContext;
+  private native: NativeOfflineMixer | null = null;
 
   constructor(dest: Tone.ToneAudioNode, ctx: PluginContext) {
     this.dest = dest;
     this.ctx = ctx;
+  }
+
+  // Offline renders only need audio: analyser meters add a node per strip and
+  // dominate render time, so they are omitted when metering is not observed.
+  private createMeter(): Tone.Meter | undefined {
+    return this.ctx.isOffline ? undefined : new Tone.Meter({ channelCount: 2 });
+  }
+
+  private outputTap(strip: TrackStrip | BusStrip): Tone.ToneAudioNode {
+    return strip.meter ?? strip.channel;
   }
 
   private inputOf(id: string): Tone.ToneAudioNode {
@@ -165,7 +187,7 @@ export class MixerGraph {
       const limiter = new Tone.Limiter(-1);
       const headroom = new Tone.Gain(0.7);
       const softClip = new Tone.WaveShaper(SOFT_CLIP_CURVE);
-      const meter = new Tone.Meter({ channelCount: 2 });
+      const meter = this.createMeter();
       input.connect(inserts.input);
       inserts.output.connect(fader);
       fader.connect(compressor);
@@ -174,7 +196,7 @@ export class MixerGraph {
       limiter.connect(headroom);
       headroom.connect(softClip);
       softClip.connect(this.dest);
-      softClip.connect(meter);
+      if (meter) softClip.connect(meter);
       this.master = { input, inserts, fader, metronome, compressor, limiter, headroom, softClip, meter };
     } else if (this.master.inserts.structureSig !== structureSignature(masterInserts)) {
       this.master.inserts.dispose();
@@ -194,11 +216,11 @@ export class MixerGraph {
       const input = new Tone.Gain(1);
       const channel = new Tone.Channel({ channelCount: 2 });
       channel.solo = true;
-      const meter = new Tone.Meter({ channelCount: 2 });
+      const meter = this.createMeter();
       const inserts = buildInsertChain(bus.insertEffects, this.ctx);
       input.connect(inserts.input);
       inserts.output.connect(channel);
-      channel.connect(meter);
+      if (meter) channel.connect(meter);
       strip = { input, channel, meter, inserts, outputId: '', outputNode: null };
       this.buses.set(bus.id, strip);
     } else if (strip.inserts.structureSig !== structureSignature(bus.insertEffects)) {
@@ -220,11 +242,11 @@ export class MixerGraph {
       const input = new Tone.Gain(1);
       const channel = new Tone.Channel({ channelCount: 2 });
       channel.solo = true;
-      const meter = new Tone.Meter({ channelCount: 2 });
+      const meter = this.createMeter();
       const inserts = buildInsertChain(fx, this.ctx);
       input.connect(inserts.input);
       inserts.output.connect(channel);
-      channel.connect(meter);
+      if (meter) channel.connect(meter);
       strip = { input, channel, meter, inserts, sends: new Map(), outputId: '', outputNode: null, sendSig: '' };
       this.tracks.set(track.id, strip);
     } else if (strip.inserts.structureSig !== structureSignature(fx)) {
@@ -242,8 +264,9 @@ export class MixerGraph {
   private wireOutput(strip: TrackStrip | BusStrip, outputId: string) {
     if (strip.outputId === outputId) return;
     const target = this.inputOf(outputId);
-    if (strip.outputNode && !strip.outputNode.disposed) strip.meter.disconnect(strip.outputNode);
-    strip.meter.connect(target);
+    const tap = this.outputTap(strip);
+    if (strip.outputNode && !strip.outputNode.disposed) tap.disconnect(strip.outputNode);
+    tap.connect(target);
     strip.outputId = outputId;
     strip.outputNode = target;
   }
@@ -281,6 +304,21 @@ export class MixerGraph {
   }
 
   sync(state: MixerState) {
+    if (this.ctx.isOffline) {
+      if (this.native) {
+        this.native.dispose();
+        this.native = null;
+      }
+      if (supportsNativeOfflineMixer(state)) {
+        const native = new NativeOfflineMixer(this.dest as any, this.ctx);
+        native.sync(state);
+        this.native = native;
+        return;
+      }
+    } else if (this.native) {
+      this.native.dispose();
+      this.native = null;
+    }
     const { tracks, buses, masterInserts } = state;
     const routing = resolveRouting(tracks, buses);
     const audibility = resolveAudibility(tracks, buses);
@@ -297,7 +335,7 @@ export class MixerGraph {
       strip.inserts.dispose();
       strip.input.dispose();
       strip.channel.dispose();
-      strip.meter.dispose();
+      strip.meter?.dispose();
       this.tracks.delete(id);
     }
     for (const [id, strip] of this.buses) {
@@ -305,7 +343,7 @@ export class MixerGraph {
       strip.inserts.dispose();
       strip.input.dispose();
       strip.channel.dispose();
-      strip.meter.dispose();
+      strip.meter?.dispose();
       this.buses.delete(id);
     }
 
@@ -333,26 +371,35 @@ export class MixerGraph {
   }
 
   getTrackInput(trackId: string): Tone.InputNode | undefined {
+    if (this.native) return this.native.getTrackInput(trackId) as unknown as Tone.InputNode | undefined;
     return this.tracks.get(trackId)?.input;
   }
 
   getMeter(trackId: string): Tone.Meter | undefined {
+    if (this.native) return undefined;
     return this.tracks.get(trackId)?.meter;
   }
 
   getBusMeter(busId: string): Tone.Meter | undefined {
+    if (this.native) return undefined;
     return this.buses.get(busId)?.meter;
   }
 
   get masterMeter(): Tone.Meter | null {
+    if (this.native) return null;
     return this.master?.meter ?? null;
   }
 
   getMetronomeInput(): Tone.InputNode | undefined {
+    if (this.native) return this.native.getMetronomeInput() as unknown as Tone.InputNode | undefined;
     return this.master?.metronome;
   }
 
   setMasterVolume(volume: number) {
+    if (this.native) {
+      this.native.setMasterVolume(volume);
+      return;
+    }
     if (this.master) {
       this.master.fader.gain.value = Math.max(0, volume);
     } else {
@@ -361,6 +408,7 @@ export class MixerGraph {
   }
 
   clearAutomationCache() {
+    this.native?.clearAutomationCache();
     this.scheduledValues.clear();
     this.scheduledEnds.clear();
   }
@@ -393,6 +441,10 @@ export class MixerGraph {
   // domain) using scheduled ramps so live playback and offline rendering share
   // the same smoothing and loop/seek behavior.
   applyAutomationTarget(target: AutomationTarget, value: number, time: number, rampSeconds: number) {
+    if (this.native) {
+      this.native.applyAutomationTarget(target, value, time, rampSeconds);
+      return;
+    }
     const key = [target.scope, target.trackId ?? '', target.busId ?? '', target.effectId ?? '', target.sendId ?? '', target.param].join('|');
     if (target.scope === 'master') {
       if (target.param === 'volume' && this.master) {
@@ -447,6 +499,7 @@ export class MixerGraph {
   }
 
   ready(): Promise<void> {
+    if (this.native) return this.native.ready();
     const readies: Promise<void>[] = [];
     if (this.master) readies.push(this.master.inserts.ready);
     for (const strip of this.tracks.values()) readies.push(strip.inserts.ready);
@@ -455,18 +508,22 @@ export class MixerGraph {
   }
 
   dispose() {
+    if (this.native) {
+      this.native.dispose();
+      this.native = null;
+    }
     for (const strip of this.tracks.values()) {
       this.clearSends(strip);
       strip.inserts.dispose();
       strip.input.dispose();
       strip.channel.dispose();
-      strip.meter.dispose();
+      strip.meter?.dispose();
     }
     for (const strip of this.buses.values()) {
       strip.inserts.dispose();
       strip.input.dispose();
       strip.channel.dispose();
-      strip.meter.dispose();
+      strip.meter?.dispose();
     }
     if (this.master) {
       this.master.inserts.dispose();
@@ -477,7 +534,7 @@ export class MixerGraph {
       this.master.limiter.dispose();
       this.master.headroom.dispose();
       this.master.softClip.dispose();
-      this.master.meter.dispose();
+      this.master.meter?.dispose();
     }
     this.tracks.clear();
     this.buses.clear();

@@ -2,6 +2,7 @@ import * as Tone from 'tone';
 import { registerEffectPlugin } from '../registry';
 import type { EffectPlugin, ParamValue } from '../types';
 import { wrapEffect } from './core';
+import { createOfflineEffect } from './offline';
 
 const num = (value: ParamValue) => Number(value);
 
@@ -14,7 +15,8 @@ const eq3: EffectPlugin = {
     { key: 'lowFrequency', label: 'Low Xover', type: 'float', min: 40, max: 1000, default: 250, unit: 'Hz', taper: 'log', group: 'Crossover' },
     { key: 'highFrequency', label: 'High Xover', type: 'float', min: 1000, max: 12000, default: 2500, unit: 'Hz', taper: 'log', group: 'Crossover' },
   ],
-  create: () => {
+  create: (ctx) => {
+    if (ctx.isOffline) { const native = createOfflineEffect('eq3', ctx); if (native) return native; }
     const node = new Tone.EQ3({ low: 0, mid: 0, high: 0, lowFrequency: 250, highFrequency: 2500 });
     return wrapEffect(node, {
       setParam: (key, value) => {
@@ -37,7 +39,8 @@ const compressor: EffectPlugin = {
     { key: 'release', label: 'Release', type: 'float', min: 0.01, max: 1, step: 0.01, default: 0.25, unit: 's', group: 'Compressor' },
     { key: 'knee', label: 'Knee', type: 'float', min: 0, max: 40, step: 0.1, default: 6, unit: 'dB', group: 'Compressor' },
   ],
-  create: () => {
+  create: (ctx) => {
+    if (ctx.isOffline) { const native = createOfflineEffect('compressor', ctx); if (native) return native; }
     const node = new Tone.Compressor({ threshold: -18, ratio: 4, attack: 0.01, release: 0.25, knee: 6 });
     return wrapEffect(node, {
       setParam: (key, value) => {
@@ -57,7 +60,8 @@ const distortion: EffectPlugin = {
     { key: 'drive', label: 'Drive', type: 'float', min: 0, max: 1, step: 0.01, default: 0.3, group: 'Drive' },
     { key: 'wet', label: 'Mix', type: 'float', min: 0, max: 1, step: 0.01, default: 1, group: 'Drive' },
   ],
-  create: () => {
+  create: (ctx) => {
+    if (ctx.isOffline) { const native = createOfflineEffect('distortion', ctx); if (native) return native; }
     const node = new Tone.Distortion({ distortion: 0.3, wet: 1 });
     return wrapEffect(node, {
       setParam: (key, value) => {
@@ -74,7 +78,8 @@ const bitcrusher: EffectPlugin = {
     { key: 'bits', label: 'Bits', type: 'int', min: 1, max: 16, step: 1, default: 8, group: 'Crush' },
     { key: 'wet', label: 'Mix', type: 'float', min: 0, max: 1, step: 0.01, default: 1, group: 'Crush' },
   ],
-  create: () => {
+  create: (ctx) => {
+    if (ctx.isOffline) { const native = createOfflineEffect('bitcrusher', ctx); if (native) return native; }
     const node = new Tone.BitCrusher(8);
     node.wet.value = 1;
     return wrapEffect(node, {
@@ -99,7 +104,8 @@ const filter: EffectPlugin = {
     ] },
     { key: 'q', label: 'Resonance', type: 'float', min: 0.1, max: 20, step: 0.1, default: 1, group: 'Filter' },
   ],
-  create: () => {
+  create: (ctx) => {
+    if (ctx.isOffline) { const native = createOfflineEffect('filter', ctx); if (native) return native; }
     const node = new Tone.Filter({ frequency: 1000, type: 'lowpass', rolloff: -24, Q: 1 });
     const base = wrapEffect(node, {
       setParam: (key, value) => {
@@ -130,7 +136,8 @@ const reverb: EffectPlugin = {
     { key: 'preDelay', label: 'Pre-Delay', type: 'float', min: 0.001, max: 0.1, step: 0.001, default: 0.01, unit: 's', group: 'Reverb' },
     { key: 'wet', label: 'Mix', type: 'float', min: 0, max: 1, step: 0.01, default: 1, group: 'Reverb' },
   ],
-  create: () => {
+  create: (ctx) => {
+    if (ctx.isOffline) { const native = createOfflineEffect('reverb', ctx); if (native) return native; }
     const node = new Tone.Reverb({ decay: 2, preDelay: 0.01, wet: 1 });
     return wrapEffect(node, {
       ready: node.ready,
@@ -153,7 +160,8 @@ const delay: EffectPlugin = {
     { key: 'feedback', label: 'Feedback', type: 'float', min: 0, max: 0.9, step: 0.01, default: 0.3, group: 'Delay' },
     { key: 'wet', label: 'Mix', type: 'float', min: 0, max: 1, step: 0.01, default: 1, group: 'Delay' },
   ],
-  create: () => {
+  create: (ctx) => {
+    if (ctx.isOffline) { const native = createOfflineEffect('delay', ctx); if (native) return native; }
     const node = new Tone.FeedbackDelay({ delayTime: '8n', feedback: 0.3, wet: 1 });
     return wrapEffect(node, {
       setParam: (key, value) => {
@@ -170,7 +178,8 @@ const limiter: EffectPlugin = {
   params: [
     { key: 'threshold', label: 'Threshold', type: 'float', min: -24, max: 0, step: 0.1, default: -1, unit: 'dB', group: 'Limiter' },
   ],
-  create: () => {
+  create: (ctx) => {
+    if (ctx.isOffline) { const native = createOfflineEffect('limiter', ctx); if (native) return native; }
     const node = new Tone.Limiter(-1);
     return wrapEffect(node, {
       setParam: (key, value) => {

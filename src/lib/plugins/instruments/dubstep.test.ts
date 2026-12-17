@@ -139,6 +139,20 @@ describe('dubstep instrument plugins', () => {
     expect(sub.releaseAllCount).toBe(1);
   });
 
+  it('skips inactive crush and LFO stages and gates silent sub layers on the sub bass', () => {
+    rec.polys.length = 0;
+    rec.lfos.length = 0;
+    const voice = createInstrument({ instrument: 'sub' });
+    expect(rec.lfos).toHaveLength(0);
+    voice.triggerAttackRelease('C2', 0.25, 0, 0.8);
+    const sub = rec.polys.find(p => p.voice === 'Synth');
+    expect(sub?.triggers ?? []).toHaveLength(0);
+    expect(() => voice.setParam?.('crush', 6)).not.toThrow();
+    expect(() => voice.setParam?.('lfoDepth', 0.5)).not.toThrow();
+    expect(rec.lfos.length).toBeGreaterThan(0);
+    voice.dispose();
+  });
+
   it('PolyInstrument exposes held audition attack, release and releaseAll', () => {
     rec.polys.length = 0;
     const voice = createInstrument({ instrument: 'piano' });

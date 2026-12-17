@@ -194,11 +194,32 @@ describe('Omni Pro synth plugin', () => {
     voice.dispose();
   });
 
-  it('schedules one-shot release frees voices back into the pool', () => {
+  it('reuses pooled voices for non-overlapping notes and caps polyphony', () => {
     const { voice } = omniInstance();
     for (let i = 0; i < 10; i += 1) voice.triggerAttackRelease('C2', 0.25, i, 0.8);
-    expect(rec.scheduled.length).toBeGreaterThan(0);
-    for (const item of rec.scheduled) item.cb();
+    expect((voice as any).voices).toHaveLength(1);
+    for (let i = 0; i < 8; i += 1) voice.triggerAttackRelease('C3', 1, 20, 0.8);
+    expect((voice as any).voices.length).toBeLessThanOrEqual(8);
+    expect(() => voice.triggerAttackRelease('C4', 1, 20, 0.8)).not.toThrow();
+    expect((voice as any).voices.length).toBeLessThanOrEqual(8);
     expect(() => voice.dispose()).not.toThrow();
+  });
+
+  it('creates FX stages only when active and supports enabling them live', () => {
+    const { voice } = omniInstance();
+    expect((voice as any).crush).toBeNull();
+    expect((voice as any).autoFilter).toBeNull();
+    expect((voice as any).tremolo).toBeNull();
+    expect((voice as any).delay).toBeNull();
+    expect((voice as any).chorus).not.toBeNull();
+    voice.setParam?.('crush', 8);
+    expect((voice as any).crush).not.toBeNull();
+    voice.setParam?.('delayMix', 0.4);
+    expect((voice as any).delay).not.toBeNull();
+    voice.setParam?.('lfoDepth', 0.5);
+    expect((voice as any).autoFilter).not.toBeNull();
+    voice.setParam?.('lfoTarget', 'both');
+    expect((voice as any).tremolo).not.toBeNull();
+    voice.dispose();
   });
 });

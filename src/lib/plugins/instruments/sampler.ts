@@ -2,6 +2,8 @@ import * as Tone from 'tone';
 import type { EnvConfig } from '../../../store/dawStore';
 import { resolveParams } from '../params';
 import type { InstrumentInstance, InstrumentPlugin, ParamSpec, ParamValue, ParamValues, PluginContext } from '../types';
+import { getOfflineSampleBuffer } from '../offlineContext';
+import { buildOfflineSampler } from './offline';
 
 const DEFAULT_ENV: EnvConfig = { attack: 0.005, decay: 0.2, sustain: 1, release: 0.2 };
 
@@ -428,6 +430,12 @@ export const sampler: InstrumentPlugin = {
   params: samplerParams,
   create: (track, ctx) => {
     const resolved = resolveParams(samplerParams, track.instrumentParams);
+    const dataUrl = typeof track.instrumentParams?.sampleData === 'string' ? track.instrumentParams.sampleData : '';
+    if (ctx.isOffline && dataUrl && getOfflineSampleBuffer(dataUrl)) {
+      const env = track.env ?? DEFAULT_ENV;
+      const offline = buildOfflineSampler(toSettings(resolved, env), dataUrl, ctx);
+      if (offline) return offline;
+    }
     return new SamplerInstrument(track, resolved, ctx);
   },
 };

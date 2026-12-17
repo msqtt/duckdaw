@@ -2,6 +2,7 @@ import './plugins/builtins';
 import * as Tone from 'tone';
 import { getInstrumentPlugin } from './plugins/registry';
 import type { InstrumentInstance, InstrumentTrack, PluginContext } from './plugins/types';
+import { getOfflineRenderBpm, getOfflineRenderContext } from './plugins/offlineContext';
 
 // Backward-compatible alias: the playable voice contract now lives in the plugin
 // types so third-party instruments and the engine share one definition.
@@ -9,6 +10,14 @@ export type Instrument = InstrumentInstance;
 export type { InstrumentTrack } from './plugins/types';
 
 function makeContext(): PluginContext {
+  const active = getOfflineRenderContext();
+  if (active) {
+    return {
+      sampleRate: active.sampleRate ?? 44100,
+      bpm: getOfflineRenderBpm() ?? Tone.Transport?.bpm?.value ?? 120,
+      isOffline: true,
+    };
+  }
   const ctx = typeof Tone.getContext === 'function' ? Tone.getContext() : undefined;
   return {
     sampleRate: ctx?.sampleRate ?? 44100,

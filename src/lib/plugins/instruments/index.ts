@@ -3,6 +3,7 @@ import type { EnvConfig } from '../../../store/dawStore';
 import { registerInstrumentPlugin } from '../registry';
 import type { InstrumentPlugin, InstrumentTrack } from '../types';
 import { DrumKit, PolyInstrument } from './core';
+import { buildOfflineGrowl, buildOfflinePoly, createOfflineDrumKit } from './offline';
 import { dubstepPlugins } from './dubstep';
 import { omni } from './omni';
 import { sampler } from './sampler';
@@ -13,41 +14,51 @@ export { instrumentDefaultEnv } from '../envelope';
 
 const piano: InstrumentPlugin = {
   id: 'piano', name: 'Piano', category: 'keys', version: 1, params: [],
-  create: track => new PolyInstrument(new Tone.PolySynth(Tone.Synth, {
-    oscillator: { type: 'triangle' },
-    envelope: env(track, { attack: 0.02, decay: 1, sustain: 0.4, release: 1 }),
-  })),
+  create: (track, ctx) => {
+    const envelope = env(track, { attack: 0.02, decay: 1, sustain: 0.4, release: 1 });
+    if (ctx.isOffline) return buildOfflinePoly({ layers: [{ type: 'triangle', count: 1, gain: 1 }], env: envelope }, ctx);
+    return new PolyInstrument(new Tone.PolySynth(Tone.Synth, { oscillator: { type: 'triangle' }, envelope }));
+  },
 };
 
 const synth: InstrumentPlugin = {
   id: 'synth', name: 'Synth', category: 'synth', version: 1, params: [],
-  create: track => new PolyInstrument(new Tone.PolySynth(Tone.Synth, {
-    oscillator: { type: 'square' },
-    envelope: env(track, { attack: 0.01, decay: 0.2, sustain: 0.5, release: 0.5 }),
-  })),
+  create: (track, ctx) => {
+    const envelope = env(track, { attack: 0.01, decay: 0.2, sustain: 0.5, release: 0.5 });
+    if (ctx.isOffline) return buildOfflinePoly({ layers: [{ type: 'square', count: 1, gain: 1 }], env: envelope }, ctx);
+    return new PolyInstrument(new Tone.PolySynth(Tone.Synth, { oscillator: { type: 'square' }, envelope }));
+  },
 };
 
 const bass: InstrumentPlugin = {
   id: 'bass', name: 'Bass', category: 'bass', version: 1, params: [],
-  create: track => new PolyInstrument(new Tone.PolySynth(Tone.Synth, {
-    oscillator: { type: 'sawtooth' },
-    envelope: env(track, { attack: 0.05, decay: 0.3, sustain: 0.2, release: 1 }),
-  })),
+  create: (track, ctx) => {
+    const envelope = env(track, { attack: 0.05, decay: 0.3, sustain: 0.2, release: 1 });
+    if (ctx.isOffline) return buildOfflinePoly({ layers: [{ type: 'sawtooth', count: 1, gain: 1 }], env: envelope }, ctx);
+    return new PolyInstrument(new Tone.PolySynth(Tone.Synth, { oscillator: { type: 'sawtooth' }, envelope }));
+  },
 };
 
 const drum: InstrumentPlugin = {
   id: 'drum', name: 'Drum Kit', category: 'drums', version: 1, params: [], supportsEnvelope: false,
-  create: () => new DrumKit(),
+  create: (_track, ctx) => ctx.isOffline ? createOfflineDrumKit(ctx) : new DrumKit(),
 };
 
 const supersaw: InstrumentPlugin = {
   id: 'supersaw', name: 'Supersaw', category: 'synth', version: 1, params: [],
-  create: track => {
+  create: (track, ctx) => {
+    const envelope = env(track, { attack: 0.01, decay: 0.25, sustain: 0.7, release: 0.35 });
+    if (ctx.isOffline) return buildOfflinePoly({
+      layers: [{ type: 'fatsawtooth', count: 7, spread: 28, gain: 1 }],
+      filter: { type: 'lowpass', stages: 2, cutoff: 250, q: 1, envOctaves: 4.5, env: { attack: 0.02, decay: 0.35, sustain: 0.35, release: 0.4 } },
+      env: envelope,
+      level: 0.5,
+    }, ctx);
     const poly = new Tone.PolySynth(Tone.MonoSynth, {
       oscillator: { type: 'fatsawtooth', count: 7, spread: 28 },
       filter: { type: 'lowpass', rolloff: -24, Q: 1 },
       filterEnvelope: { attack: 0.02, decay: 0.35, sustain: 0.35, release: 0.4, baseFrequency: 250, octaves: 4.5 },
-      envelope: env(track, { attack: 0.01, decay: 0.25, sustain: 0.7, release: 0.35 }),
+      envelope,
     });
     return new PolyInstrument(poly, poly, [], 0.5);
   },
@@ -63,9 +74,24 @@ const growl: InstrumentPlugin = {
       { value: '16n', label: '1/16' }, { value: '16t', label: '1/16T' },
     ] },
   ],
-  create: track => {
+  create: (track, ctx) => {
     const params = track.instrumentParams ?? {};
     const cutoff = typeof params.cutoff === 'number' ? params.cutoff : 700;
+    if (ctx.isOffline) {
+      return buildOfflineGrowl({
+        env: env(track, { attack: 0.01, decay: 0.2, sustain: 0.8, release: 0.15 }),
+        drive: typeof params.drive === 'number' ? params.drive : 0.35,
+        cutoff,
+        harmonicity: 0.5,
+        modIndex: 10,
+        oscType: 'sawtooth',
+        modType: 'square',
+        modEnv: { attack: 0.01, decay: 0.15, sustain: 0.6, release: 0.1 },
+        lfoRate: typeof params.lfoRate === 'string' ? params.lfoRate : '8n',
+        lfoMin: 120,
+        lfoMax: typeof params.cutoff === 'number' ? cutoff : 1400,
+      }, ctx);
+    }
     const poly = new Tone.PolySynth(Tone.FMSynth, {
       harmonicity: 0.5,
       modulationIndex: 10,
@@ -103,12 +129,19 @@ const growl: InstrumentPlugin = {
 
 const pluck: InstrumentPlugin = {
   id: 'pluck', name: 'Pluck', category: 'synth', version: 1, params: [],
-  create: track => {
+  create: (track, ctx) => {
+    const envelope = env(track, { attack: 0.002, decay: 0.25, sustain: 0.1, release: 0.2 });
+    if (ctx.isOffline) return buildOfflinePoly({
+      layers: [{ type: 'sawtooth', count: 1, gain: 1 }],
+      filter: { type: 'lowpass', stages: 2, cutoff: 400, q: 2, envOctaves: 4, env: { attack: 0.001, decay: 0.18, sustain: 0, release: 0.1 } },
+      env: envelope,
+      level: 0.7,
+    }, ctx);
     const poly = new Tone.PolySynth(Tone.MonoSynth, {
       oscillator: { type: 'sawtooth' },
       filter: { type: 'lowpass', rolloff: -24, Q: 2 },
       filterEnvelope: { attack: 0.001, decay: 0.18, sustain: 0, release: 0.1, baseFrequency: 400, octaves: 4 },
-      envelope: env(track, { attack: 0.002, decay: 0.25, sustain: 0.1, release: 0.2 }),
+      envelope,
     });
     return new PolyInstrument(poly, poly, [], 0.7);
   },
@@ -116,12 +149,19 @@ const pluck: InstrumentPlugin = {
 
 const pad: InstrumentPlugin = {
   id: 'pad', name: 'Pad', category: 'synth', version: 1, params: [],
-  create: track => {
+  create: (track, ctx) => {
+    const envelope = env(track, { attack: 0.5, decay: 0.5, sustain: 0.7, release: 1.8 });
+    if (ctx.isOffline) return buildOfflinePoly({
+      layers: [{ type: 'fatsawtooth', count: 3, spread: 12, gain: 1 }],
+      filter: { type: 'lowpass', stages: 1, cutoff: 300, q: 0.5, envOctaves: 2.5, env: { attack: 0.6, decay: 0.5, sustain: 0.6, release: 1.5 } },
+      env: envelope,
+      level: 0.5,
+    }, ctx);
     const poly = new Tone.PolySynth(Tone.MonoSynth, {
       oscillator: { type: 'fatsawtooth', count: 3, spread: 12 },
       filter: { type: 'lowpass', rolloff: -12, Q: 0.5 },
       filterEnvelope: { attack: 0.6, decay: 0.5, sustain: 0.6, release: 1.5, baseFrequency: 300, octaves: 2.5 },
-      envelope: env(track, { attack: 0.5, decay: 0.5, sustain: 0.7, release: 1.8 }),
+      envelope,
     });
     return new PolyInstrument(poly, poly, [], 0.5);
   },

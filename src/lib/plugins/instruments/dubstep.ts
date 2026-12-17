@@ -3,6 +3,7 @@ import type { EnvConfig } from '../../../store/dawStore';
 import { resolveParams } from '../params';
 import type { InstrumentPlugin, ParamSpec, ParamValues, PluginContext } from '../types';
 import { buildSynthVoice, PolyInstrument, type SynthVoiceParams } from './core';
+import { buildOfflineGrowl } from './offline';
 
 const num = (value: unknown) => Number(value);
 
@@ -138,8 +139,24 @@ export const fm: InstrumentPlugin = {
     { key: 'drive', label: 'Drive', type: 'float', min: 0, max: 1, step: 0.01, default: 0.25, group: 'Drive' },
     { key: 'level', label: 'Level', type: 'float', min: 0, max: 1, step: 0.01, default: 0.6, group: 'Output' },
   ],
-  create: (track, _ctx) => {
+  create: (track, ctx) => {
     const p = resolveParams(fm.params, track.instrumentParams);
+    if (ctx.isOffline) {
+      return buildOfflineGrowl({
+        env: fmEnv(track, { attack: 0.01, decay: 0.2, sustain: 0.8, release: 0.2 }),
+        drive: num(p.drive),
+        cutoff: num(p.cutoff),
+        harmonicity: num(p.harmonicity),
+        modIndex: num(p.modIndex),
+        oscType: 'sine',
+        modType: 'square',
+        modEnv: {
+          attack: num(p.modAttack), decay: num(p.modDecay),
+          sustain: num(p.modSustain), release: num(p.modRelease),
+        },
+        level: num(p.level),
+      }, ctx);
+    }
     const poly = new Tone.PolySynth(Tone.FMSynth, {
       harmonicity: num(p.harmonicity),
       modulationIndex: num(p.modIndex),

@@ -4,7 +4,44 @@ const rec = vi.hoisted(() => ({
   counter: 0,
   edges: [] as [string, string][],
   nodes: new Map<string, any>(),
+  created: [] as string[],
 }));
+
+const nativeCtxMock = () => {
+  class NParam {
+    value = 0;
+    setValueAtTime() {}
+    linearRampToValueAtTime() {}
+    exponentialRampToValueAtTime() {}
+    cancelScheduledValues() {}
+  }
+  class NNode {
+    __kind = 'Native';
+    __id = `native#${rec.counter++}`;
+    connect(target: any) { rec.edges.push([this.__id, target?.__id ?? target?.input?.__id ?? 'destination']); return this; }
+    disconnect(target?: any) { rec.edges = rec.edges.filter(([a, b]) => !(a === this.__id && (target === undefined || b === (target?.__id ?? target?.input?.__id ?? 'destination')))); return this; }
+  }
+  const node = (props: Record<string, any>) => Object.assign(new NNode(), props);
+  const created = (kind: string, props: Record<string, any>) => {
+    rec.created.push(kind);
+    return node(props);
+  };
+  return {
+    createGain: () => created('gain', { gain: new NParam() }),
+    createBiquadFilter: () => created('biquad', { type: 'lowpass', frequency: new NParam(), Q: new NParam(), gain: new NParam() }),
+    createDynamicsCompressor: () => created('compressor', { threshold: new NParam(), knee: new NParam(), ratio: new NParam(), attack: new NParam(), release: new NParam() }),
+    createWaveShaper: () => created('waveshaper', { curve: null, oversample: 'none' }),
+    createStereoPanner: () => created('panner', { pan: new NParam() }),
+    createDelay: () => created('delay', { delayTime: new NParam() }),
+    createConvolver: () => created('convolver', { buffer: null, normalize: true }),
+    createOscillator: () => node({ type: 'sine', frequency: new NParam(), detune: new NParam(), start() {}, stop() {} }),
+    createBufferSource: () => node({ buffer: null, loop: false, start() {}, stop() {} }),
+    createBuffer: (channels: number, length: number, sampleRate: number) => ({
+      numberOfChannels: channels, length, sampleRate,
+      getChannelData: () => new Float32Array(length),
+    }),
+  };
+};
 
 vi.mock('tone', () => {
   class Rec {
@@ -28,7 +65,7 @@ vi.mock('tone', () => {
   }
   const p = () => ({ value: 0 });
   class Channel extends Rec { volume = p(); pan = p(); mute = false; solo = false; constructor(o?: any) { super('Channel', o); } }
-  class Gain extends Rec { gain = { value: 1 }; constructor(o?: any) { super('Gain', o); } }
+  class Gain extends Rec { gain = { value: 1 }; input: any; constructor(o?: any) { super('Gain', o); this.input = { __id: this.__id, connect: (target: any) => this.connect(target), disconnect: (target?: any) => this.disconnect(target) }; } }
   class Meter extends Rec { getValue() { return -100; } constructor() { super('Meter'); } }
   class Compressor extends Rec { threshold = p(); ratio = p(); attack = p(); release = p(); knee = p(); constructor(o?: any) { super('Compressor', o); } }
   class Limiter extends Rec { threshold = p(); constructor(o?: any) { super('Limiter', o); } }
@@ -44,7 +81,7 @@ vi.mock('tone', () => {
     Channel, Gain, Meter, Compressor, Limiter, Reverb, FeedbackDelay, EQ3, Distortion, BitCrusher, Filter, Volume, WaveShaper,
     Destination: { __id: 'destination', volume: { value: 0 }, connect: vi.fn() },
     Transport: { bpm: { value: 120 } },
-    getContext: () => ({ sampleRate: 44100 }),
+    getContext: () => ({ sampleRate: 44100, ...nativeCtxMock() }),
   };
 });
 
@@ -71,6 +108,7 @@ beforeEach(() => {
   rec.counter = 0;
   rec.edges = [];
   rec.nodes.clear();
+  rec.created = [];
 });
 
 describe('MixerGraph topology', () => {
@@ -115,6 +153,65 @@ describe('MixerGraph topology', () => {
     // post-fader tap leaves the channel (not the input) toward a send gain
     expect(kindEdges()).toContain('Channel->Gain');
     expect(graph.getBusMeter('bus-reverb')).toBeDefined();
+  });
+});
+
+describe('MixerGraph offline mode', () => {
+  it('builds a minimal native graph without meters or Tone wrappers', () => {
+    const offline = new MixerGraph(Tone.Destination as any, { sampleRate: 44100, bpm: 120, isOffline: true });
+    offline.sync({ tracks: [track({ id: 'a', insertEffects: [{ id: 'fx', pluginId: 'eq3', params: { low: 2 }, bypass: false }] })], buses: createDefaultBuses(), masterInserts: [] });
+    expect(rec.nodes.size).toBe(0);
+    expect(rec.edges.length).toBeGreaterThan(0);
+    expect(rec.edges.every(([a]) => a.startsWith('native#'))).toBe(true);
+    expect(rec.edges.some(([, b]) => b === 'destination')).toBe(true);
+    expect(offline.getTrackInput('a')).toBeDefined();
+    expect(offline.getMeter('a')).toBeUndefined();
+    expect(offline.getBusMeter('bus-reverb')).toBeUndefined();
+    expect(offline.masterMeter).toBeNull();
+    expect(() => offline.dispose()).not.toThrow();
+  });
+
+  it('skips bypassed, neutral and unused-bus nodes in offline mode', () => {
+    const offline = new MixerGraph(Tone.Destination as any, { sampleRate: 44100, bpm: 120, isOffline: true });
+    offline.sync({
+      tracks: [track({
+        id: 'a',
+        insertEffects: [
+          { id: 'off', pluginId: 'eq3', params: { low: 0, mid: 0, high: 0 }, bypass: false },
+          { id: 'byp', pluginId: 'distortion', params: { drive: 0.5 }, bypass: true },
+        ],
+      })],
+      buses: createDefaultBuses(),
+      masterInserts: [{ id: 'mfx', pluginId: 'eq3', params: { low: 0, mid: 0, high: 0 }, bypass: false }],
+    });
+    expect(rec.created.filter(kind => kind === 'convolver')).toHaveLength(0);
+    expect(rec.created.filter(kind => kind === 'delay')).toHaveLength(0);
+    expect(rec.created.filter(kind => kind === 'biquad')).toHaveLength(0);
+    expect(rec.created.filter(kind => kind === 'waveshaper')).toHaveLength(1);
+    expect(rec.created.filter(kind => kind === 'compressor')).toHaveLength(2);
+    expect(rec.created.filter(kind => kind === 'panner')).toHaveLength(1);
+  });
+
+  it('builds active insert effects and only wired buses in offline mode', () => {
+    const offline = new MixerGraph(Tone.Destination as any, { sampleRate: 44100, bpm: 120, isOffline: true });
+    offline.sync({
+      tracks: [track({
+        id: 'a',
+        reverb: 0.4,
+        insertEffects: [
+          { id: 'fx1', pluginId: 'eq3', params: { low: 2 }, bypass: false },
+          { id: 'fx2', pluginId: 'distortion', params: { drive: 0.5, wet: 1 }, bypass: false },
+        ],
+      })],
+      buses: createDefaultBuses().map(bus => bus.id === 'bus-reverb'
+        ? { ...bus, insertEffects: [{ id: 'rv', pluginId: 'reverb', params: { decay: 1.5, wet: 1 }, bypass: false }] }
+        : bus),
+      masterInserts: [],
+    });
+    expect(rec.created.filter(kind => kind === 'biquad')).toHaveLength(3);
+    expect(rec.created.filter(kind => kind === 'waveshaper')).toHaveLength(2);
+    expect(rec.created.filter(kind => kind === 'convolver')).toHaveLength(1);
+    expect(rec.created.filter(kind => kind === 'panner')).toHaveLength(2);
   });
 });
 
