@@ -83,9 +83,6 @@ export function AboutModal({ onClose, info = BUILD_INFO }: { onClose: () => void
 
         <div className="bg-neutral-200 dark:bg-neutral-800 rounded-lg p-3 space-y-2 text-xs">
           <div className="grid grid-cols-[5.5rem_1fr] gap-x-3 gap-y-2 items-start">
-            <span className="text-neutral-500">Version</span>
-            <span className="font-mono">{info.version}</span>
-
             <span className="text-neutral-500 flex items-center gap-1"><GitBranch size={12} /> Branch</span>
             <span className="flex flex-wrap items-center gap-1.5 min-w-0">
               {branchUrl ? (

@@ -182,6 +182,8 @@ describe('cross-component compliance contracts', () => {
     expect(about).toContain('info.branch');
     expect(about).toContain('info.commit');
     expect(about).toContain('info.tag');
+    expect(about).not.toContain('info.version');
+    expect(about).not.toContain('>Version<');
     expect(about).toContain('info.authorName');
     expect(about).toContain('info.authorAvatarUrl');
     expect(source('../../vite.config.ts')).toContain('__APP_BUILD_INFO__');
