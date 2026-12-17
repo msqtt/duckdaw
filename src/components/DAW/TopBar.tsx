@@ -346,7 +346,7 @@ export function TopBar() {
           <div className="h-4 w-px bg-neutral-300 dark:bg-neutral-700 mx-2" />
           <button
             onClick={() => setShowProjectSettings(true)}
-            className="text-sm font-medium text-neutral-600 dark:text-neutral-400 hover:text-emerald-500 dark:hover:text-emerald-400 cursor-pointer truncate max-w-40 py-1 transition-colors"
+            className="text-sm font-medium text-neutral-600 dark:text-neutral-400 hover:text-emerald-500 dark:hover:text-emerald-400 cursor-pointer truncate max-w-48 min-w-24 shrink-0 py-1 transition-colors"
             title={`${projectName} — project settings`}
             aria-label="Open project settings"
           >
