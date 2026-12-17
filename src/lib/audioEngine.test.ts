@@ -137,6 +137,31 @@ describe('AudioEngine incremental sync', () => {
     engine.syncMixer([], [], []);
   });
 
+  it('rebuilds a voice when a live parameter update throws instead of aborting sync', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const track: Track = {
+      id: 'midi-throw', name: 'Wobble', type: 'midi', instrument: 'wobble',
+      instrumentParams: { cutoff: 500 }, volume: 0.8, pan: 0,
+      isMuted: false, isSolo: false, color: '#fff', reverb: 0, delay: 0,
+    };
+    engine.syncMixer([track], [], []);
+    const first = engine.synths.get('midi-throw');
+    expect(first).toBeDefined();
+    first!.setParam = () => { throw new Error('boom'); };
+
+    expect(() => engine.syncMixer([{ ...track, instrumentParams: { cutoff: 900 } }], [], [])).not.toThrow();
+    const rebuilt = engine.synths.get('midi-throw');
+    expect(rebuilt).toBeDefined();
+    expect(rebuilt).not.toBe(first);
+    expect(engine.instrumentParamsMap.get('midi-throw')).toEqual({ cutoff: 900 });
+
+    expect(() => engine.syncMixer([{ ...track, instrumentParams: { cutoff: 1200 } }], [], [])).not.toThrow();
+    expect(engine.instrumentParamsMap.get('midi-throw')).toEqual({ cutoff: 1200 });
+
+    engine.syncMixer([], [], []);
+    warn.mockRestore();
+  });
+
   it('skips re-serializing unchanged clip objects and rebuilds changed clips', () => {
     const track: Track = {
       id: 'midi-clips', name: 'Synth', type: 'midi', instrument: 'synth',

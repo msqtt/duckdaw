@@ -273,41 +273,63 @@ class AudioEngine {
 
     tracks.forEach(track => {
       if (track.type !== 'midi') return;
-      const instrumentId = track.instrument ?? 'synth';
-      const nextParams = track.instrumentParams ?? {};
-      const existing = this.synths.get(track.id);
+      try {
+        const instrumentId = track.instrument ?? 'synth';
+        const nextParams = track.instrumentParams ?? {};
+        const existing = this.synths.get(track.id);
 
-      if (existing && this.instrumentMap.get(track.id) === instrumentId) {
-        // Apply continuous parameter edits in place; only structural changes
-        // (oscillator type, FX topology, unsupported params) rebuild the voice.
-        const previousParams = this.instrumentParamsMap.get(track.id) ?? {};
-        const changedKeys = [...new Set([...Object.keys(previousParams), ...Object.keys(nextParams)])]
-          .filter(key => previousParams[key] !== nextParams[key]);
-        const canLiveUpdate = changedKeys.length === 0 || changedKeys.every(key => existing.supportsLiveParam?.(key));
-        if (canLiveUpdate) {
-          for (const key of changedKeys) existing.setParam?.(key, nextParams[key]);
-          this.instrumentParamsMap.set(track.id, { ...nextParams });
-          if (track.env) existing.setEnvelope?.(track.env);
-          return;
+        if (existing && this.instrumentMap.get(track.id) === instrumentId) {
+          // Apply continuous parameter edits in place; only structural changes
+          // (oscillator type, FX topology, unsupported params) rebuild the voice.
+          const previousParams = this.instrumentParamsMap.get(track.id) ?? {};
+          const changedKeys = [...new Set([...Object.keys(previousParams), ...Object.keys(nextParams)])]
+            .filter(key => previousParams[key] !== nextParams[key]);
+          const canLiveUpdate = changedKeys.length === 0 || changedKeys.every(key => existing.supportsLiveParam?.(key));
+          if (canLiveUpdate) {
+            let applied = true;
+            for (const key of changedKeys) {
+              try {
+                existing.setParam?.(key, nextParams[key]);
+              } catch (error) {
+                console.warn(`Live parameter "${key}" failed for ${instrumentId}; rebuilding voice`, error);
+                applied = false;
+                break;
+              }
+            }
+            if (applied && track.env) {
+              try {
+                existing.setEnvelope?.(track.env);
+              } catch (error) {
+                console.warn(`Envelope update failed for ${instrumentId}; rebuilding voice`, error);
+                applied = false;
+              }
+            }
+            if (applied) {
+              this.instrumentParamsMap.set(track.id, { ...nextParams });
+              return;
+            }
+          }
+          this.synths.delete(track.id);
+          this.instrumentParamsMap.delete(track.id);
+          existing.dispose();
+        } else if (existing) {
+          this.synths.delete(track.id);
+          this.instrumentParamsMap.delete(track.id);
+          existing.dispose();
         }
-        existing.dispose();
-        this.synths.delete(track.id);
-        this.instrumentParamsMap.delete(track.id);
-      } else if (existing) {
-        existing.dispose();
-        this.synths.delete(track.id);
-        this.instrumentParamsMap.delete(track.id);
-      }
 
-      if (!this.synths.has(track.id)) {
-        const input = this.mixer.getTrackInput(track.id);
-        if (!input) return;
-        const synth = createInstrument(track);
-        synth.connect(input);
-        this.synths.set(track.id, synth);
-        this.instrumentMap.set(track.id, instrumentId);
-        this.instrumentParamsMap.set(track.id, { ...nextParams });
-        if (track.env) synth.setEnvelope?.(track.env);
+        if (!this.synths.has(track.id)) {
+          const input = this.mixer.getTrackInput(track.id);
+          if (!input) return;
+          const synth = createInstrument(track);
+          synth.connect(input);
+          this.synths.set(track.id, synth);
+          this.instrumentMap.set(track.id, instrumentId);
+          this.instrumentParamsMap.set(track.id, { ...nextParams });
+          if (track.env) synth.setEnvelope?.(track.env);
+        }
+      } catch (error) {
+        console.warn(`Failed to sync instrument for track ${track.id}`, error);
       }
     });
   }
