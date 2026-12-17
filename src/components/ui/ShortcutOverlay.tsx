@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Pencil, RotateCcw, X } from 'lucide-react';
+import { Dialog } from './Dialog';
 import {
   COMMANDS, effectiveCommandKeys, findBindingConflict, getCommand, getKeybindingOverrides,
   resetKeybindingOverrides, setKeybindingOverride, type CommandCategory, type CommandDef,
@@ -81,14 +82,7 @@ export function ShortcutOverlay({ isOpen, onClose }: { isOpen: boolean; onClose:
   };
 
   return (
-    <div
-      className="fixed inset-0 z-[100] bg-black/50 flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="shortcut-overlay-title"
-      onPointerDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
-    >
-      <div className="bg-white dark:bg-neutral-800 rounded-xl shadow-2xl border border-neutral-200 dark:border-neutral-700 max-w-3xl w-full max-h-[85vh] overflow-hidden flex flex-col">
+    <Dialog isOpen={isOpen} onClose={onClose} labelledBy="shortcut-overlay-title" overlayClassName="z-[100]" className="bg-white dark:bg-neutral-800 rounded-xl shadow-2xl border border-neutral-200 dark:border-neutral-700 max-w-3xl w-full max-h-[85vh] overflow-hidden flex flex-col">
         <div className="flex items-center justify-between gap-2 px-5 py-3 border-b border-neutral-200 dark:border-neutral-700">
           <h2 id="shortcut-overlay-title" className="text-base font-bold text-neutral-900 dark:text-white">Keyboard Shortcuts</h2>
           <div className="flex items-center gap-1.5">
@@ -179,7 +173,6 @@ export function ShortcutOverlay({ isOpen, onClose }: { isOpen: boolean; onClose:
             </section>
           ))}
         </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }

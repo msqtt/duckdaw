@@ -5,6 +5,7 @@ import { engine } from '../../lib/audioEngine';
 import { listMidiInputs, type MidiInputInfo } from '../../lib/midiInput';
 import { listAudioInputDevices, type AudioInputDevice } from '../../lib/recorder';
 import { subscribeFrame } from '../../lib/ticker';
+import { Dialog } from '../ui/Dialog';
 
 export function RecordSettingsModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
   const recordSettings = useDAWStore(state => state.recordSettings);
@@ -14,15 +15,6 @@ export function RecordSettingsModal({ isOpen, onClose }: { isOpen: boolean; onCl
   const [audioInputs, setAudioInputs] = useState<AudioInputDevice[]>([]);
   const [level, setLevel] = useState(0);
   const [scanning, setScanning] = useState<'midi' | 'audio' | null>(null);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') { event.preventDefault(); onClose(); }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [isOpen, onClose]);
 
   useEffect(() => {
     if (!isOpen || !isMicRecording) { setLevel(0); return; }
@@ -49,14 +41,13 @@ export function RecordSettingsModal({ isOpen, onClose }: { isOpen: boolean; onCl
   };
 
   return (
-    <div
-      className="fixed inset-0 z-[100] bg-black/50 flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="record-settings-title"
-      onPointerDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
+    <Dialog
+      isOpen={isOpen}
+      onClose={onClose}
+      labelledBy="record-settings-title"
+      overlayClassName="z-[100]"
+      className="bg-white dark:bg-neutral-800 rounded-xl shadow-2xl border border-neutral-200 dark:border-neutral-700 w-full max-w-xl max-h-[85vh] overflow-y-auto text-neutral-800 dark:text-neutral-200"
     >
-      <div className="bg-white dark:bg-neutral-800 rounded-xl shadow-2xl border border-neutral-200 dark:border-neutral-700 w-full max-w-xl max-h-[85vh] overflow-y-auto text-neutral-800 dark:text-neutral-200">
         <div className="flex items-center justify-between px-5 py-3 border-b border-neutral-200 dark:border-neutral-700">
           <h2 id="record-settings-title" className="text-base font-bold">Recording Settings</h2>
           <button onClick={onClose} aria-label="Close recording settings" className="text-neutral-500 hover:text-neutral-900 dark:hover:text-white px-1 text-lg">&times;</button>
@@ -198,6 +189,8 @@ export function RecordSettingsModal({ isOpen, onClose }: { isOpen: boolean; onCl
                 <span>Input gain: {Math.round(recordSettings.micGain * 100)}%</span>
                 <input
                   type="range" min={0} max={4} step={0.05}
+                  aria-label="Input gain"
+                  aria-valuetext={`${Math.round(recordSettings.micGain * 100)}%`}
                   value={recordSettings.micGain}
                   onChange={e => updateRecordSettings({ micGain: Number(e.target.value) })}
                   className="accent-emerald-500"
@@ -222,7 +215,6 @@ export function RecordSettingsModal({ isOpen, onClose }: { isOpen: boolean; onCl
             </div>
           </section>
         </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }

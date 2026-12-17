@@ -6,6 +6,7 @@ import { guessInstrumentForMidiTrack } from '../../lib/midiImport';
 import { listInstrumentPlugins } from '../../lib/plugins/registry';
 import '../../lib/plugins/builtins';
 import toast from 'react-hot-toast';
+import { Dialog } from '../ui/Dialog';
 
 export interface MidiImportFileEntry {
   name: string;
@@ -51,18 +52,6 @@ export function MidiImportModal({ isOpen, files, initialStartBeat, onClose }: Mi
     });
     setMappings(next);
   }, [isOpen, files, initialStartBeat]);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKey, true);
-    return () => window.removeEventListener('keydown', handleKey, true);
-  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -117,14 +106,13 @@ export function MidiImportModal({ isOpen, files, initialStartBeat, onClose }: Mi
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div onClick={onClose} className="absolute inset-0 bg-black/60 backdrop-blur-sm" />
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        className="relative bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl shadow-2xl w-full max-w-3xl max-h-[85vh] flex flex-col overflow-hidden text-neutral-800 dark:text-neutral-200"
-      >
+    <Dialog
+      isOpen={isOpen}
+      onClose={onClose}
+      labelledBy={titleId}
+      overlayClassName="z-50 bg-black/60 backdrop-blur-sm"
+      className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl shadow-2xl w-full max-w-3xl max-h-[85vh] flex flex-col overflow-hidden text-neutral-800 dark:text-neutral-200"
+    >
         <div className="flex items-center justify-between px-4 py-3 border-b border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-800/50">
           <h2 id={titleId} className="text-sm font-bold flex items-center gap-2">
             <FileMusic size={16} className="text-emerald-500" />
@@ -246,7 +234,6 @@ export function MidiImportModal({ isOpen, files, initialStartBeat, onClose }: Mi
             Import selected
           </button>
         </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }

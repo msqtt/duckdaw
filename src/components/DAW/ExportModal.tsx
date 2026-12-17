@@ -5,6 +5,7 @@ import { Download, X, CheckCircle2, Loader2 } from 'lucide-react';
 import * as Tone from 'tone';
 import { Dropdown } from '../ui/Dropdown';
 import toast from 'react-hot-toast';
+import { Dialog } from '../ui/Dialog';
 import { createExportPlan, type ExportPlan } from '../../lib/exportPlan';
 import { MixerGraph } from '../../lib/mixGraph';
 import { automationValuesAtBeat, beatAtTransportTime, type AutomatableTransport } from '../../lib/automation';
@@ -233,18 +234,13 @@ export function ExportModal() {
   const [progress, setProgress] = useState(0);
   const exportTokenRef = useRef(0);
 
-  useEffect(() => {
-    if (!exportModalOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && (status === 'idle' || status === 'done')) {
-        setExportModalOpen(false);
-        setStatus('idle');
-        setProgress(0);
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [exportModalOpen, status, setExportModalOpen]);
+  const handleRequestClose = () => {
+    if (status === 'idle' || status === 'done') {
+      setExportModalOpen(false);
+      setStatus('idle');
+      setProgress(0);
+    }
+  };
 
   if (!exportModalOpen) return null;
 
@@ -423,17 +419,7 @@ export function ExportModal() {
   };
 
   return (
-    <div
-      className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4 selection:bg-emerald-500/30"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && (status === 'idle' || status === 'done')) {
-          setExportModalOpen(false);
-          setStatus('idle');
-          setProgress(0);
-        }
-      }}
-    >
-      <div role="dialog" aria-modal="true" aria-labelledby={titleId} className="bg-neutral-50 dark:bg-neutral-900 w-full max-w-2xl max-h-[90vh] overflow-y-auto custom-scrollbar rounded-xl shadow-2xl border border-neutral-200 dark:border-neutral-800 flex flex-col">
+    <Dialog isOpen={exportModalOpen} onClose={handleRequestClose} labelledBy={titleId} overlayClassName="bg-black/60 backdrop-blur-sm z-[100] selection:bg-emerald-500/30" className="bg-neutral-50 dark:bg-neutral-900 w-full max-w-2xl max-h-[90vh] overflow-y-auto custom-scrollbar rounded-xl shadow-2xl border border-neutral-200 dark:border-neutral-800 flex flex-col">
         <div className="h-14 flex items-center justify-between px-6 border-b border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 sticky top-0 z-10">
           <div className="flex items-center gap-3">
             <div className="w-8 h-8 rounded-lg bg-emerald-500/10 flex items-center justify-center text-emerald-600 dark:text-emerald-400">
@@ -672,7 +658,6 @@ export function ExportModal() {
                 )}
             </div>
         </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }

@@ -74,6 +74,7 @@ export function ParamControl({ spec, value, onChange, disabled = false }: ParamC
       <input
         type="range"
         aria-label={spec.label}
+        aria-valuetext={formatValue(spec, value)}
         min={0}
         max={1}
         step={0.001}

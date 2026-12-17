@@ -5,6 +5,7 @@ import {
   type CommandCategory, type CommandDef,
 } from '../../commands/registry';
 import { detectPlatform, formatKeyList, formatKeyCombo } from '../../lib/keybindings';
+import { Dialog } from './Dialog';
 
 const CATEGORY_ORDER: CommandCategory[] = ['Transport', 'Editing', 'Tracks', 'View', 'Piano roll', 'Project', 'General'];
 
@@ -30,13 +31,8 @@ export function CommandPalette({ isOpen, onClose }: { isOpen: boolean; onClose: 
     if (!isOpen) return;
     setQuery('');
     setActiveIndex(0);
-    const focusTimer = window.setTimeout(() => inputRef.current?.focus(), 0);
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-      } else if ((event.ctrlKey || event.metaKey) && event.code === 'KeyK') {
+      if ((event.ctrlKey || event.metaKey) && event.code === 'KeyK') {
         event.preventDefault();
         event.stopPropagation();
         onClose();
@@ -44,7 +40,6 @@ export function CommandPalette({ isOpen, onClose }: { isOpen: boolean; onClose: 
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => {
-      window.clearTimeout(focusTimer);
       window.removeEventListener('keydown', onKeyDown, true);
     };
   }, [isOpen, onClose]);
@@ -72,14 +67,15 @@ export function CommandPalette({ isOpen, onClose }: { isOpen: boolean; onClose: 
     .filter(group => group.commands.length > 0);
 
   return (
-    <div
-      className="fixed inset-0 z-[130] bg-black/50 flex items-start justify-center p-4 pt-[12vh]"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="command-palette-title"
-      onPointerDown={event => { if (event.target === event.currentTarget) onClose(); }}
+    <Dialog
+      isOpen={isOpen}
+      onClose={onClose}
+      labelledBy="command-palette-title"
+      initialFocusRef={inputRef}
+      align="start"
+      overlayClassName="z-[130]"
+      className="bg-white dark:bg-neutral-800 rounded-xl shadow-2xl border border-neutral-200 dark:border-neutral-700 w-full max-w-lg overflow-hidden flex flex-col max-h-[70vh]"
     >
-      <div className="bg-white dark:bg-neutral-800 rounded-xl shadow-2xl border border-neutral-200 dark:border-neutral-700 w-full max-w-lg overflow-hidden flex flex-col max-h-[70vh]">
         <h2 id="command-palette-title" className="sr-only">Command Palette</h2>
         <div className="flex items-center gap-2 px-3 py-2.5 border-b border-neutral-200 dark:border-neutral-700">
           <Search size={16} className="text-neutral-400 shrink-0" />
@@ -143,7 +139,6 @@ export function CommandPalette({ isOpen, onClose }: { isOpen: boolean; onClose: 
             </section>
           ))}
         </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }

@@ -8,6 +8,7 @@ import {
   type GitHubStrategy, type RemoteFileInfo,
 } from '../../lib/githubSync';
 import toast from 'react-hot-toast';
+import { Dialog } from '../ui/Dialog';
 
 export function SettingsModal({ onClose }: { onClose: () => void }) {
   const titleId = React.useId();
@@ -48,14 +49,6 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     refreshStorageInfo();
   }, [refreshStorageInfo]);
-
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
 
   const handleExportLocal = async () => {
     try {
@@ -238,8 +231,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     : 0;
 
   return (
-    <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-      <div role="dialog" aria-modal="true" aria-labelledby={titleId} className="bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-800 rounded-lg shadow-xl w-full max-w-md flex flex-col overflow-hidden text-neutral-800 dark:text-neutral-200">
+    <Dialog isOpen onClose={onClose} labelledBy={titleId} overlayClassName="bg-black/60 z-50" className="bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-800 rounded-lg shadow-xl w-full max-w-md flex flex-col overflow-hidden text-neutral-800 dark:text-neutral-200">
         <div className="flex items-center justify-between p-4 border-b border-neutral-300 dark:border-neutral-800">
           <h2 id={titleId} className="text-lg font-bold">Settings</h2>
           <button aria-label="Close settings" onClick={onClose} className="p-1 hover:bg-neutral-200 dark:hover:bg-neutral-800 rounded">
@@ -584,7 +576,6 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
             </div>
           </div>
         </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }

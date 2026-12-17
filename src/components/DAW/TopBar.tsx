@@ -527,6 +527,8 @@ export function TopBar() {
                     <input 
                       type="range" 
                       min="0" max="1" step="0.01" 
+                      aria-label="Metronome volume"
+                      aria-valuetext={`${Math.round(metronomeVolume * 100)}%`}
                       value={metronomeVolume}
                       onChange={(e) => setMetronomeVolume(parseFloat(e.target.value))}
                       className="w-full h-1 bg-neutral-200 dark:bg-neutral-700 rounded-lg appearance-none cursor-pointer accent-emerald-500 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:h-2.5 [&::-webkit-slider-thumb]:w-2.5 [&::-webkit-slider-thumb]:bg-emerald-500 [&::-webkit-slider-thumb]:rounded-full [&::-moz-range-thumb]:appearance-none [&::-moz-range-thumb]:h-2.5 [&::-moz-range-thumb]:w-2.5 [&::-moz-range-thumb]:bg-emerald-500 [&::-moz-range-thumb]:rounded-full"

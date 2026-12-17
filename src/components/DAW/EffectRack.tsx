@@ -54,7 +54,7 @@ export function EffectRack({ target, effects }: { target: EffectTarget; effects:
             >
               {plugin?.name ?? effect.pluginId}
             </button>
-            <div className="flex items-center opacity-0 group-hover/fx:opacity-100 transition-opacity">
+            <div className="flex items-center opacity-0 group-hover/fx:opacity-100 focus-within:opacity-100 transition-opacity hover-only-actions">
               <button aria-label="Move up" disabled={index === 0} onClick={() => reorderEffect(target, effect.id, index - 1)} className="text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 disabled:opacity-30">
                 <ChevronUp size={10} />
               </button>

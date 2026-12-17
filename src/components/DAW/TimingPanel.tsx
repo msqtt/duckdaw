@@ -1,10 +1,11 @@
-import React, { useEffect } from 'react';
+import React from 'react';
 import * as Tone from 'tone';
 import { useDAWStore } from '../../store/dawStore';
 import {
   PITCH_CLASS_NAMES, SCALE_LABELS, formatMappedBarsBeats, scalePitchClasses,
   type ScaleType,
 } from '../../lib/timing';
+import { Dialog } from '../ui/Dialog';
 
 const SCALE_OPTIONS = Object.keys(SCALE_LABELS) as ScaleType[];
 
@@ -22,29 +23,19 @@ export function TimingPanel({ isOpen, onClose }: { isOpen: boolean; onClose: () 
   const setSwing = useDAWStore(state => state.setSwing);
   const setKeySignature = useDAWStore(state => state.setKeySignature);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') { event.preventDefault(); onClose(); }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [isOpen, onClose]);
-
   if (!isOpen) return null;
 
   const playheadBeat = Math.max(0, Math.round((Tone.Transport.ticks / (Tone.Transport.PPQ || 192)) * 4) / 4);
   const scaleNotes = scalePitchClasses(keySignature).map(pc => PITCH_CLASS_NAMES[pc]).join(' · ');
 
   return (
-    <div
-      className="fixed inset-0 z-[100] bg-black/50 flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="timing-panel-title"
-      onPointerDown={(event) => { if (event.target === event.currentTarget) onClose(); }}
+    <Dialog
+      isOpen={isOpen}
+      onClose={onClose}
+      labelledBy="timing-panel-title"
+      overlayClassName="z-[100]"
+      className="bg-white dark:bg-neutral-800 rounded-xl shadow-2xl border border-neutral-200 dark:border-neutral-700 w-full max-w-2xl max-h-[85vh] overflow-y-auto text-neutral-800 dark:text-neutral-200"
     >
-      <div className="bg-white dark:bg-neutral-800 rounded-xl shadow-2xl border border-neutral-200 dark:border-neutral-700 w-full max-w-2xl max-h-[85vh] overflow-y-auto text-neutral-800 dark:text-neutral-200">
         <div className="flex items-center justify-between px-5 py-3 border-b border-neutral-200 dark:border-neutral-700">
           <h2 id="timing-panel-title" className="text-base font-bold">Tempo, Meter, Swing & Key</h2>
           <button onClick={onClose} aria-label="Close timing panel" className="text-neutral-500 hover:text-neutral-900 dark:hover:text-white px-1 text-lg">&times;</button>
@@ -170,6 +161,8 @@ export function TimingPanel({ isOpen, onClose }: { isOpen: boolean; onClose: () 
                 <span>Amount: {Math.round(swing.amount * 100)}% ({Math.round(50 + swing.amount * 25)}% swing ratio)</span>
                 <input
                   type="range" min={0} max={1} step={0.01} value={swing.amount}
+                  aria-label="Swing amount"
+                  aria-valuetext={`${Math.round(swing.amount * 100)}%`}
                   onChange={e => setSwing({ amount: Number(e.target.value) })}
                   className="accent-emerald-500"
                 />
@@ -203,7 +196,6 @@ export function TimingPanel({ isOpen, onClose }: { isOpen: boolean; onClose: () 
             </div>
           </section>
         </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }

@@ -81,8 +81,9 @@ export function AutomationPicker({ trackId }: { trackId: string }) {
           addAutomationLane(descriptor.target, paramToNorm(descriptor.spec, Number(descriptor.spec.default)));
         }}
         align="right"
+        ariaLabel="Add automation lane"
         triggerClassName="p-1 text-neutral-500 hover:text-emerald-500 dark:text-neutral-400 dark:hover:text-emerald-400 transition-colors cursor-pointer"
-        trigger={<Activity size={12} aria-label="Add automation lane" />}
+        trigger={<Activity size={12} aria-hidden="true" />}
       />
     </div>
   );

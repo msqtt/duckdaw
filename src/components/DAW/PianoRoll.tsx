@@ -10,6 +10,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { SCALE_LABELS, isPitchInKey, scalePitchClasses, type ScaleType } from '../../lib/timing';
 import { setPianoRollHandlers } from '../../commands/viewBridge';
 import { shortcutLabel } from '../../commands/registry';
+import { ContextMenu, type ContextMenuEntry } from '../ui/ContextMenu';
 
 const KEY_COUNT = 128;
 const MIN_DURATION = 0.015625;
@@ -119,12 +120,6 @@ export function PianoRoll() {
       if (t) setClipTrackColor(t.color);
     }
   }, [selectedClipIds, clips, tracks]);
-
-  useEffect(() => {
-    const hideMenu = () => setContextMenu(null);
-    window.addEventListener('click', hideMenu);
-    return () => window.removeEventListener('click', hideMenu);
-  }, []);
 
   const previewTrack = clip ? tracks.find(track => track.id === clip.trackId) : undefined;
   useEffect(() => {
@@ -830,13 +825,22 @@ export function PianoRoll() {
             return (
               <div
                 key={rowIndex}
-                className={`absolute left-0 right-0 flex items-center justify-end pr-1 text-[10px] border-b border-neutral-300 dark:border-neutral-800 cursor-pointer hover:brightness-125 active:brightness-150
+                role="button"
+                tabIndex={0}
+                aria-label={`Preview ${label}`}
+                className={`absolute left-0 right-0 flex items-center justify-end pr-1 text-[10px] border-b border-neutral-300 dark:border-neutral-800 cursor-pointer hover:brightness-125 active:brightness-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500
                   ${isBlack
                     ? `text-neutral-400 dark:text-neutral-500 ${inScale ? 'bg-emerald-900/70 dark:bg-emerald-950' : 'bg-neutral-800 dark:bg-neutral-950'}`
                     : `${inScale ? 'bg-emerald-100 dark:bg-emerald-200/80' : 'bg-neutral-50 dark:bg-neutral-200'} text-neutral-800`}`}
                 style={{ top: rowIndex * rowHeight - scrollPos.top, height: rowHeight }}
                 title={label}
                 onMouseDown={(e) => { e.preventDefault(); previewNote(label); }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    previewNote(label);
+                  }
+                }}
               >
                 {!isBlack && (rowHeight >= 16 || label.startsWith('C'))
                   ? <span className={label.startsWith('C') ? 'font-bold' : ''}>{label}</span>
@@ -969,7 +973,7 @@ export function PianoRoll() {
                           </span>
                         )}
                         <div
-                            className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize opacity-0 group-hover:opacity-100 hover:bg-white/50"
+                            className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-white/50 hover-only-actions"
                             onPointerDown={(e) => startNoteResize(e, note)}
                         />
                      </div>
@@ -1062,70 +1066,40 @@ export function PianoRoll() {
       </div>
 
       {/* Context Menu */}
-      {contextMenu && (
-          <div
-              className="fixed bg-neutral-100 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 rounded shadow-xl z-50 py-1 text-sm text-neutral-800 dark:text-neutral-200 min-w-36"
-              style={{ left: contextMenu.x, top: contextMenu.y }}
-              onClick={(e) => e.stopPropagation()}
-          >
-              {contextMenu.noteId && noteList.find(n => n.id === contextMenu.noteId) ? (() => {
-                  const targetNote = noteList.find(n => n.id === contextMenu.noteId)!;
-                  return (
-                  <>
-                      <button
-                          className="w-full text-left px-4 py-1.5 hover:bg-emerald-500 hover:text-white"
-                          onClick={() => {
-                              deleteNote(clip.id, targetNote.id);
-                              setContextMenu(null);
-                          }}
-                      >
-                          Delete <span className="float-right text-[10px] opacity-60">{shortcutLabel('delete-selection')}</span>
-                      </button>
-                      <button
-                          className="w-full text-left px-4 py-1.5 hover:bg-emerald-500 hover:text-white"
-                          onClick={() => {
-                              addNote(clip.id, { ...targetNote, id: generateNoteId(), start: Math.min(clip.duration - targetNote.duration, targetNote.start + targetNote.duration) });
-                              setContextMenu(null);
-                          }}
-                      >
-                          Duplicate
-                      </button>
-                      <button
-                          className="w-full text-left px-4 py-1.5 hover:bg-emerald-500 hover:text-white"
-                          onClick={() => {
-                              splitNote(targetNote, targetNote.start + targetNote.duration / 2);
-                              setContextMenu(null);
-                          }}
-                      >
-                          Split in half
-                      </button>
-                      <button
-                          className="w-full text-left px-4 py-1.5 hover:bg-emerald-500 hover:text-white"
-                          onClick={() => {
-                              quantizeSelectedNotes(clip.id);
-                              setContextMenu(null);
-                          }}
-                      >
-                          Quantize ({shortcutLabel('quantize-notes')})
-                      </button>
-                  </>
-                  );
-              })() : contextMenu.beat !== undefined && contextMenu.noteName ? (
-                  <>
-                      <button
-                          className="w-full text-left px-4 py-1.5 hover:bg-emerald-500 hover:text-white"
-                          onClick={() => {
-                              const midi = noteNameToMidi(contextMenu.noteName!) ?? 60;
-                              createChordAt(contextMenu.beat!, midi);
-                              setContextMenu(null);
-                          }}
-                      >
-                          Create {stamp === 'single' ? 'Note' : stamp === 'major' ? 'Major Chord' : stamp === 'minor' ? 'Minor Chord' : 'Octave'}
-                      </button>
-                  </>
-              ) : null}
-          </div>
-      )}
+      {contextMenu && (() => {
+        const menu = contextMenu;
+        const close = () => setContextMenu(null);
+        const items: ContextMenuEntry[] = [];
+        const targetNote = menu.noteId ? noteList.find(n => n.id === menu.noteId) : undefined;
+        if (targetNote && clip) {
+          items.push(
+            { id: 'delete-note', label: 'Delete', shortcut: shortcutLabel('delete-selection'), destructive: true, onSelect: () => deleteNote(clip.id, targetNote.id) },
+            { id: 'duplicate-note', label: 'Duplicate', onSelect: () => addNote(clip.id, { ...targetNote, id: generateNoteId(), start: Math.min(clip.duration - targetNote.duration, targetNote.start + targetNote.duration) }) },
+            { id: 'split-note', label: 'Split in half', onSelect: () => splitNote(targetNote, targetNote.start + targetNote.duration / 2) },
+            { id: 'quantize-note', label: `Quantize (${shortcutLabel('quantize-notes')})`, onSelect: () => quantizeSelectedNotes(clip.id) },
+          );
+        } else if (menu.beat !== undefined && menu.noteName) {
+          const beat = menu.beat;
+          const noteName = menu.noteName;
+          items.push({
+            id: 'create-note',
+            label: `Create ${stamp === 'single' ? 'Note' : stamp === 'major' ? 'Major Chord' : stamp === 'minor' ? 'Minor Chord' : 'Octave'}`,
+            onSelect: () => {
+              const midi = noteNameToMidi(noteName) ?? 60;
+              createChordAt(beat, midi);
+            },
+          });
+        }
+        return (
+          <ContextMenu
+            x={menu.x}
+            y={menu.y}
+            items={items}
+            onClose={close}
+            ariaLabel="Piano roll context menu"
+          />
+        );
+      })()}
     </div>
   );
 }

@@ -13,6 +13,7 @@ import { ConfirmModal } from '../ui/ConfirmModal';
 import { PromptModal } from '../ui/PromptModal';
 import { setArrangeHandlers } from '../../commands/viewBridge';
 import { shortcutLabel } from '../../commands/registry';
+import { ContextMenu, type ContextMenuEntry } from '../ui/ContextMenu';
 
 const SNAP_TO_BEAT = 1; // 1 beat
 
@@ -209,21 +210,8 @@ export function ArrangeView() {
   const [contextMenu, setContextMenu] = useState<{ x: number, y: number, trackId?: string, beat?: number, clipId?: string, markerId?: string } | null>(null);
   const [renameMarkerId, setRenameMarkerId] = useState<string | null>(null);
 
-  const contextMenuRef = useRef<HTMLDivElement>(null);
-  
   const [sidebarWidth, setSidebarWidth] = useState(256);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-
-  useEffect(() => {
-     const hideMenu = (e: PointerEvent) => {
-         if (contextMenuRef.current && contextMenuRef.current.contains(e.target as Node)) {
-             return;
-         }
-         setContextMenu(null);
-     };
-     window.addEventListener('pointerdown', hideMenu);
-     return () => window.removeEventListener('pointerdown', hideMenu);
-  }, []);
 
   const getPlayheadBeat = () => {
       const running = Tone.context.state === 'running';
@@ -1039,207 +1027,93 @@ export function ArrangeView() {
         </div>
         
         {/* Context Menu */}
-        {contextMenu && (
-            <div 
-                ref={contextMenuRef}
-                className="fixed bg-neutral-100 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 rounded shadow-xl z-50 py-1 text-sm text-neutral-800 dark:text-neutral-200 min-w-48 max-h-[75vh] overflow-y-auto"
-                style={{ left: contextMenu.x, top: contextMenu.y }}
-                onPointerDown={(e) => e.stopPropagation()}
-                onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
-            >
-                {contextMenu.markerId ? (
-                    <>
-                        <button
-                            className="w-full text-left px-4 py-1.5 hover:bg-emerald-500 hover:text-white"
-                            onPointerDown={(event) => {
-                                event.stopPropagation();
-                                setRenameMarkerId(contextMenu.markerId!);
-                                setContextMenu(null);
-                            }}
-                        >
-                            Rename
-                        </button>
-                        <label className="flex items-center justify-between gap-3 px-4 py-1.5 hover:bg-emerald-500 hover:text-white cursor-pointer">
-                            Color
-                            <input
-                                type="color"
-                                aria-label="Marker color"
-                                value={markers.find(marker => marker.id === contextMenu.markerId)?.color ?? '#22c55e'}
-                                onChange={(event) => updateMarker(contextMenu.markerId!, { color: event.target.value })}
-                                className="w-6 h-5"
-                            />
-                        </label>
-                        <button
-                            className="w-full text-left px-4 py-1.5 text-red-500 hover:bg-red-500 hover:text-white"
-                            onPointerDown={(event) => {
-                                event.stopPropagation();
-                                deleteMarker(contextMenu.markerId!);
-                                setContextMenu(null);
-                            }}
-                        >
-                            Delete
-                        </button>
-                    </>
-                ) : contextMenu.clipId ? (() => {
-                    const clipId = contextMenu.clipId!;
-                    const targetIds = selectedClipIds.includes(clipId) ? selectedClipIds : [clipId];
-                    const close = () => setContextMenu(null);
-                    return (
-                    <>
-                        <button
-                            className="w-full text-left px-4 py-1.5 hover:bg-emerald-500 hover:text-white"
-                            onPointerDown={(e) => {
-                                e.stopPropagation();
-                                splitClipsAt(getPlayheadBeat(), targetIds);
-                                close();
-                            }}
-                        >
-                            Split at playhead <span className="float-right text-xs opacity-50">{shortcutLabel('split')}</span>
-                        </button>
-                        <button
-                            className="w-full text-left px-4 py-1.5 hover:bg-emerald-500 hover:text-white"
-                            onPointerDown={(e) => {
-                                e.stopPropagation();
-                                cropClipsToRange(loopStart, loopEnd, targetIds);
-                                close();
-                            }}
-                        >
-                            Crop to loop region
-                        </button>
-                        <button
-                            className="w-full text-left px-4 py-1.5 hover:bg-emerald-500 hover:text-white"
-                            disabled={targetIds.length < 2}
-                            onPointerDown={(e) => {
-                                e.stopPropagation();
-                                glueClips(targetIds);
-                                close();
-                            }}
-                        >
-                            Glue clips
-                        </button>
-                        <button
-                            className="w-full text-left px-4 py-1.5 hover:bg-emerald-500 hover:text-white"
-                            onPointerDown={(e) => {
-                                e.stopPropagation();
-                                reverseClips(targetIds);
-                                close();
-                            }}
-                        >
-                            Reverse
-                        </button>
-                        <button
-                            className="w-full text-left px-4 py-1.5 hover:bg-emerald-500 hover:text-white"
-                            onPointerDown={(e) => {
-                                e.stopPropagation();
-                                autoCrossfadeClips(targetIds);
-                                close();
-                            }}
-                        >
-                            Auto-crossfade overlaps
-                        </button>
-                        <button
-                            className="w-full text-left px-4 py-1.5 hover:bg-emerald-500 hover:text-white"
-                            onPointerDown={(e) => {
-                                e.stopPropagation();
-                                quantizeClips(snapToGrid ? snapGridSize : 1, targetIds);
-                                close();
-                            }}
-                        >
-                            Quantize start to grid
-                        </button>
-                        <button
-                            className="w-full text-left px-4 py-1.5 hover:bg-emerald-500 hover:text-white"
-                            onPointerDown={(e) => {
-                                e.stopPropagation();
-                                alignClipsToBeat(getPlayheadBeat(), targetIds);
-                                close();
-                            }}
-                        >
-                            Align start to playhead
-                        </button>
-                        <div className="my-1 border-t border-neutral-300 dark:border-neutral-700" />
-                        <button
-                            className="w-full text-left px-4 py-1.5 hover:bg-emerald-500 hover:text-white"
-                            onPointerDown={(e) => { e.stopPropagation(); setClipGain(3, targetIds); }}
-                        >
-                            Gain +3 dB
-                        </button>
-                        <button
-                            className="w-full text-left px-4 py-1.5 hover:bg-emerald-500 hover:text-white"
-                            onPointerDown={(e) => { e.stopPropagation(); setClipGain(-3, targetIds); }}
-                        >
-                            Gain −3 dB
-                        </button>
-                        <button
-                            className="w-full text-left px-4 py-1.5 hover:bg-emerald-500 hover:text-white"
-                            onPointerDown={(e) => { e.stopPropagation(); normalizeClips(targetIds); close(); }}
-                        >
-                            Normalize
-                        </button>
-                        <button
-                            className="w-full text-left px-4 py-1.5 hover:bg-emerald-500 hover:text-white"
-                            onPointerDown={(e) => { e.stopPropagation(); setClipGain(0, targetIds); close(); }}
-                        >
-                            Reset gain
-                        </button>
-                        <div className="my-1 border-t border-neutral-300 dark:border-neutral-700" />
-                        <button
-                            className="w-full text-left px-4 py-1.5 hover:bg-emerald-500 hover:text-white"
-                            onPointerDown={(e) => {
-                                e.stopPropagation();
-                                duplicateClip(clipId);
-                                close();
-                            }}
-                        >
-                            Duplicate
-                        </button>
-                        <button
-                            className="w-full text-left px-4 py-1.5 text-red-500 hover:bg-red-500 hover:text-white"
-                            onPointerDown={(e) => {
-                                e.stopPropagation();
-                                close();
-                                setDeleteConfirm({ type: 'clip', id: clipId });
-                            }}
-                        >
-                            Delete
-                        </button>
-                    </>
-                    );
-                })() : contextMenu.trackId ? (
-                    <>
-                        {tracks.find(t => t.id === contextMenu.trackId)?.type !== 'audio' && (
-                            <button 
-                                className="w-full text-left px-4 py-1.5 hover:bg-emerald-500 hover:text-white"
-                                onPointerDown={(e) => {
-                                    e.stopPropagation();
-                                    addClip(contextMenu.trackId!, contextMenu.beat!);
-                                    setContextMenu(null);
-                                }}
-                            >
-                                Create Clip
-                            </button>
-                        )}
-                        {tracks.find(t => t.id === contextMenu.trackId)?.type === 'audio' && (
+        {contextMenu && (() => {
+            const menu = contextMenu;
+            const close = () => setContextMenu(null);
+            const items: ContextMenuEntry[] = [];
+            if (menu.markerId) {
+                const markerId = menu.markerId;
+                items.push(
+                    { id: 'rename-marker', label: 'Rename', onSelect: () => setRenameMarkerId(markerId) },
+                    {
+                        id: 'marker-color',
+                        type: 'custom',
+                        content: (
+                            <label className="flex items-center justify-between gap-3 px-4 py-1.5 hover:bg-emerald-500 hover:text-white cursor-pointer">
+                                Color
+                                <input
+                                    type="color"
+                                    aria-label="Marker color"
+                                    value={markers.find(marker => marker.id === markerId)?.color ?? '#22c55e'}
+                                    onChange={(event) => updateMarker(markerId, { color: event.target.value })}
+                                    className="w-6 h-5"
+                                />
+                            </label>
+                        ),
+                    },
+                    { id: 'sep-marker', type: 'separator' },
+                    { id: 'delete-marker', label: 'Delete', destructive: true, onSelect: () => deleteMarker(markerId) },
+                );
+            } else if (menu.clipId) {
+                const clipId = menu.clipId;
+                const targetIds = selectedClipIds.includes(clipId) ? selectedClipIds : [clipId];
+                items.push(
+                    { id: 'split', label: 'Split at playhead', shortcut: shortcutLabel('split'), onSelect: () => splitClipsAt(getPlayheadBeat(), targetIds) },
+                    { id: 'crop', label: 'Crop to loop region', onSelect: () => cropClipsToRange(loopStart, loopEnd, targetIds) },
+                    { id: 'glue', label: 'Glue clips', disabled: targetIds.length < 2, onSelect: () => glueClips(targetIds) },
+                    { id: 'reverse', label: 'Reverse', onSelect: () => reverseClips(targetIds) },
+                    { id: 'crossfade', label: 'Auto-crossfade overlaps', onSelect: () => autoCrossfadeClips(targetIds) },
+                    { id: 'quantize-clips', label: 'Quantize start to grid', onSelect: () => quantizeClips(snapToGrid ? snapGridSize : 1, targetIds) },
+                    { id: 'align', label: 'Align start to playhead', onSelect: () => alignClipsToBeat(getPlayheadBeat(), targetIds) },
+                    { id: 'sep-clip-1', type: 'separator' },
+                    { id: 'gain-up', label: 'Gain +3 dB', keepOpen: true, onSelect: () => setClipGain(3, targetIds) },
+                    { id: 'gain-down', label: 'Gain −3 dB', keepOpen: true, onSelect: () => setClipGain(-3, targetIds) },
+                    { id: 'normalize', label: 'Normalize', onSelect: () => normalizeClips(targetIds) },
+                    { id: 'gain-reset', label: 'Reset gain', onSelect: () => setClipGain(0, targetIds) },
+                    { id: 'sep-clip-2', type: 'separator' },
+                    { id: 'duplicate-clip', label: 'Duplicate', onSelect: () => duplicateClip(clipId) },
+                    { id: 'delete-clip', label: 'Delete', destructive: true, onSelect: () => setDeleteConfirm({ type: 'clip', id: clipId }) },
+                );
+            } else if (menu.trackId) {
+                const trackId = menu.trackId;
+                const beat = menu.beat ?? 0;
+                const track = tracks.find(t => t.id === trackId);
+                if (track?.type !== 'audio') {
+                    items.push({ id: 'create-clip', label: 'Create Clip', onSelect: () => addClip(trackId, beat) });
+                } else {
+                    items.push({
+                        id: 'upload-audio',
+                        type: 'custom',
+                        content: (
                             <label className="block w-full text-left px-4 py-1.5 hover:bg-emerald-500 hover:text-white cursor-pointer">
                                 Upload Audio
-                                <input 
-                                    type="file" 
-                                    accept="audio/*" 
-                                    className="hidden" 
+                                <input
+                                    type="file"
+                                    accept="audio/*"
+                                    className="hidden"
                                     onChange={async (e) => {
                                         const file = e.target.files?.[0];
                                         if (file) {
-                                            await importAudioFile(file, contextMenu.trackId!, contextMenu.beat!);
-                                            setContextMenu(null);
+                                            await importAudioFile(file, trackId, beat);
+                                            close();
                                         }
                                     }}
                                 />
                             </label>
-                        )}
-                    </>
-                ) : null}
-            </div>
-        )}
+                        ),
+                    });
+                }
+            }
+            return (
+                <ContextMenu
+                    x={menu.x}
+                    y={menu.y}
+                    items={items}
+                    onClose={close}
+                    ariaLabel="Arrange context menu"
+                />
+            );
+        })()}
 
         {/* Hidden input for double-click audio import on audio lanes */}
         <input

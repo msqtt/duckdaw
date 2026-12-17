@@ -49,6 +49,22 @@ function ClipItemComponent({ clip, trackColor, onContextMenu, onDeletePrompt, on
     });
   };
 
+  const handleFadeKeyDown = (e: React.KeyboardEvent, edge: 'in' | 'out') => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') return;
+    e.preventDefault();
+    e.stopPropagation();
+    const current = edge === 'in' ? fadeIn : fadeOut;
+    const step = e.shiftKey ? 1 : 0.125;
+    let next = current;
+    if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = clip.duration;
+    else if (e.key === 'ArrowLeft') next = Math.max(0, current - step);
+    else next = Math.min(clip.duration, current + step);
+    beginGesture(edge === 'in' ? 'Adjust fade in' : 'Adjust fade out');
+    updateClip(clip.id, edge === 'in' ? { fadeIn: next } : { fadeOut: next });
+    commitGesture();
+  };
+
   return (
     <div
       data-clip-id={clip.id}
@@ -114,7 +130,7 @@ function ClipItemComponent({ clip, trackColor, onContextMenu, onDeletePrompt, on
                         if (onDeletePrompt) onDeletePrompt('clip', clip.id);
                         else deleteClip(clip.id);
                     }}
-                    className="opacity-0 group-hover:opacity-100 hover:text-white transition-opacity ml-1"
+                    className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 hover:text-white transition-opacity ml-1 hover-only-actions"
                 >
                     <Trash2 size={12} />
                 </button>
@@ -188,30 +204,34 @@ function ClipItemComponent({ clip, trackColor, onContextMenu, onDeletePrompt, on
         {/* Fade handles */}
         <div
             role="slider"
+            tabIndex={0}
             aria-label="Fade in"
             aria-valuemin={0}
             aria-valuemax={clip.duration}
             aria-valuenow={fadeIn}
-            title="Drag to set fade in"
-            className={`absolute top-0 w-2.5 h-2.5 -translate-x-1/2 rounded-full bg-white border border-black/40 cursor-ew-resize z-30 touch-none transition-opacity ${fadeIn > 0 || isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`}
+            title="Drag to set fade in (arrow keys adjust)"
+            className={`absolute top-0 w-2.5 h-2.5 -translate-x-1/2 rounded-full bg-white border border-black/40 cursor-ew-resize z-30 touch-none transition-opacity ${fadeIn > 0 || isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover-only-actions'}`}
             style={{ left: `${fadeIn * PIXELS_PER_BEAT}px` }}
             onPointerDown={(e) => startFadeDrag(e, 'in')}
+            onKeyDown={(e) => handleFadeKeyDown(e, 'in')}
         />
         <div
             role="slider"
+            tabIndex={0}
             aria-label="Fade out"
             aria-valuemin={0}
             aria-valuemax={clip.duration}
             aria-valuenow={fadeOut}
-            title="Drag to set fade out"
-            className={`absolute top-0 w-2.5 h-2.5 -translate-x-1/2 rounded-full bg-white border border-black/40 cursor-ew-resize z-30 touch-none transition-opacity ${fadeOut > 0 || isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`}
+            title="Drag to set fade out (arrow keys adjust)"
+            className={`absolute top-0 w-2.5 h-2.5 -translate-x-1/2 rounded-full bg-white border border-black/40 cursor-ew-resize z-30 touch-none transition-opacity ${fadeOut > 0 || isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover-only-actions'}`}
             style={{ left: `${(clip.duration - fadeOut) * PIXELS_PER_BEAT}px` }}
             onPointerDown={(e) => startFadeDrag(e, 'out')}
+            onKeyDown={(e) => handleFadeKeyDown(e, 'out')}
         />
 
         {/* Resize Handles */}
         <div
-            className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-white/50 opacity-0 group-hover:opacity-100 transition-opacity z-20 touch-none"
+            className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-white/50 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity z-20 touch-none hover-only-actions"
             onPointerDown={(e) => {
                 e.stopPropagation();
                 if (e.button !== 0) return;
@@ -250,7 +270,7 @@ function ClipItemComponent({ clip, trackColor, onContextMenu, onDeletePrompt, on
             }}
         />
         <div
-            className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-white/50 opacity-0 group-hover:opacity-100 transition-opacity z-20 touch-none"
+            className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-white/50 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity z-20 touch-none hover-only-actions"
             title="Drag to resize · Alt+drag to loop repeat"
             onPointerDown={(e) => {
                 e.stopPropagation();

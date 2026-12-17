@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useDAWStore } from '../../store/dawStore';
 import { PITCH_CLASS_NAMES, SCALE_LABELS, type ScaleType } from '../../lib/timing';
+import { Dialog } from '../ui/Dialog';
 
 const SCALE_OPTIONS = Object.keys(SCALE_LABELS) as ScaleType[];
 const METER_OPTIONS: [number, number][] = [[4, 4], [3, 4], [5, 4], [6, 8], [7, 8], [9, 8], [12, 8]];
@@ -47,15 +48,6 @@ export function ProjectSettingsModal({ isOpen, onClose }: { isOpen: boolean; onC
     setKeyScale(keySignature.scale);
   }, [isOpen, projectName, projectAuthor, projectDescription, projectTags, sampleRate, bitDepth, bpm, timeSignature, keySignature]);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') { event.preventDefault(); onClose(); }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [isOpen, onClose]);
-
   if (!isOpen) return null;
 
   const save = () => {
@@ -84,14 +76,7 @@ export function ProjectSettingsModal({ isOpen, onClose }: { isOpen: boolean; onC
     : [[timeSignature[0], timeSignature[1]] as [number, number], ...METER_OPTIONS];
 
   return (
-    <div
-      className="fixed inset-0 z-[100] bg-black/50 flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="project-settings-title"
-      onPointerDown={(event) => { if (event.target === event.currentTarget) onClose(); }}
-    >
-      <div className="bg-white dark:bg-neutral-800 rounded-xl shadow-2xl border border-neutral-200 dark:border-neutral-700 w-full max-w-lg max-h-[85vh] overflow-y-auto text-neutral-800 dark:text-neutral-200">
+    <Dialog isOpen={isOpen} onClose={onClose} labelledBy="project-settings-title" overlayClassName="z-[100]" className="bg-white dark:bg-neutral-800 rounded-xl shadow-2xl border border-neutral-200 dark:border-neutral-700 w-full max-w-lg max-h-[85vh] overflow-y-auto text-neutral-800 dark:text-neutral-200">
         <div className="flex items-center justify-between px-5 py-3 border-b border-neutral-200 dark:border-neutral-700">
           <h2 id="project-settings-title" className="text-base font-bold">Project Settings</h2>
           <button onClick={onClose} aria-label="Close project settings" className="text-neutral-500 hover:text-neutral-900 dark:hover:text-white px-1 text-lg">&times;</button>
@@ -163,7 +148,6 @@ export function ProjectSettingsModal({ isOpen, onClose }: { isOpen: boolean; onC
             <button onClick={save} className="px-3 py-1.5 rounded bg-emerald-600 text-white hover:bg-emerald-500 font-semibold">Save project info</button>
           </div>
         </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }

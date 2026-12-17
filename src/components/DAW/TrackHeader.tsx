@@ -158,6 +158,8 @@ function TrackHeaderComponent({ track, index, onDeletePrompt, dragTargetIndex, s
                   className={`w-6 h-6 flex items-center justify-center rounded transition-colors ${track.isMuted ? 'bg-red-500/20 text-red-500 hover:bg-red-500/30' : 'bg-neutral-300 dark:bg-neutral-700 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-400 dark:hover:bg-neutral-600'}`}
                   onClick={(e) => { e.stopPropagation(); updateTrack(track.id, { isMuted: !track.isMuted }); }}
                   title="Mute"
+                  aria-label={track.isMuted ? `Unmute ${track.name}` : `Mute ${track.name}`}
+                  aria-pressed={Boolean(track.isMuted)}
                 >
                     {track.isMuted ? <VolumeX size={12} /> : <Volume2 size={12} />}
                 </button>
@@ -165,13 +167,15 @@ function TrackHeaderComponent({ track, index, onDeletePrompt, dragTargetIndex, s
                   className={`w-6 h-6 flex items-center justify-center rounded transition-colors ${track.isSolo ? 'bg-yellow-500/20 text-yellow-500 hover:bg-yellow-500/30' : 'bg-neutral-300 dark:bg-neutral-700 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-400 dark:hover:bg-neutral-600'}`}
                   onClick={(e) => { e.stopPropagation(); updateTrack(track.id, { isSolo: !track.isSolo }); }}
                   title="Solo"
+                  aria-label={track.isSolo ? `Unsolo ${track.name}` : `Solo ${track.name}`}
+                  aria-pressed={Boolean(track.isSolo)}
                 >
                     <Headphones size={12} />
                 </button>
             </div>
             
             <div 
-                className="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity"
+                className="flex gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity hover-only-actions"
                 onMouseEnter={() => setCanDrag(false)}
                 onMouseLeave={() => setCanDrag(true)}
                 onTouchStart={() => setCanDrag(false)}
@@ -182,6 +186,7 @@ function TrackHeaderComponent({ track, index, onDeletePrompt, dragTargetIndex, s
                     className="p-1 text-neutral-500 hover:text-emerald-500 dark:text-neutral-400 dark:hover:text-emerald-400 transition-colors"
                     onClick={(e) => { e.stopPropagation(); setSynthOpen(true); }}
                     title="Synth editor"
+                    aria-label={`Open synth editor for ${track.name}`}
                   >
                     <SlidersHorizontal size={12} />
                   </button>
@@ -194,6 +199,7 @@ function TrackHeaderComponent({ track, index, onDeletePrompt, dragTargetIndex, s
                         setIsEditing(true);
                     }}
                     title="Rename"
+                    aria-label={`Rename ${track.name}`}
                 >
                     <Edit2 size={12} />
                 </button>
@@ -205,6 +211,7 @@ function TrackHeaderComponent({ track, index, onDeletePrompt, dragTargetIndex, s
                         else deleteTrack(track.id);
                     }}
                     title="Delete Track"
+                    aria-label={`Delete ${track.name}`}
                 >
                     <Trash2 size={12} />
                 </button>
@@ -223,6 +230,8 @@ function TrackHeaderComponent({ track, index, onDeletePrompt, dragTargetIndex, s
             <input 
                 type="range" 
                 min="0" max="1" step="0.01" 
+                aria-label={`${track.name} volume`}
+                aria-valuetext={`${Math.round(track.volume * 100)}%`}
                 value={track.volume}
                 onClick={e => e.stopPropagation()}
                 onChange={(e) => updateTrack(track.id, { volume: parseFloat(e.target.value) })}
