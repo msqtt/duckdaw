@@ -14,6 +14,7 @@ export type TrackType = 'midi' | 'audio';
 export type InstrumentType = 'piano' | 'synth' | 'bass' | 'drum' | 'supersaw' | 'growl' | 'pluck' | 'pad' | 'reese' | 'wobble' | 'sub' | 'screech' | 'fm';
 export type ThemeMode = 'dark' | 'light' | 'system';
 export type BottomPanel = 'piano-roll' | 'mixer' | null;
+export type MixerViewMode = 'channels' | 'graph';
 
 export interface Note {
   id: string;
@@ -229,6 +230,7 @@ export interface DAWState extends PersistedProjectState {
   isRecording: boolean;
   isMicRecording: boolean;
   bottomPanel: BottomPanel;
+  mixerViewMode: MixerViewMode;
   panelHeight: number;
   panelFullScreen: boolean;
   sidebarWidth: number;
@@ -272,6 +274,7 @@ export interface DAWState extends PersistedProjectState {
   updateRecordSettings: (updates: Partial<RecordSettings>) => void;
   toggleTheme: (mode?: ThemeMode) => void;
   setBottomPanel: (panel: BottomPanel) => void;
+  setMixerViewMode: (mode: MixerViewMode) => void;
   setPanelHeight: (height: number) => void;
   setPanelFullScreen: (fs: boolean) => void;
   setSidebarWidth: (width: number) => void;
@@ -541,6 +544,7 @@ export const dawStore = createStore<DAWState>()(
       zoom: 20,
       followPlayhead: true,
       bottomPanel: null,
+      mixerViewMode: 'channels',
       panelHeight: 300,
       panelFullScreen: false,
       sidebarWidth: 256,
@@ -765,6 +769,7 @@ export const dawStore = createStore<DAWState>()(
       setSnapMode: (mode) => set(state => ({ snapMode: mode, snapGridSize: resolveSnapBeats(mode, state.timeSignature) })),
       setSnapToGrid: (snap) => set({ snapToGrid: snap }),
       setBottomPanel: (panel) => set({ bottomPanel: panel }),
+      setMixerViewMode: (mode) => set({ mixerViewMode: mode }),
       setPanelHeight: (height) => set({ panelHeight: height }),
       setPanelFullScreen: (fs) => set({ panelFullScreen: fs }),
       setSidebarWidth: (width) => set({ sidebarWidth: Math.max(160, Math.min(600, width)) }),

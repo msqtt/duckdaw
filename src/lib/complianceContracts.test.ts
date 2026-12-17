@@ -207,6 +207,32 @@ describe('cross-component compliance contracts', () => {
     expect(arrange).toContain('{!bottomPanel && (');
   });
 
+  it('provides a linked graph mixer tab with curved animated signal connections', () => {
+    const mixer = source('../components/DAW/Mixer.tsx');
+    const graph = source('../components/DAW/MixerGraph.tsx');
+    const layout = source('mixerGraph.ts');
+    expect(mixer).toContain('role="tablist"');
+    expect(mixer).toContain('setMixerViewMode');
+    expect(mixer).toContain('<MixerGraph />');
+    expect(graph).toContain('buildMixerGraphEdges');
+    expect(graph).toContain('<EffectRack');
+    expect(graph).toContain('data-graph-input');
+    expect(graph).toContain('startConnect');
+    expect(graph).toContain('planGraphConnection');
+    expect(graph).toContain('mixer-edge-flow');
+    expect(graph).toContain('subscribeFrame');
+    expect(graph).toContain('setTrackOutput');
+    expect(graph).toContain('setBusOutput');
+    expect(graph).toContain('addSend');
+    expect(graph).toContain('updateSend');
+    expect(graph).toContain('removeSend');
+    expect(graph).toContain('setMasterVolume');
+    expect(layout).toContain('effectiveSends');
+    expect(layout).toContain('curvePath');
+    expect(layout).toContain('planGraphConnection');
+    expect(source('../index.css')).toContain('@keyframes mixer-edge-flow');
+  });
+
   it('gates clip context-menu actions by clip type', () => {
     const arrange = source('../components/DAW/ArrangeView.tsx');
     expect(arrange).toContain("const allAudioTargets = targetClips.length > 0 && targetClips.every(clip => clip.type === 'audio');");

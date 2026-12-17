@@ -5,6 +5,7 @@ import { engine } from '../../lib/audioEngine';
 import { useShallow } from 'zustand/react/shallow';
 import { Dropdown } from '../ui/Dropdown';
 import { EffectRack } from './EffectRack';
+import { MixerGraph } from './MixerGraph';
 import { subscribeFrame } from '../../lib/ticker';
 import {
   faderPositionToVolume,
@@ -373,11 +374,13 @@ function MasterChannel() {
 }
 
 export function Mixer() {
-  const { tracks, buses, addBus, setBottomPanel, panelHeight, panelFullScreen, setPanelHeight, setPanelFullScreen } = useDAWStore(useShallow(state => ({
+  const { tracks, buses, addBus, setBottomPanel, mixerViewMode, setMixerViewMode, panelHeight, panelFullScreen, setPanelHeight, setPanelFullScreen } = useDAWStore(useShallow(state => ({
     tracks: state.tracks,
     buses: state.buses,
     addBus: state.addBus,
     setBottomPanel: state.setBottomPanel,
+    mixerViewMode: state.mixerViewMode,
+    setMixerViewMode: state.setMixerViewMode,
     panelHeight: state.panelHeight,
     panelFullScreen: state.panelFullScreen,
     setPanelHeight: state.setPanelHeight,
@@ -435,6 +438,21 @@ export function Mixer() {
       <div className="h-8 bg-neutral-200/80 dark:bg-neutral-800/80 border-b border-neutral-300 dark:border-neutral-800 flex items-center px-4 justify-between shrink-0">
         <div className="flex items-center gap-3">
           <span className="text-xs font-bold text-neutral-600 dark:text-neutral-300">MIXER</span>
+          <div role="tablist" aria-label="Mixer view mode" className="flex items-center gap-0.5 rounded-md bg-neutral-300/70 dark:bg-neutral-900 p-0.5">
+            {(['channels', 'graph'] as const).map(mode => (
+              <button
+                key={mode}
+                type="button"
+                role="tab"
+                aria-selected={mixerViewMode === mode}
+                data-mixer-mode-tab={mode}
+                onClick={() => setMixerViewMode(mode)}
+                className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide transition-colors ${mixerViewMode === mode ? 'bg-white dark:bg-neutral-700 text-emerald-600 dark:text-emerald-400 shadow-sm' : 'text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-300'}`}
+              >
+                {mode === 'channels' ? 'Channels' : 'Graph'}
+              </button>
+            ))}
+          </div>
           <button onClick={() => addBus()} className="flex items-center gap-1 text-[10px] font-bold text-neutral-500 hover:text-emerald-500 transition-colors">
             <Plus size={12} /> BUS
           </button>
@@ -458,11 +476,15 @@ export function Mixer() {
           </button>
         </div>
       </div>
-      <div className="flex flex-1 overflow-x-auto custom-scrollbar bg-neutral-50 dark:bg-neutral-950 pr-4">
-        {tracks.map(track => <MixerChannel key={track.id} track={track} buses={buses} />)}
-        {buses.map(bus => <BusChannel key={bus.id} bus={bus} buses={buses} />)}
-        <MasterChannel />
-      </div>
+      {mixerViewMode === 'graph' ? (
+        <MixerGraph />
+      ) : (
+        <div className="flex flex-1 overflow-x-auto custom-scrollbar bg-neutral-50 dark:bg-neutral-950 pr-4">
+          {tracks.map(track => <MixerChannel key={track.id} track={track} buses={buses} />)}
+          {buses.map(bus => <BusChannel key={bus.id} bus={bus} buses={buses} />)}
+          <MasterChannel />
+        </div>
+      )}
     </div>
   );
 }
