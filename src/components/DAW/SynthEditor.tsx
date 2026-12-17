@@ -16,6 +16,7 @@ import { ParamControl } from './ParamControl';
 import { PresetControls } from './PresetControls';
 import { InstrumentVisual } from './pluginVisuals/InstrumentVisuals';
 import { InstrumentAudition } from './InstrumentAudition';
+import { SamplerControls } from './SamplerControls';
 import { Dialog } from '../ui/Dialog';
 
 function groupSpecs(specs: ParamSpec[]): [string, ParamSpec[]][] {
@@ -78,6 +79,7 @@ export function SynthEditor({ track, onClose }: { track: Track; onClose: () => v
             params={resolved}
             env={supportsEnv ? currentEnv : undefined}
           />
+          {track.instrument === 'sampler' && <SamplerControls track={track} />}
           <PresetControls
             pluginId={track.instrument ?? 'synth'}
             kind="instrument"

@@ -22,6 +22,8 @@ export const instrumentDefaultEnv: Record<string, EnvConfig> = {
   sub: { attack: 0.01, decay: 0.3, sustain: 0.9, release: 0.2 },
   screech: { attack: 0.005, decay: 0.2, sustain: 0.7, release: 0.12 },
   fm: { attack: 0.01, decay: 0.2, sustain: 0.8, release: 0.2 },
+  omni: { attack: 0.01, decay: 0.25, sustain: 0.7, release: 0.35 },
+  sampler: { attack: 0.005, decay: 0.2, sustain: 1, release: 0.2 },
 };
 
 export function defaultEnvelopeFor(instrument?: string): EnvConfig {

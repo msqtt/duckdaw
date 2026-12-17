@@ -51,6 +51,8 @@ export interface InstrumentInstance {
   connect(destination: Tone.InputNode): this;
   toDestination(): this;
   readonly volume: Tone.Param<'decibels'>;
+  // Optional async initialization (e.g. decoding sampler audio). Offline rendering awaits this before scheduling notes.
+  ready?: Promise<void>;
   dispose(): void;
   setEnvelope?(env: EnvConfig): void;
   setParam?(key: string, value: ParamValue): void;

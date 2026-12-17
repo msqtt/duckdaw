@@ -4,6 +4,8 @@ import { registerInstrumentPlugin } from '../registry';
 import type { InstrumentPlugin, InstrumentTrack } from '../types';
 import { DrumKit, PolyInstrument } from './core';
 import { dubstepPlugins } from './dubstep';
+import { omni } from './omni';
+import { sampler } from './sampler';
 
 const env = (track: InstrumentTrack, fallback: EnvConfig) => track.env || fallback;
 
@@ -125,6 +127,6 @@ const pad: InstrumentPlugin = {
   },
 };
 
-for (const plugin of [piano, synth, bass, drum, supersaw, growl, pluck, pad, ...dubstepPlugins]) {
+for (const plugin of [piano, synth, bass, drum, supersaw, growl, pluck, pad, ...dubstepPlugins, omni, sampler]) {
   registerInstrumentPlugin(plugin);
 }

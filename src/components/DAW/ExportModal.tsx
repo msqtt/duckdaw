@@ -72,6 +72,7 @@ async function renderMixedAudio(args: RenderArgs): Promise<AudioBuffer> {
       synth.connect(input);
       synths.set(track.id, synth);
     }
+    await Promise.all([...synths.values()].map(synth => synth.ready).filter(Boolean));
 
     const beatTime = 60 / initialBpm;
     const audioClips = renderClips.filter(c => c.type === 'audio' && c.bufferUrl);

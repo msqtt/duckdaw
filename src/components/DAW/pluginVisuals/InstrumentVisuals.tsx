@@ -717,6 +717,105 @@ function FmVisual({ params, env }: { params: ParamValues; env: EnvConfig }) {
   );
 }
 
+
+function OmniVisual({ params, env }: { params: ParamValues; env: EnvConfig }) {
+  const accent = '#a855f7';
+  const oscA = stringParam(params, 'oscA', 'fatsawtooth');
+  const oscB = stringParam(params, 'oscB', 'square');
+  const cutoff = numericParam(params, 'cutoff', 1400);
+  const q = numericParam(params, 'q', 2);
+  const drive = numericParam(params, 'drive', 0.15);
+  const lfoRate = numericParam(params, 'lfoRate', 2);
+  const lfoDepth = numericParam(params, 'lfoDepth', 0);
+  const target = stringParam(params, 'lfoTarget', 'filter');
+  const kindA = waveKind(oscA);
+  const kindB = waveKind(oscB);
+  const waveA = shapedWavePath({ kind: kindA, cycles: 2.2, amplitude: 0.5, drive, yOffset: -16, samples: 180 });
+  const waveB = shapedWavePath({ kind: kindB, cycles: 3.1, amplitude: 0.32, drive, phase: 0.4, yOffset: 18, samples: 180 });
+  const lfoCycles = clamp(lfoRate * 0.4, 0.5, 8);
+  const lfoWave = shapedWavePath({ kind: 'sine', cycles: lfoCycles, amplitude: Math.max(0.05, lfoDepth * 0.42), yOffset: 0, samples: 160 });
+  return (
+    <VisualShell
+      pluginId="omni"
+      title="Omni Pro"
+      subtitle="Dual osc · Filter · FX"
+      accent={accent}
+      metrics={[
+        { label: 'Osc A', value: oscLabel(oscA) },
+        { label: 'Osc B', value: oscLabel(oscB) },
+        { label: 'Cutoff', value: formatHz(cutoff) },
+        { label: 'Q', value: q.toFixed(1) },
+        { label: 'Drive', value: formatPercent(drive) },
+        { label: 'LFO', value: `${lfoRate.toFixed(1)} Hz · ${target}` },
+      ]}
+    >
+      <Canvas>
+        <SvgGrid vertical={8} horizontal={4} />
+        <GlowStroke d={waveA} accent={accent} width={2.2} opacity={0.9} />
+        <path d={waveB} fill="none" stroke="#38bdf8" strokeOpacity={0.55} strokeWidth={1.8} />
+        {lfoDepth > 0 && <path d={lfoWave} fill="none" stroke="#fbbf24" strokeOpacity={0.5} strokeWidth={1.4} strokeDasharray="4 4" />}
+        <text x={16} y={22} fontSize={8} fontWeight={700} letterSpacing="0.12em" className="fill-neutral-400 dark:fill-neutral-500">
+          {oscLabel(oscA).toUpperCase()} + {oscLabel(oscB).toUpperCase()}
+        </text>
+        <MiniEnvelope env={env} accent={accent} />
+      </Canvas>
+    </VisualShell>
+  );
+}
+
+function SamplerVisual({ params, env }: { params: ParamValues; env: EnvConfig }) {
+  const accent = '#14b8a6';
+  const rootMidi = Math.round(numericParam(params, 'rootMidi', 60));
+  const tune = Math.round(numericParam(params, 'tune', 0));
+  const start = clamp(numericParam(params, 'start', 0), 0, 0.99);
+  const end = clamp(numericParam(params, 'end', 1), 0.01, 1);
+  const loop = params.loop === true || params.loop === 'true';
+  const loopStart = clamp(numericParam(params, 'loopStart', 0), 0, 0.99);
+  const loopEnd = clamp(numericParam(params, 'loopEnd', 1), 0.01, 1);
+  const reverse = params.reverse === true || params.reverse === 'true';
+  const bars = Array.from({ length: 48 }, (_, index) => {
+    const t = index / 47;
+    const envelope = 0.35 + 0.65 * Math.abs(Math.sin(t * Math.PI * 2.1 + 0.3) * Math.cos(t * Math.PI * 3.4));
+    const inside = t >= start && t <= end;
+    const inLoop = loop && t >= Math.min(loopStart, loopEnd) && t <= Math.max(loopStart, loopEnd);
+    return { height: envelope, inside, inLoop };
+  });
+  return (
+    <VisualShell
+      pluginId="sampler"
+      title="Sampler"
+      subtitle={reverse ? 'Reverse playback' : 'Pitch-tracked sample player'}
+      accent={accent}
+      metrics={[
+        { label: 'Root', value: `MIDI ${rootMidi}` },
+        { label: 'Tune', value: `${tune >= 0 ? '+' : ''}${tune} st` },
+        { label: 'Region', value: `${Math.round(start * 100)}–${Math.round(end * 100)}%` },
+        { label: 'Loop', value: loop ? 'On' : 'Off' },
+      ]}
+    >
+      <Canvas>
+        <SvgGrid vertical={8} horizontal={4} />
+        {bars.map((bar, index) => (
+          <rect
+            key={index}
+            x={24 + index * 9}
+            y={HEIGHT / 2 - bar.height * 38}
+            width={6}
+            height={bar.height * 76}
+            rx={2}
+            fill={bar.inLoop ? '#fbbf24' : bar.inside ? accent : '#94a3b8'}
+            fillOpacity={bar.inside ? (bar.inLoop ? 0.85 : 0.6) : 0.16}
+          />
+        ))}
+        <text x={16} y={22} fontSize={8} fontWeight={700} letterSpacing="0.12em" className="fill-neutral-400 dark:fill-neutral-500">
+          {reverse ? 'REVERSED SAMPLE' : 'SAMPLE WAVEFORM'}
+        </text>
+        <MiniEnvelope env={env} accent={accent} />
+      </Canvas>
+    </VisualShell>
+  );
+}
+
 function GenericVisual({ pluginId, env }: { pluginId: string; env: EnvConfig }) {
   const accent = '#10b981';
   const wave = waveformPath('sine', 2, WIDTH, HEIGHT, 18, 180, 0.6);
@@ -767,6 +866,10 @@ export function InstrumentVisual({ pluginId, params, env }: InstrumentVisualProp
       return <ScreechVisual params={params} env={environment} />;
     case 'fm':
       return <FmVisual params={params} env={environment} />;
+    case 'omni':
+      return <OmniVisual params={params} env={environment} />;
+    case 'sampler':
+      return <SamplerVisual params={params} env={environment} />;
     default:
       return <GenericVisual pluginId={baseId} env={environment} />;
   }
