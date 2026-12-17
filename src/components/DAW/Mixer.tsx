@@ -284,20 +284,6 @@ function MixerChannel({ track, buses }: { track: Track; buses: Bus[]; key?: Reac
         <OutputSelect value={track.outputBus ?? MASTER_BUS_ID} buses={buses} onChange={value => setTrackOutput(track.id, value)} />
         <EffectRack target={{ kind: 'track', id: track.id }} effects={track.insertEffects ?? []} />
         <TrackSends track={track} buses={buses} />
-        <div className="flex flex-col gap-1">
-          <div className="flex justify-between items-center text-[9px] text-emerald-600">
-            <span>REV</span>
-            <input type="range" min="0" max="1" step="0.05" value={track.reverb || 0} aria-label="Reverb send" onChange={(e) => updateTrack(track.id, { reverb: parseFloat(e.target.value) })}
-               {...sliderGesture('Adjust reverb send')}
-               className={`w-16 h-1 accent-emerald-500 bg-neutral-200 dark:bg-neutral-700 rounded appearance-none cursor-ew-resize ${sliderThumb} [&::-webkit-slider-thumb]:bg-emerald-500 [&::-moz-range-thumb]:bg-emerald-500`} />
-          </div>
-          <div className="flex justify-between items-center text-[9px] text-blue-500">
-            <span>DLY</span>
-            <input type="range" min="0" max="1" step="0.05" value={track.delay || 0} aria-label="Delay send" onChange={(e) => updateTrack(track.id, { delay: parseFloat(e.target.value) })}
-               {...sliderGesture('Adjust delay send')}
-               className={`w-16 h-1 accent-blue-500 bg-neutral-200 dark:bg-neutral-700 rounded appearance-none cursor-ew-resize ${sliderThumb} [&::-webkit-slider-thumb]:bg-blue-500 [&::-moz-range-thumb]:bg-blue-500`} />
-          </div>
-        </div>
       </div>
 
       <div className="flex-1 flex flex-col items-center justify-end w-full px-2 gap-2 min-h-[140px]">

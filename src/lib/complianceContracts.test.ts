@@ -129,6 +129,13 @@ describe('cross-component compliance contracts', () => {
     expect(arrange).toContain('<div className="h-20 shrink-0" aria-hidden="true" />');
   });
 
+  it('removes redundant per-track mixer send sliders while keeping bus sends', () => {
+    const mixer = source('../components/DAW/Mixer.tsx');
+    expect(mixer).not.toContain('aria-label="Reverb send"');
+    expect(mixer).not.toContain('aria-label="Delay send"');
+    expect(mixer).toContain('<TrackSends');
+  });
+
   it('keeps useShallow selectors reference-stable to avoid infinite render loops', () => {
     const lanes = source('../components/DAW/AutomationLanes.tsx');
     expect(lanes).not.toContain('lanesCtx: {');
