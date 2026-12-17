@@ -27,6 +27,18 @@ export class PolyInstrument implements InstrumentInstance {
     this.poly.triggerAttackRelease(note, duration, time, velocity);
   }
 
+  triggerAttack(note: string, time?: number, velocity?: number) {
+    this.poly.triggerAttack(note, time, velocity);
+  }
+
+  triggerRelease(note: string, time?: number) {
+    this.poly.triggerRelease(note, time);
+  }
+
+  releaseAll(time?: number) {
+    this.poly.releaseAll(time);
+  }
+
   connect(destination: Tone.InputNode) {
     this.out.connect(destination);
     return this;
@@ -245,6 +257,27 @@ export class SynthVoice implements InstrumentInstance {
       const subNote = Tone.Frequency(note).transpose(-12 * this.sub.oct).toNote();
       this.sub.poly.triggerAttackRelease(subNote, duration, time, velocity);
     }
+  }
+
+  triggerAttack(note: string, time?: number, velocity?: number) {
+    this.main.triggerAttack(note, time, velocity);
+    if (this.sub) {
+      const subNote = Tone.Frequency(note).transpose(-12 * this.sub.oct).toNote();
+      this.sub.poly.triggerAttack(subNote, time, velocity);
+    }
+  }
+
+  triggerRelease(note: string, time?: number) {
+    this.main.triggerRelease(note, time);
+    if (this.sub) {
+      const subNote = Tone.Frequency(note).transpose(-12 * this.sub.oct).toNote();
+      this.sub.poly.triggerRelease(subNote, time);
+    }
+  }
+
+  releaseAll(time?: number) {
+    this.main.releaseAll(time);
+    this.sub?.poly.releaseAll(time);
   }
 
   connect(destination: Tone.InputNode) {

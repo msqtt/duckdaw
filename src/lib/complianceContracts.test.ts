@@ -198,6 +198,24 @@ describe('cross-component compliance contracts', () => {
     expect(source('../components/DAW/pluginVisuals/VisualShell.tsx')).toContain('shrink-0');
   });
 
+  it('auditions instrument edits from the editor with mouse, demo button and MIDI input', () => {
+    const synthEditor = source('../components/DAW/SynthEditor.tsx');
+    const audition = source('../components/DAW/InstrumentAudition.tsx');
+    expect(synthEditor).toContain('<InstrumentAudition track={track} />');
+    expect(audition).toContain('data-instrument-audition');
+    expect(audition).toContain('data-audition-key');
+    expect(audition).toContain('aria-label="Play a test note"');
+    expect(audition).toContain('connectMidiInputs');
+    expect(audition).toContain('Tone.start()');
+    expect(audition).toContain('engine.synths.get(track.id)');
+    expect(audition).toContain('engine.createPreviewSynth(track)');
+    expect(audition).toContain('triggerAttack');
+    expect(audition).toContain('triggerRelease');
+    expect(audition).toContain('releaseAll');
+    expect(audition).toContain('setPointerCapture');
+    expect(audition).toContain('data-audition-midi');
+  });
+
   it('opens an About window with injected build metadata and author details', () => {
     const settings = source('../components/DAW/SettingsModal.tsx');
     expect(settings).toContain('<AboutModal');

@@ -42,6 +42,9 @@ export type InstrumentTrack = Pick<Track, 'instrument' | 'env' | 'instrumentPara
 // live engine and offline renderer keep their call sites unchanged.
 export interface InstrumentInstance {
   triggerAttackRelease(note: string, duration: number | string, time?: number, velocity?: number): void;
+  triggerAttack?(note: string, time?: number, velocity?: number): void;
+  triggerRelease?(note: string, time?: number): void;
+  releaseAll?(time?: number): void;
   connect(destination: Tone.InputNode): this;
   toDestination(): this;
   readonly volume: Tone.Param<'decibels'>;

@@ -19,8 +19,14 @@ vi.mock('tone', () => {
     __kind = 'poly';
     voice: string;
     triggers: { note: string; velocity?: number }[] = [];
+    attacks: { note: string; velocity?: number }[] = [];
+    releases: { note: string }[] = [];
+    releaseAllCount = 0;
     constructor(voice: any, _opts?: any) { super(); this.voice = voice?.__voice ?? 'unknown'; rec.polys.push(this); }
     triggerAttackRelease(note: string, _d: unknown, _t?: number, velocity?: number) { this.triggers.push({ note, velocity }); }
+    triggerAttack(note: string, _t?: number, velocity?: number) { this.attacks.push({ note, velocity }); }
+    triggerRelease(note: string, _t?: number) { this.releases.push({ note }); }
+    releaseAll() { this.releaseAllCount++; }
     set() {}
   }
   class MonoSynth extends Base { static __voice = 'MonoSynth'; }
@@ -115,5 +121,33 @@ describe('dubstep instrument plugins', () => {
     const voice = createInstrument({ instrument: 'sub' });
     expect(() => voice.setParam?.('cutoff', 800)).not.toThrow();
     voice.dispose();
+  });
+
+  it('SynthVoice holds and releases audition notes on the main and sub layers', () => {
+    rec.polys.length = 0;
+    const voice = createInstrument(ctx);
+    voice.triggerAttack?.('C3', 0, 0.7);
+    const main = rec.polys.find(p => p.voice === 'MonoSynth');
+    const sub = rec.polys.find(p => p.voice === 'Synth');
+    expect(main.attacks).toEqual([{ note: 'C3', velocity: 0.7 }]);
+    expect(sub.attacks[0].note).toBe('C3:-12');
+    voice.triggerRelease?.('C3');
+    expect(main.releases).toEqual([{ note: 'C3' }]);
+    expect(sub.releases).toEqual([{ note: 'C3:-12' }]);
+    voice.releaseAll?.();
+    expect(main.releaseAllCount).toBe(1);
+    expect(sub.releaseAllCount).toBe(1);
+  });
+
+  it('PolyInstrument exposes held audition attack, release and releaseAll', () => {
+    rec.polys.length = 0;
+    const voice = createInstrument({ instrument: 'piano' });
+    voice.triggerAttack?.('E4', 0, 0.6);
+    const poly = rec.polys[rec.polys.length - 1];
+    expect(poly.attacks).toEqual([{ note: 'E4', velocity: 0.6 }]);
+    voice.triggerRelease?.('E4');
+    expect(poly.releases).toEqual([{ note: 'E4' }]);
+    voice.releaseAll?.();
+    expect(poly.releaseAllCount).toBe(1);
   });
 });

@@ -8,6 +8,7 @@ import { instrumentDefaultEnv } from '../../lib/plugins/instruments';
 import { ParamControl } from './ParamControl';
 import { PresetControls } from './PresetControls';
 import { InstrumentVisual } from './pluginVisuals/InstrumentVisuals';
+import { InstrumentAudition } from './InstrumentAudition';
 import { Dialog } from '../ui/Dialog';
 
 const ADSR: ParamSpec[] = [
@@ -112,6 +113,8 @@ export function SynthEditor({ track, onClose }: { track: Track; onClose: () => v
             <p className="text-xs text-neutral-400">This instrument has no editable parameters.</p>
           )}
         </div>
+
+        <InstrumentAudition track={track} />
     </Dialog>
   );
 }
