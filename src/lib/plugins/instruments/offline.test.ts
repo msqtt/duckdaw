@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { createOfflineDrumKit } from './offline';
 import { setOfflineRenderContext } from '../offlineContext';
+import { createInstrument } from '../../instruments';
+import '../builtins';
 
 interface ParamCall { type: string; value: number; time: number }
 
 function fakeOfflineContext() {
   const gains: any[] = [];
   const starts: number[] = [];
+  const panners: any[] = [];
+  const delays: any[] = [];
   const param = (initial: number) => {
     const calls: ParamCall[] = [];
     return {
@@ -26,6 +30,8 @@ function fakeOfflineContext() {
   return {
     gains,
     starts,
+    panners,
+    delays,
     sampleRate: 48000,
     createGain: () => {
       const node = connectable({ gain: param(1) });
@@ -33,6 +39,17 @@ function fakeOfflineContext() {
       return node;
     },
     createBiquadFilter: () => connectable({ type: 'lowpass', frequency: param(1000), Q: param(1) }),
+    createWaveShaper: () => connectable({ curve: null, oversample: 'none' }),
+    createDelay: () => {
+      const node = connectable({ delayTime: param(0) });
+      delays.push(node);
+      return node;
+    },
+    createStereoPanner: () => {
+      const node = connectable({ pan: param(0) });
+      panners.push(node);
+      return node;
+    },
     createBufferSource: () => connectable({
       buffer: null,
       loop: false,
@@ -91,6 +108,25 @@ describe('offline drum kit', () => {
       expect(peaks[0]).toBeCloseTo(0.5 * 0.5, 6); // snareBody
       expect(peaks[1]).toBeCloseTo(0.5 * 0.7, 6); // snareNoise
       kit.dispose();
+    } finally {
+      setOfflineRenderContext(null);
+    }
+  });
+});
+
+describe('offline Omni stereo chorus', () => {
+  it('renders chorus as two decorrelated modulated delays panned hard left and right', () => {
+    const ctx = fakeOfflineContext();
+    setOfflineRenderContext(ctx as any, 120);
+    try {
+      const voice = createInstrument({
+        instrument: 'omni',
+        instrumentParams: { chorus: 0.4, drive: 0, crush: 0, lfoDepth: 0, delayMix: 0 },
+      });
+      voice.triggerAttackRelease('C4', 1, 0, 0.8);
+      expect(ctx.delays.length).toBeGreaterThanOrEqual(2);
+      expect(ctx.panners.map(node => node.pan.value).sort((a, b) => a - b)).toEqual([-1, 1]);
+      voice.dispose();
     } finally {
       setOfflineRenderContext(null);
     }

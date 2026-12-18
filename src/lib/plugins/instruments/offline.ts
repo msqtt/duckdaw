@@ -1052,26 +1052,70 @@ class OfflineOmniSynth extends BaseOfflineSynth {
     }
 
     if (s.chorus > 0) {
-      const dry = makeGain(1 - clampNumber(s.chorus, 0, 1));
-      const wet = makeGain(clampNumber(s.chorus, 0, 1));
-      const delay = create('createDelay', 0.1);
-      delay.delayTime.value = 0.0035;
-      const lfo = create('createOscillator');
-      lfo.type = 'sine';
-      lfo.frequency.value = 1.2;
-      const lfoGain = makeGain(0.001);
-      connect(lfo, lfoGain);
-      connect(lfoGain, delay.delayTime);
-      lfo.start(0);
-      connect(delay, wet);
-      connectBranches(branches, [dry, delay]);
+      const amount = clampNumber(s.chorus, 0, 1);
+      const dry = makeGain(1 - amount);
+      const wet = makeGain(amount);
+      const chorusInput = makeGain(1);
+      try {
+        chorusInput.channelCount = 1;
+        chorusInput.channelCountMode = 'explicit';
+        chorusInput.channelInterpretation = 'speakers';
+      } catch { /* noop */ }
+      connectBranches(branches, [dry, chorusInput]);
+      const api = ctxApi();
+      if (typeof api.createStereoPanner === 'function') {
+        const delayL = create('createDelay', 0.1);
+        delayL.delayTime.value = 0.0035;
+        const delayR = create('createDelay', 0.1);
+        delayR.delayTime.value = 0.0052;
+        const lfoL = create('createOscillator');
+        lfoL.type = 'sine';
+        lfoL.frequency.value = 1.15;
+        const lfoR = create('createOscillator');
+        lfoR.type = 'sine';
+        lfoR.frequency.value = 1.25;
+        const lfoGainL = makeGain(0.001);
+        const lfoGainR = makeGain(0.0012);
+        connect(lfoL, lfoGainL);
+        connect(lfoGainL, delayL.delayTime);
+        lfoL.start(0);
+        connect(lfoR, lfoGainR);
+        connect(lfoGainR, delayR.delayTime);
+        lfoR.start(0);
+        connect(chorusInput, delayL);
+        connect(chorusInput, delayR);
+        const panL = api.createStereoPanner();
+        panL.pan.value = -1;
+        const panR = api.createStereoPanner();
+        panR.pan.value = 1;
+        connect(delayL, panL);
+        connect(delayR, panR);
+        connect(panL, wet);
+        connect(panR, wet);
+        this.chorusDelay = delayL;
+        this.chorusLfo = lfoL;
+        this.chorusLfoGain = lfoGainL;
+        this.extraNodes.push(dry, wet, chorusInput, delayL, delayR, lfoL, lfoR, lfoGainL, lfoGainR, panL, panR);
+      } else {
+        const delay = create('createDelay', 0.1);
+        delay.delayTime.value = 0.0035;
+        const lfo = create('createOscillator');
+        lfo.type = 'sine';
+        lfo.frequency.value = 1.2;
+        const lfoGain = makeGain(0.001);
+        connect(lfo, lfoGain);
+        connect(lfoGain, delay.delayTime);
+        lfo.start(0);
+        connect(chorusInput, delay);
+        connect(delay, wet);
+        this.chorusDelay = delay;
+        this.chorusLfo = lfo;
+        this.chorusLfoGain = lfoGain;
+        this.extraNodes.push(dry, wet, chorusInput, delay, lfo, lfoGain);
+      }
       branches = [dry, wet];
       this.chorusDry = dry;
       this.chorusWet = wet;
-      this.chorusDelay = delay;
-      this.chorusLfo = lfo;
-      this.chorusLfoGain = lfoGain;
-      this.extraNodes.push(dry, wet, delay, lfo, lfoGain);
     }
 
     if (s.delayMix > 0) {

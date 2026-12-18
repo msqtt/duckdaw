@@ -547,7 +547,7 @@ export function createRawOfflineEffect(
     case 'limiter': {
       const comp = create('createDynamicsCompressor');
       comp.threshold.value = initial('threshold', -1);
-      comp.knee.value = 30;
+      comp.knee.value = 0;
       comp.ratio.value = 20;
       comp.attack.value = 0.003;
       comp.release.value = 0.01;
