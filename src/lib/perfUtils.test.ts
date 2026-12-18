@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { midiToNoteName, noteNameToMidi } from './noteUtils';
-import { frameSubscriberCount, subscribeFrame } from './ticker';
+import { frameSubscriberCount, getFrameNumber, subscribeFrame } from './ticker';
 
 describe('note utilities', () => {
   it('parses note names to MIDI without Tone allocations', () => {
@@ -40,7 +40,9 @@ describe('shared frame ticker', () => {
     expect(scheduled).toBe(1);
     expect(frameSubscriberCount()).toBe(2);
 
+    const frameBefore = getFrameNumber();
     pending?.(0);
+    expect(getFrameNumber()).toBe(frameBefore + 1);
     expect(a).toHaveBeenCalledTimes(1);
     expect(b).toHaveBeenCalledTimes(1);
     expect(scheduled).toBe(2);

@@ -136,15 +136,24 @@ const reverb: EffectPlugin = {
     { key: 'preDelay', label: 'Pre-Delay', type: 'float', min: 0.001, max: 0.1, step: 0.001, default: 0.01, unit: 's', group: 'Reverb' },
     { key: 'wet', label: 'Mix', type: 'float', min: 0, max: 1, step: 0.01, default: 1, group: 'Reverb' },
   ],
-  create: (ctx) => {
+  create: (ctx, initialParams) => {
     if (ctx.isOffline) { const native = createOfflineEffect('reverb', ctx); if (native) return native; }
-    const node = new Tone.Reverb({ decay: 2, preDelay: 0.01, wet: 1 });
+    const initialDecay = initialParams ? num(initialParams.decay) : 2;
+    const initialPreDelay = initialParams ? num(initialParams.preDelay) : 0.01;
+    const initialWet = initialParams ? num(initialParams.wet) : 1;
+    const node = new Tone.Reverb({ decay: initialDecay, preDelay: initialPreDelay, wet: initialWet });
+    let currentDecay = initialDecay;
+    let currentPreDelay = initialPreDelay;
     return wrapEffect(node, {
       ready: node.ready,
       setParam: (key, value) => {
-        if (key === 'decay') node.decay = num(value);
-        else if (key === 'preDelay') node.preDelay = num(value);
-        else if (key === 'wet') node.wet.value = num(value);
+        if (key === 'decay') {
+          const next = num(value);
+          if (next !== currentDecay) { currentDecay = next; node.decay = next; }
+        } else if (key === 'preDelay') {
+          const next = num(value);
+          if (next !== currentPreDelay) { currentPreDelay = next; node.preDelay = next; }
+        } else if (key === 'wet') node.wet.value = num(value);
       },
     });
   },

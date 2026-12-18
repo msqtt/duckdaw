@@ -1,5 +1,3 @@
-import JSZip from 'jszip';
-
 export type GitHubStrategy = 'auto' | 'single' | 'folder';
 
 export interface GitHubSyncConfig {
@@ -299,6 +297,7 @@ interface PreparedEntry {
 }
 
 async function prepareFolderEntries(blob: Blob, progress?: GitHubProgress): Promise<PreparedEntry[]> {
+  const { default: JSZip } = await import('jszip');
   const zip = await JSZip.loadAsync(await blob.arrayBuffer());
   const manifestEntry = zip.file('manifest.json');
   const projectEntry = zip.file('project.json');
@@ -397,6 +396,7 @@ export async function downloadGitHubPackage(config: GitHubSyncConfig, progress?:
   }
   const manifestBytes = await fetchRawContent(config, `${path}manifest.json`, branch, progress?.signal);
   const manifest = JSON.parse(new TextDecoder().decode(manifestBytes));
+  const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
   zip.file('manifest.json', manifestBytes);
   const projectBytes = await fetchRawContent(config, `${path}project.json`, branch, progress?.signal);

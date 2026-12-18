@@ -76,6 +76,9 @@ export default defineConfig(({mode}) => {
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
+        // Replace standardized-audio-context with native Web Audio nodes; its
+        // cycle detection makes dense Tone.js graphs freeze during playback.
+        'standardized-audio-context': path.resolve(__dirname, 'src/lib/nativeWebAudio.ts'),
       },
     },
     server: {

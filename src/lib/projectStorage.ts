@@ -1,4 +1,4 @@
-import JSZip from 'jszip';
+import type JSZip from 'jszip';
 import * as idb from 'idb-keyval';
 import {
   dawStore,
@@ -432,6 +432,7 @@ export async function createDuckDawPackage(
 ): Promise<Blob> {
   const store = projectState ?? useDAWStore.getState();
   const projectName = name || store.projectName;
+  const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
 
   const projectId = store.projectId;
@@ -560,6 +561,7 @@ export async function createDuckDawPackage(
 
 export async function loadDuckDawPackage(file: File | Blob): Promise<ProjectPackage> {
   if (file.size > MAX_PACKAGE_BYTES) throw new Error('DuckDAW package exceeds the size limit');
+  const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
   const buffer = await file.arrayBuffer();
   const loadedZip = await zip.loadAsync(buffer);

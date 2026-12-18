@@ -2,9 +2,15 @@ type FrameCallback = () => void;
 
 const subscribers = new Set<FrameCallback>();
 let rafId: number | null = null;
+let frameNumber = 0;
+
+export function getFrameNumber() {
+  return frameNumber;
+}
 
 function tick() {
   rafId = null;
+  frameNumber += 1;
   for (const callback of [...subscribers]) {
     try {
       callback();

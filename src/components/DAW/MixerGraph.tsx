@@ -3,7 +3,7 @@ import { Maximize2, Minus, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useDAWStore, Track, Bus, MASTER_BUS_ID, beginGesture, commitGesture, cancelGesture, type AutomationTarget } from '../../store/dawStore';
 import { engine } from '../../lib/audioEngine';
-import { subscribeFrame } from '../../lib/ticker';
+import { subscribeFrame, getFrameNumber } from '../../lib/ticker';
 import { Dropdown } from '../ui/Dropdown';
 import { EffectRack } from './EffectRack';
 import { useAutomationMenu } from './AutomationMenu';
@@ -62,25 +62,48 @@ const sliderGesture = (label: string) => ({
 
 const clampZoom = (zoom: number) => Math.max(0.35, Math.min(1.8, zoom));
 
+let cachedMeterFrame = -1;
+const meterFrameCache = new Map<string, number>();
+
 function meterDb(kind: 'track' | 'bus' | 'master', id?: string): number {
+  const frame = getFrameNumber();
+  if (frame !== cachedMeterFrame) {
+    cachedMeterFrame = frame;
+    meterFrameCache.clear();
+  }
+  const cacheKey = `${kind}:${id ?? ''}`;
+  const cached = meterFrameCache.get(cacheKey);
+  if (cached !== undefined) return cached;
   let raw: number | number[] = -100;
   if (kind === 'track') raw = (engine.getMeter(id ?? '')?.getValue() ?? -100) as number | number[];
   else if (kind === 'bus') raw = (engine.mixer.getBusMeter(id ?? '')?.getValue() ?? -100) as number | number[];
   else raw = (engine.masterMeter?.getValue() ?? -100) as number | number[];
   const values = Array.isArray(raw) ? raw : [raw];
   const finite = values.filter((value): value is number => Number.isFinite(value));
-  return finite.length > 0 ? Math.max(...finite) : -100;
+  const result = finite.length > 0 ? Math.max(...finite) : -100;
+  meterFrameCache.set(cacheKey, result);
+  return result;
 }
 
 function NodeMeter({ kind, id, color }: { kind: 'track' | 'bus' | 'master'; id?: string; color: string }) {
   const barRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    const bar = barRef.current;
+    if (!bar) return;
+    let lastPercent = -1;
+    let lastActive = false;
     const update = () => {
       const db = meterDb(kind, id);
-      const percent = normalizeSignalDb(db) * 100;
-      if (!barRef.current) return;
-      barRef.current.style.width = `${percent}%`;
-      barRef.current.style.opacity = db > -55 ? '1' : '0.35';
+      const percent = Math.round(normalizeSignalDb(db) * 1000) / 10;
+      const active = db > -55;
+      if (percent !== lastPercent) {
+        lastPercent = percent;
+        bar.style.width = `${percent}%`;
+      }
+      if (active !== lastActive) {
+        lastActive = active;
+        bar.style.opacity = active ? '1' : '0.35';
+      }
     };
     update();
     return subscribeFrame(update);
@@ -111,16 +134,37 @@ function SignalEdge({
   const midpoint = useMemo(() => curveMidpoint(start, end), [start.x, start.y, end.x, end.y]);
 
   useEffect(() => {
+    const flow = flowRef.current;
+    const glow = glowRef.current;
+    if (!flow) return;
+    let lastFlowOpacity = -1;
+    let lastGlowOpacity = -1;
+    let lastDuration = -1;
+    let lastActive = false;
     const update = () => {
       const sourceDb = meterDb(edge.sourceKind, edge.sourceId);
       const edgeDb = edge.kind === 'send' ? sendSignalDb(sourceDb, edge.level) : sourceDb;
       const strength = normalizeSignalDb(edgeDb);
       const active = edgeDb > -55;
-      if (flowRef.current) {
-        flowRef.current.style.opacity = active ? String(0.35 + strength * 0.65) : '0';
-        flowRef.current.style.animationDuration = `${Math.max(0.28, 0.95 - strength * 0.6)}s`;
+      const flowOpacity = active ? Math.round((0.35 + strength * 0.65) * 100) / 100 : 0;
+      const glowOpacity = active ? Math.round((0.12 + strength * 0.3) * 100) / 100 : 0;
+      const duration = Math.round(Math.max(0.28, 0.95 - strength * 0.6) * 100) / 100;
+      if (flowOpacity !== lastFlowOpacity) {
+        lastFlowOpacity = flowOpacity;
+        flow.style.opacity = String(flowOpacity);
       }
-      if (glowRef.current) glowRef.current.style.opacity = active ? String(0.12 + strength * 0.3) : '0';
+      if (duration !== lastDuration) {
+        lastDuration = duration;
+        flow.style.animationDuration = `${duration}s`;
+      }
+      if (glow && glowOpacity !== lastGlowOpacity) {
+        lastGlowOpacity = glowOpacity;
+        glow.style.opacity = String(glowOpacity);
+      }
+      if (active !== lastActive) {
+        lastActive = active;
+        flow.style.animationPlayState = active ? 'running' : 'paused';
+      }
     };
     update();
     return subscribeFrame(update);
@@ -147,7 +191,7 @@ function SignalEdge({
         strokeLinecap="round"
         strokeDasharray="2.5 10"
         className="mixer-edge-flow"
-        style={{ opacity: 0, animation: 'mixer-edge-flow 0.7s linear infinite' }}
+        style={{ opacity: 0, animation: 'mixer-edge-flow 0.7s linear infinite', animationPlayState: 'paused' }}
       />
       <path
         d={path}
@@ -373,7 +417,7 @@ function NodeFrame({
       data-graph-node-id={nodeId}
       onClick={onSelect}
       onPointerDown={(event) => event.stopPropagation()}
-      className={`absolute z-10 rounded-xl border-2 bg-white/95 dark:bg-neutral-900/95 shadow-xl backdrop-blur-sm ${selected ? 'ring-2 ring-emerald-400' : ''}`}
+      className={`absolute z-10 rounded-xl border-2 bg-white dark:bg-neutral-900 shadow-xl ${selected ? 'ring-2 ring-emerald-400' : ''}`}
       style={{ left: position.x, top: position.y, width: GRAPH_NODE_WIDTH, borderColor: color }}
     >
       <div
@@ -802,10 +846,19 @@ export function MixerGraph() {
     const startX = event.clientX;
     const startY = event.clientY;
     const startView = { ...viewRef.current };
+    let raf = 0;
+    let latestEvent: PointerEvent | null = null;
+    const applyPan = () => {
+      raf = 0;
+      if (!latestEvent) return;
+      setView({ ...startView, x: startView.x + latestEvent.clientX - startX, y: startView.y + latestEvent.clientY - startY });
+    };
     const onMove = (moveEvent: PointerEvent) => {
-      setView({ ...startView, x: startView.x + moveEvent.clientX - startX, y: startView.y + moveEvent.clientY - startY });
+      latestEvent = moveEvent;
+      if (!raf) raf = requestAnimationFrame(applyPan);
     };
     const cleanup = () => {
+      if (raf) cancelAnimationFrame(raf);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', cleanup);
       window.removeEventListener('pointercancel', cleanup);
@@ -823,21 +876,29 @@ export function MixerGraph() {
     const startClient = { x: event.clientX, y: event.clientY };
     const startPos = resolvedPositions[nodeId] ?? { x: 0, y: 0 };
     const zoom = viewRef.current.zoom;
-    const onMove = (moveEvent: PointerEvent) => {
-      const next = {
-        x: startPos.x + (moveEvent.clientX - startClient.x) / zoom,
-        y: startPos.y + (moveEvent.clientY - startClient.y) / zoom,
-      };
-      const updated = { ...positionsRef.current, [nodeId]: next };
+    let raf = 0;
+    let nextPos = startPos;
+    const applyDrag = () => {
+      raf = 0;
+      const updated = { ...positionsRef.current, [nodeId]: nextPos };
       positionsRef.current = updated;
       setPositions(updated);
     };
+    const onMove = (moveEvent: PointerEvent) => {
+      nextPos = {
+        x: startPos.x + (moveEvent.clientX - startClient.x) / zoom,
+        y: startPos.y + (moveEvent.clientY - startClient.y) / zoom,
+      };
+      if (!raf) raf = requestAnimationFrame(applyDrag);
+    };
     const cleanup = () => {
+      if (raf) cancelAnimationFrame(raf);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
     };
     const onUp = () => {
+      if (raf) { cancelAnimationFrame(raf); applyDrag(); }
       saveGraphLayout(positionsRef.current);
       cleanup();
     };
@@ -855,14 +916,22 @@ export function MixerGraph() {
     setSelectedEdgeId(null);
     setPending({ sourceNodeId: nodeId, sourcePort: port, from, to: from, color });
 
+    let raf = 0;
+    let latestTo: GraphPoint = from;
+    const applyPending = () => {
+      raf = 0;
+      const nextTo = latestTo;
+      setPending(prev => (prev ? { ...prev, to: nextTo } : prev));
+    };
     const onMove = (moveEvent: PointerEvent) => {
-      const to = {
+      latestTo = {
         x: from.x + (moveEvent.clientX - startClient.x) / zoom,
         y: from.y + (moveEvent.clientY - startClient.y) / zoom,
       };
-      setPending(prev => (prev ? { ...prev, to } : prev));
+      if (!raf) raf = requestAnimationFrame(applyPending);
     };
     const cleanup = () => {
+      if (raf) cancelAnimationFrame(raf);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);

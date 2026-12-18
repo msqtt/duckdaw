@@ -41,23 +41,53 @@ function useStereoMeter(
     let holdTimeL = 0;
     let holdTimeR = 0;
     let clipUntil = 0;
+    let lastPercentL = -1;
+    let lastPercentR = -1;
+    let lastHoldL = -1;
+    let lastHoldR = -1;
+    let lastClipVisible = false;
+    let lastReadout = '';
     const update = () => {
       const raw = getValue();
       const values = Array.isArray(raw) ? raw : [raw, raw];
       const now = performance.now();
       const dbs = [values[0] ?? -100, values[1] ?? -100].map(v => (Number.isFinite(v) ? v : -100));
-      if (bars.left.current) bars.left.current.style.height = `${meterPercent(dbs[0])}%`;
-      if (bars.right.current) bars.right.current.style.height = `${meterPercent(dbs[1])}%`;
+      const percentL = Math.round(meterPercent(dbs[0]) * 10) / 10;
+      const percentR = Math.round(meterPercent(dbs[1]) * 10) / 10;
+      if (percentL !== lastPercentL) {
+        lastPercentL = percentL;
+        if (bars.left.current) bars.left.current.style.height = `${percentL}%`;
+      }
+      if (percentR !== lastPercentR) {
+        lastPercentR = percentR;
+        if (bars.right.current) bars.right.current.style.height = `${percentR}%`;
+      }
       if (dbs[0] >= holdL) { holdL = dbs[0]; holdTimeL = now; }
       else if (now - holdTimeL > 900) { holdL = Math.max(-100, holdL - 0.8); holdTimeL = now; }
       if (dbs[1] >= holdR) { holdR = dbs[1]; holdTimeR = now; }
       else if (now - holdTimeR > 900) { holdR = Math.max(-100, holdR - 0.8); holdTimeR = now; }
-      if (holds.left.current) holds.left.current.style.bottom = `${meterPercent(holdL)}%`;
-      if (holds.right.current) holds.right.current.style.bottom = `${meterPercent(holdR)}%`;
+      const holdPercentL = Math.round(meterPercent(holdL) * 10) / 10;
+      const holdPercentR = Math.round(meterPercent(holdR) * 10) / 10;
+      if (holdPercentL !== lastHoldL) {
+        lastHoldL = holdPercentL;
+        if (holds.left.current) holds.left.current.style.bottom = `${holdPercentL}%`;
+      }
+      if (holdPercentR !== lastHoldR) {
+        lastHoldR = holdPercentR;
+        if (holds.right.current) holds.right.current.style.bottom = `${holdPercentR}%`;
+      }
       const peak = Math.max(dbs[0], dbs[1]);
       if (peak > -0.3) clipUntil = now + 1500;
-      if (clipRef.current) clipRef.current.style.opacity = now < clipUntil ? '1' : '0.25';
-      if (readoutRef.current) readoutRef.current.textContent = formatDb(peak);
+      const clipVisible = now < clipUntil;
+      if (clipVisible !== lastClipVisible) {
+        lastClipVisible = clipVisible;
+        if (clipRef.current) clipRef.current.style.opacity = clipVisible ? '1' : '0.25';
+      }
+      const readout = formatDb(peak);
+      if (readout !== lastReadout) {
+        lastReadout = readout;
+        if (readoutRef.current) readoutRef.current.textContent = readout;
+      }
     };
     update();
     return subscribeFrame(update);

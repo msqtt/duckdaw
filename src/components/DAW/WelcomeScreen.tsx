@@ -24,8 +24,9 @@ import {
   buildStarterProject,
   type StarterTemplateId,
 } from '../../lib/starterTemplates';
+import { WELCOME_SEEN_KEY } from '../../lib/welcomeFlag';
 
-export const WELCOME_SEEN_KEY = 'duckdaw_welcome_seen_v1';
+export { WELCOME_SEEN_KEY };
 
 export function WelcomeScreen({ onClose }: { onClose: () => void }) {
   const titleId = React.useId();

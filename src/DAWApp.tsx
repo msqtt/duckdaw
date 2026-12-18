@@ -3,19 +3,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import * as Tone from 'tone';
 import { TopBar } from './components/DAW/TopBar';
 import { ArrangeView } from './components/DAW/ArrangeView';
-import { PianoRoll } from './components/DAW/PianoRoll';
-import { Mixer } from './components/DAW/Mixer';
-import { ExportModal } from './components/DAW/ExportModal';
-import { MidiImportModal, type MidiImportFileEntry } from './components/DAW/MidiImportModal';
 import { ConfirmModal } from './components/ui/ConfirmModal';
 import { ConfirmHost } from './components/ui/ConfirmHost';
-import { ShortcutOverlay } from './components/ui/ShortcutOverlay';
-import { CommandPalette } from './components/ui/CommandPalette';
-import { WelcomeScreen, WELCOME_SEEN_KEY } from './components/DAW/WelcomeScreen';
+import { WELCOME_SEEN_KEY } from './lib/welcomeFlag';
+
+const PianoRoll = lazy(() => import('./components/DAW/PianoRoll').then(module => ({ default: module.PianoRoll })));
+const Mixer = lazy(() => import('./components/DAW/Mixer').then(module => ({ default: module.Mixer })));
+const ExportModal = lazy(() => import('./components/DAW/ExportModal').then(module => ({ default: module.ExportModal })));
+const MidiImportModal = lazy(() => import('./components/DAW/MidiImportModal').then(module => ({ default: module.MidiImportModal })));
+const ShortcutOverlay = lazy(() => import('./components/ui/ShortcutOverlay').then(module => ({ default: module.ShortcutOverlay })));
+const CommandPalette = lazy(() => import('./components/ui/CommandPalette').then(module => ({ default: module.CommandPalette })));
+const WelcomeScreen = lazy(() => import('./components/DAW/WelcomeScreen').then(module => ({ default: module.WelcomeScreen })));
+import type { MidiImportFileEntry } from './components/DAW/MidiImportModal';
 import { loadProjectView, loadWorkspacePrefs, prefsFromState, saveProjectView, saveWorkspacePrefs, type WorkspacePrefs } from './lib/workspacePrefs';
 import { installGlobalShortcuts } from './commands/registry';
 import { setUiHandlers } from './commands/viewBridge';
@@ -68,6 +71,7 @@ async function runCountIn(
 
 export default function DAWApp() {
   const bottomPanel = useDAWStore(state => state.bottomPanel);
+  const exportModalOpen = useDAWStore(state => state.exportModalOpen);
   const isRecording = useDAWStore(state => state.isRecording);
   const isMicRecording = useDAWStore(state => state.isMicRecording);
   const [recoveryAvailable, setRecoveryAvailable] = useState(false);
@@ -507,16 +511,32 @@ export default function DAWApp() {
       <TopBar />
       <div className="flex flex-col flex-1 overflow-hidden relative">
         <ArrangeView />
-        {bottomPanel === 'piano-roll' && <PianoRoll />}
-        {bottomPanel === 'mixer' && <Mixer />}
+        {bottomPanel === 'piano-roll' && (
+          <Suspense fallback={<div className="flex-1 grid place-items-center text-xs text-neutral-500">Loading piano roll…</div>}>
+            <PianoRoll />
+          </Suspense>
+        )}
+        {bottomPanel === 'mixer' && (
+          <Suspense fallback={<div className="flex-1 grid place-items-center text-xs text-neutral-500">Loading mixer…</div>}>
+            <Mixer />
+          </Suspense>
+        )}
       </div>
-      <ExportModal />
-      <MidiImportModal
-        isOpen={midiImportFiles.length > 0}
-        files={midiImportFiles}
-        initialStartBeat={midiImportStartBeat}
-        onClose={() => setMidiImportFiles([])}
-      />
+      {exportModalOpen && (
+        <Suspense fallback={null}>
+          <ExportModal />
+        </Suspense>
+      )}
+      {midiImportFiles.length > 0 && (
+        <Suspense fallback={null}>
+          <MidiImportModal
+            isOpen
+            files={midiImportFiles}
+            initialStartBeat={midiImportStartBeat}
+            onClose={() => setMidiImportFiles([])}
+          />
+        </Suspense>
+      )}
       <ConfirmModal
         isOpen={recoveryAvailable}
         onClose={() => setRecoveryAvailable(false)}
@@ -549,15 +569,25 @@ export default function DAWApp() {
         }}
       />
       <ConfirmHost />
-      <ShortcutOverlay isOpen={showShortcuts} onClose={() => setShowShortcuts(false)} />
-      <CommandPalette isOpen={showPalette} onClose={() => setShowPalette(false)} />
+      {showShortcuts && (
+        <Suspense fallback={null}>
+          <ShortcutOverlay isOpen onClose={() => setShowShortcuts(false)} />
+        </Suspense>
+      )}
+      {showPalette && (
+        <Suspense fallback={null}>
+          <CommandPalette isOpen onClose={() => setShowPalette(false)} />
+        </Suspense>
+      )}
       {showWelcome && (
-        <WelcomeScreen
-          onClose={() => {
-            try { localStorage.setItem(WELCOME_SEEN_KEY, '1'); } catch { /* ignore */ }
-            setShowWelcome(false);
-          }}
-        />
+        <Suspense fallback={null}>
+          <WelcomeScreen
+            onClose={() => {
+              try { localStorage.setItem(WELCOME_SEEN_KEY, '1'); } catch { /* ignore */ }
+              setShowWelcome(false);
+            }}
+          />
+        </Suspense>
       )}
       <Toaster position="bottom-right" toastOptions={{ className: 'dark:bg-neutral-800 dark:text-neutral-100', style: { borderRadius: '8px', background: '#333', color: '#fff' } }} />
     </div>

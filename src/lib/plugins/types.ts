@@ -90,5 +90,7 @@ export interface EffectPlugin {
   category: string;
   version: number;
   params: ParamSpec[];
-  create(ctx: PluginContext): EffectInstance;
+  // Initial params are passed so factories can build nodes once with the final
+  // values instead of triggering expensive setups with defaults then changing.
+  create(ctx: PluginContext, initialParams?: ParamValues): EffectInstance;
 }

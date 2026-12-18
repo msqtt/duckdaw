@@ -87,6 +87,7 @@ vi.mock('tone', () => {
 
 import { MixerGraph } from './mixGraph';
 import './plugins/builtins';
+import { getEffectPlugin } from './plugins/registry';
 import { createDefaultBuses } from '../store/dawStore';
 import type { Bus, Track } from '../store/dawStore';
 import * as Tone from 'tone';
@@ -283,5 +284,61 @@ describe('MixerGraph automation scheduling', () => {
     expect(() => graph.applyAutomationTarget(target, 0.7, 0.1, 0.1)).not.toThrow();
 
     expect(events.map(event => Number(event.time.toFixed(3)))).toEqual([0, 0.005, 0.005, 0.105, 0.105, 0.205]);
+  });
+});
+
+describe('MixerGraph runtime performance', () => {
+  it('toggles insert bypass without rebuilding the effect node', () => {
+    const graph = new MixerGraph(Tone.Destination as any, ctx);
+    const fx = (bypass: boolean) => [{ id: 'fx', pluginId: 'distortion', params: { drive: 0.5 }, bypass }];
+    graph.sync({ tracks: [track({ insertEffects: fx(false) })], buses: [], masterInserts: [] });
+    const instancesBefore = [...rec.nodes.values()].filter(node => node.__kind === 'Distortion').length;
+    graph.sync({ tracks: [track({ insertEffects: fx(true) })], buses: [], masterInserts: [] });
+    graph.sync({ tracks: [track({ insertEffects: fx(false) })], buses: [], masterInserts: [] });
+    expect([...rec.nodes.values()].filter(node => node.__kind === 'Distortion')).toHaveLength(instancesBefore);
+  });
+
+  it('skips unchanged effect parameters when syncing the same state', () => {
+    const plugin = getEffectPlugin('eq3')!;
+    const originalCreate = plugin.create;
+    const initialSetParam = vi.fn();
+    let calls = 0;
+    const spy = vi.spyOn(plugin, 'create').mockImplementation((pluginCtx, initialParams) => {
+      const instance = originalCreate(pluginCtx, initialParams);
+      const originalSetParam = instance.setParam;
+      instance.setParam = (key, value) => {
+        if (calls > 0) initialSetParam(key, value);
+        originalSetParam(key, value);
+      };
+      calls++;
+      return instance;
+    });
+    try {
+      const graph = new MixerGraph(Tone.Destination as any, ctx);
+      const fx = [{ id: 'fx', pluginId: 'eq3', params: { low: 2, mid: 0, high: 0, lowFrequency: 250, highFrequency: 2500 }, bypass: false }];
+      graph.sync({ tracks: [track({ insertEffects: fx })], buses: [], masterInserts: [] });
+      initialSetParam.mockClear();
+      graph.sync({ tracks: [track({ insertEffects: fx })], buses: [], masterInserts: [] });
+      expect(initialSetParam).not.toHaveBeenCalled();
+      graph.sync({ tracks: [track({ insertEffects: [{ ...fx[0], params: { ...fx[0].params, low: 4 } }] })], buses: [], masterInserts: [] });
+      expect(initialSetParam).toHaveBeenCalledTimes(1);
+      expect(initialSetParam).toHaveBeenCalledWith('low', 4);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('reuses the send gain tap when only the send level changes', () => {
+    const graph = new MixerGraph(Tone.Destination as any, ctx);
+    const buses = createDefaultBuses();
+    const sends = (level: number) => [{ id: 'send-1', busId: 'bus-reverb', level, preFader: false }];
+    graph.sync({ tracks: [track({ sends: sends(0.2) } as any)], buses, masterInserts: [] });
+    const strip = (graph as any).tracks.get('t1');
+    const tapBefore = strip.sends.get('send-1');
+    const gainCount = [...rec.nodes.values()].filter(node => node.__kind === 'Gain').length;
+    graph.sync({ tracks: [track({ sends: sends(0.8) } as any)], buses, masterInserts: [] });
+    expect(strip.sends.get('send-1')).toBe(tapBefore);
+    expect(tapBefore.gain.gain.value).toBe(0.8);
+    expect([...rec.nodes.values()].filter(node => node.__kind === 'Gain')).toHaveLength(gainCount);
   });
 });

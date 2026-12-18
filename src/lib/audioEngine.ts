@@ -22,6 +22,7 @@ class AudioEngine {
   clipTransportKey: string;
   instrumentMap: Map<string, string>;
   instrumentParamsMap: Map<string, Record<string, ParamValue>>;
+  instrumentEnvMap: Map<string, string>;
   mixer: MixerGraph;
   metronome: Tone.MembraneSynth | null = null;
   cuteSynth: Tone.Synth | null = null;
@@ -46,6 +47,7 @@ class AudioEngine {
     this.clipTransportKey = '';
     this.instrumentMap = new Map();
     this.instrumentParamsMap = new Map();
+    this.instrumentEnvMap = new Map();
     this.micRecorder = new MicRecorder();
     this.timeSignature = [4, 4];
 
@@ -273,6 +275,7 @@ class AudioEngine {
       this.synths.delete(trackId);
       this.instrumentMap.delete(trackId);
       this.instrumentParamsMap.delete(trackId);
+      this.instrumentEnvMap.delete(trackId);
     }
 
     tracks.forEach(track => {
@@ -280,6 +283,7 @@ class AudioEngine {
       try {
         const instrumentId = track.instrument ?? 'synth';
         const nextParams = track.instrumentParams ?? {};
+        const nextEnvSig = JSON.stringify(track.env ?? null);
         const existing = this.synths.get(track.id);
 
         if (existing && this.instrumentMap.get(track.id) === instrumentId) {
@@ -300,9 +304,10 @@ class AudioEngine {
                 break;
               }
             }
-            if (applied && track.env) {
+            if (applied && track.env && this.instrumentEnvMap.get(track.id) !== nextEnvSig) {
               try {
                 existing.setEnvelope?.(track.env);
+                this.instrumentEnvMap.set(track.id, nextEnvSig);
               } catch (error) {
                 console.warn(`Envelope update failed for ${instrumentId}; rebuilding voice`, error);
                 applied = false;
@@ -315,10 +320,12 @@ class AudioEngine {
           }
           this.synths.delete(track.id);
           this.instrumentParamsMap.delete(track.id);
+          this.instrumentEnvMap.delete(track.id);
           existing.dispose();
         } else if (existing) {
           this.synths.delete(track.id);
           this.instrumentParamsMap.delete(track.id);
+          this.instrumentEnvMap.delete(track.id);
           existing.dispose();
         }
 
@@ -330,7 +337,10 @@ class AudioEngine {
           this.synths.set(track.id, synth);
           this.instrumentMap.set(track.id, instrumentId);
           this.instrumentParamsMap.set(track.id, { ...nextParams });
-          if (track.env) synth.setEnvelope?.(track.env);
+          if (track.env) {
+            synth.setEnvelope?.(track.env);
+            this.instrumentEnvMap.set(track.id, nextEnvSig);
+          }
         }
       } catch (error) {
         console.warn(`Failed to sync instrument for track ${track.id}`, error);

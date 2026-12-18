@@ -37,7 +37,7 @@ interface InsertChain {
 }
 
 const structureSignature = (fx: EffectInstanceData[]) =>
-  JSON.stringify(fx.map(effect => [effect.id, effect.pluginId, effect.bypass]));
+  JSON.stringify(fx.map(effect => [effect.id, effect.pluginId]));
 
 const supportsNativeOfflineMixer = (state: MixerState) => {
   const allEffects = [
@@ -54,19 +54,21 @@ export function buildInsertChain(fx: EffectInstanceData[], ctx: PluginContext): 
   const input = new Tone.Gain(1);
   const output = new Tone.Gain(1);
   const instances = new Map<string, EffectInstance>();
+  const appliedParams = new Map<string, Record<string, unknown>>();
   const readies: Promise<void>[] = [];
   let cursor: Tone.ToneAudioNode = input;
 
   for (const effect of fx) {
     const plugin = getEffectPlugin(effect.pluginId);
     if (!plugin) continue;
-    const instance = plugin.create(ctx);
     const resolved = resolveParams(plugin.params, effect.params);
+    const instance = plugin.create(ctx, resolved);
     for (const [key, value] of Object.entries(resolved)) instance.setParam(key, value);
     instance.setBypass(effect.bypass);
     cursor.connect(instance.input as Tone.ToneAudioNode);
     cursor = instance.output as Tone.ToneAudioNode;
     instances.set(effect.id, instance);
+    appliedParams.set(effect.id, { ...resolved });
     if (instance.ready) readies.push(instance.ready);
   }
   cursor.connect(output);
@@ -85,7 +87,12 @@ export function buildInsertChain(fx: EffectInstanceData[], ctx: PluginContext): 
         const plugin = getEffectPlugin(effect.pluginId);
         if (!instance || !plugin) continue;
         const resolved = resolveParams(plugin.params, effect.params);
-        for (const [key, value] of Object.entries(resolved)) instance.setParam(key, value);
+        const previous = appliedParams.get(effect.id);
+        for (const [key, value] of Object.entries(resolved)) {
+          if (previous && previous[key] === value) continue;
+          instance.setParam(key, value);
+        }
+        appliedParams.set(effect.id, { ...resolved });
         instance.setBypass(effect.bypass);
       }
     },
@@ -262,10 +269,12 @@ export class MixerGraph {
   }
 
   private wireOutput(strip: TrackStrip | BusStrip, outputId: string) {
-    if (strip.outputId === outputId) return;
     const target = this.inputOf(outputId);
+    if (strip.outputId === outputId && strip.outputNode === target && !strip.outputNode.disposed) return;
     const tap = this.outputTap(strip);
-    if (strip.outputNode && !strip.outputNode.disposed) tap.disconnect(strip.outputNode);
+    if (strip.outputNode && !strip.outputNode.disposed) {
+      try { tap.disconnect(strip.outputNode); } catch { /* already disconnected */ }
+    }
     tap.connect(target);
     strip.outputId = outputId;
     strip.outputNode = target;
@@ -285,22 +294,28 @@ export class MixerGraph {
     if ((track.reverb ?? 0) > 0 && this.buses.has('bus-reverb')) legacy.push({ id: '__reverb', busId: 'bus-reverb', level: track.reverb ?? 0, preFader: false });
     if ((track.delay ?? 0) > 0 && this.buses.has('bus-delay')) legacy.push({ id: '__delay', busId: 'bus-delay', level: track.delay ?? 0, preFader: false });
     const sends = [...(track.sends ?? []), ...legacy];
-    const sig = JSON.stringify(sends.map(send => [send.id, send.busId, send.level, send.preFader])) + `|${audible}`;
-    if (strip.sendSig === sig) return;
-    this.clearSends(strip);
-    for (const send of sends) {
-      if (!this.buses.has(send.busId)) continue;
-      const gain = new Tone.Gain(1);
-      const source: Tone.OutputNode = send.preFader ? strip.input : strip.channel;
-      const target = this.inputOf(send.busId);
-      // Pre-fader taps bypass the channel, so gate them by audibility ourselves;
-      // post-fader taps inherit the channel's mute/solo/fader.
-      gain.gain.value = send.preFader ? (audible ? send.level : 0) : send.level;
-      source.connect(gain);
-      gain.connect(target);
-      strip.sends.set(send.id, { gain, source, target, pre: send.preFader, busId: send.busId });
+    const topologySig = JSON.stringify(sends.map(send => [send.id, send.busId, send.preFader, this.buses.has(send.busId)]));
+    if (strip.sendSig !== topologySig) {
+      this.clearSends(strip);
+      for (const send of sends) {
+        if (!this.buses.has(send.busId)) continue;
+        const gain = new Tone.Gain(0);
+        const source: Tone.OutputNode = send.preFader ? strip.input : strip.channel;
+        const target = this.inputOf(send.busId);
+        source.connect(gain);
+        gain.connect(target);
+        strip.sends.set(send.id, { gain, source, target, pre: send.preFader, busId: send.busId });
+      }
+      strip.sendSig = topologySig;
     }
-    strip.sendSig = sig;
+    for (const send of sends) {
+      const tap = strip.sends.get(send.id);
+      if (!tap) continue;
+      // Only the send gain changes on level edits; reuse the existing tap so
+      // dragging a send fader does not tear down and reconnect audio nodes.
+      const nextGain = send.preFader ? (audible ? send.level : 0) : send.level;
+      if (tap.gain.gain.value !== nextGain) tap.gain.gain.value = nextGain;
+    }
   }
 
   sync(state: MixerState) {
@@ -355,16 +370,18 @@ export class MixerGraph {
       const strip = this.buses.get(bus.id)!;
       const mix = createBusMixSettings(bus);
       const audible = audibility.get(bus.id) ?? true;
-      strip.channel.volume.value = audible ? mix.volumeDb : -Infinity;
-      strip.channel.pan.value = mix.pan;
+      const nextVolume = audible ? mix.volumeDb : -Infinity;
+      if (strip.channel.volume.value !== nextVolume) strip.channel.volume.value = nextVolume;
+      if (strip.channel.pan.value !== mix.pan) strip.channel.pan.value = mix.pan;
       this.wireOutput(strip, routing.get(bus.id) ?? MASTER_BUS_ID);
     }
     for (const track of tracks) {
       const strip = this.tracks.get(track.id)!;
       const mix = createTrackMixSettings(track);
       const audible = audibility.get(track.id) ?? true;
-      strip.channel.volume.value = audible ? mix.volumeDb : -Infinity;
-      strip.channel.pan.value = mix.pan;
+      const nextVolume = audible ? mix.volumeDb : -Infinity;
+      if (strip.channel.volume.value !== nextVolume) strip.channel.volume.value = nextVolume;
+      if (strip.channel.pan.value !== mix.pan) strip.channel.pan.value = mix.pan;
       this.wireOutput(strip, routing.get(track.id) ?? MASTER_BUS_ID);
       this.reconcileSends(track, strip, audible);
     }

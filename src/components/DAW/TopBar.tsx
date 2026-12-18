@@ -1,14 +1,14 @@
-import React, { useState, useEffect } from 'react';
+import React, { lazy, Suspense, useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import * as Tone from 'tone';
 import { Play, Square, Circle, Settings2, Download, Mic, Music, LayoutGrid, Sliders, Undo2, Redo2, Repeat, Bell, ChevronDown, Crosshair, MoreHorizontal, Check } from 'lucide-react';
-import { motion, AnimatePresence } from 'motion/react';
 import { useDAWStore, useTemporalStore, beginGesture, commitGesture, getUndoLabel, getRedoLabel } from '../../store/dawStore';
 import { engine } from '../../lib/audioEngine';
-import { SettingsModal } from './SettingsModal';
-import { RecordSettingsModal } from './RecordSettingsModal';
-import { TimingPanel } from './TimingPanel';
-import { ProjectSettingsModal } from './ProjectSettingsModal';
+
+const SettingsModal = lazy(() => import('./SettingsModal').then(module => ({ default: module.SettingsModal })));
+const RecordSettingsModal = lazy(() => import('./RecordSettingsModal').then(module => ({ default: module.RecordSettingsModal })));
+const TimingPanel = lazy(() => import('./TimingPanel').then(module => ({ default: module.TimingPanel })));
+const ProjectSettingsModal = lazy(() => import('./ProjectSettingsModal').then(module => ({ default: module.ProjectSettingsModal })));
 import { ConfirmModal } from '../ui/ConfirmModal';
 import { PromptModal } from '../ui/PromptModal';
 import { Dropdown } from '../ui/Dropdown';
@@ -542,13 +542,8 @@ export function TopBar() {
             >
               <Bell size={18} />
             </button>
-            <AnimatePresence>
-              {showMetronomeMenu && (
-                <motion.div
-                  initial={{ opacity: 0, y: 5, scale: 0.95 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: 5, scale: 0.95 }}
-                  transition={{ duration: 0.15, ease: "easeOut" }}
+            {showMetronomeMenu && (
+                <div
                   className="absolute z-50 top-full mt-2 right-0 w-64 bg-white dark:bg-neutral-800 rounded-lg shadow-xl ring-1 ring-black/5 dark:ring-white/10 p-3 space-y-3 cursor-default"
                   onClick={(e) => e.stopPropagation()}
                 >
@@ -596,9 +591,8 @@ export function TopBar() {
                       className="w-full h-1 bg-neutral-200 dark:bg-neutral-700 rounded-lg appearance-none cursor-pointer accent-emerald-500 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:h-2.5 [&::-webkit-slider-thumb]:w-2.5 [&::-webkit-slider-thumb]:bg-emerald-500 [&::-webkit-slider-thumb]:rounded-full [&::-moz-range-thumb]:appearance-none [&::-moz-range-thumb]:h-2.5 [&::-moz-range-thumb]:w-2.5 [&::-moz-range-thumb]:bg-emerald-500 [&::-moz-range-thumb]:rounded-full"
                     />
                   </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
+                </div>
+            )}
           </div>
         </div>
 
@@ -959,10 +953,26 @@ export function TopBar() {
         </div>,
         document.body
       )}
-      {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
-      <RecordSettingsModal isOpen={showRecordSettings} onClose={() => setShowRecordSettings(false)} />
-      <TimingPanel isOpen={showTimingPanel} onClose={() => setShowTimingPanel(false)} />
-      <ProjectSettingsModal isOpen={showProjectSettings} onClose={() => setShowProjectSettings(false)} />
+      {showSettings && (
+        <Suspense fallback={null}>
+          <SettingsModal onClose={() => setShowSettings(false)} />
+        </Suspense>
+      )}
+      {showRecordSettings && (
+        <Suspense fallback={null}>
+          <RecordSettingsModal isOpen onClose={() => setShowRecordSettings(false)} />
+        </Suspense>
+      )}
+      {showTimingPanel && (
+        <Suspense fallback={null}>
+          <TimingPanel isOpen onClose={() => setShowTimingPanel(false)} />
+        </Suspense>
+      )}
+      {showProjectSettings && (
+        <Suspense fallback={null}>
+          <ProjectSettingsModal isOpen onClose={() => setShowProjectSettings(false)} />
+        </Suspense>
+      )}
       <ConfirmModal
         isOpen={confirmDeleteArrangement}
         onClose={() => setConfirmDeleteArrangement(false)}

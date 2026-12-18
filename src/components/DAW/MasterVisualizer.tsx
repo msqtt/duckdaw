@@ -7,12 +7,15 @@ export function MasterVisualizer() {
     const [mode, setMode] = useState<'waveform' | 'fft'>('waveform');
 
     useEffect(() => {
+        const canvas = canvasRef.current;
+        const host = canvas?.parentElement;
+        if (!canvas || !host) return;
         const analyser = new Tone.Analyser(mode, 128);
         Tone.getDestination().connect(analyser);
+        let unsubscribe: (() => void) | null = null;
 
         const draw = () => {
-            const canvas = canvasRef.current;
-            if (!canvas) return;
+            if (!canvasRef.current) return;
             const ctx = canvas.getContext('2d');
             if (!ctx) return;
 
@@ -40,9 +43,7 @@ export function MasterVisualizer() {
                 const barWidth = canvas.width / values.length;
                 for (let i = 0; i < values.length; i++) {
                     const x = i * barWidth;
-                    // value is in decibels from -100 to 0 usually
                     const db = values[i] as number;
-                    // map -100 to 0 -> 0 to 1
                     const normalized = Math.max(0, (db + 100) / 100);
                     const h = normalized * canvas.height;
                     ctx.fillRect(x, canvas.height - h, barWidth - 1, h);
@@ -50,11 +51,29 @@ export function MasterVisualizer() {
             }
         };
 
-        draw();
-        const unsubscribe = subscribeFrame(draw);
+        const start = () => {
+            if (unsubscribe) return;
+            draw();
+            unsubscribe = subscribeFrame(draw);
+        };
+        const stop = () => {
+            unsubscribe?.();
+            unsubscribe = null;
+        };
+
+        const observer = typeof IntersectionObserver !== 'undefined'
+            ? new IntersectionObserver(entries => {
+                if (entries.some(entry => entry.isIntersecting)) start();
+                else stop();
+            })
+            : null;
+        if (observer) observer.observe(host);
+        else start();
 
         return () => {
-            unsubscribe();
+            observer?.disconnect();
+            stop();
+            Tone.getDestination().disconnect(analyser);
             analyser.dispose();
         };
     }, [mode]);
