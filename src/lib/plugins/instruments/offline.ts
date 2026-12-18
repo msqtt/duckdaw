@@ -394,7 +394,23 @@ export class NativeVoice {
     }
   }
 
-  triggerOneShot(midi: number, start: number, duration: number, velocity: number): number {
+  private fadeOutBefore(start: number) {
+    const fade = Math.min(0.005, start);
+    if (fade <= 0) return;
+    const fadeStart = start - fade;
+    const fadeEnd = start - Math.min(0.0001, fade * 0.25);
+    try {
+      if (typeof this.ampGain.gain.cancelAndHoldAtTime === 'function') {
+        this.ampGain.gain.cancelAndHoldAtTime(fadeStart);
+      } else {
+        this.ampGain.gain.cancelScheduledValues?.(fadeStart);
+      }
+    } catch { /* noop */ }
+    this.ampGain.gain.linearRampToValueAtTime(0, fadeEnd);
+  }
+
+  triggerOneShot(midi: number, start: number, duration: number, velocity: number, steal = false): number {
+    if (steal) this.fadeOutBefore(start);
     this.held = false;
     this.scheduleFrequencies(midi, start);
     const ampEnv = this.config.ampEnv;
@@ -410,7 +426,8 @@ export class NativeVoice {
     return end;
   }
 
-  triggerHeldOn(midi: number, start: number, velocity: number) {
+  triggerHeldOn(midi: number, start: number, velocity: number, steal = false) {
+    if (steal) this.fadeOutBefore(start);
     this.held = true;
     this.heldStart = start;
     this.heldVelocity = velocity;
@@ -564,9 +581,8 @@ export class BaseOfflineSynth implements InstrumentInstance {
     return new NativeVoice(this.config, this.voiceBus);
   }
 
-  protected allocateOneShot(start: number, end: number): VoiceState {
+  protected allocateOneShot(start: number, end: number): { state: VoiceState; steal: boolean } {
     let state = this.states.find(candidate => !candidate.held && candidate.busyUntil <= start);
-    if (!state) state = this.states.find(candidate => !candidate.held && candidate.busyUntil <= end);
     if (!state && this.states.length < this.maxVoices) {
       state = { voice: this.createVoice(), busyUntil: 0, held: false, note: null, serial: 0, velocity: 0.8 };
       this.states.push(state);
@@ -574,48 +590,50 @@ export class BaseOfflineSynth implements InstrumentInstance {
     if (!state) {
       state = this.states.reduce((oldest, candidate) => candidate.busyUntil < oldest.busyUntil ? candidate : oldest, this.states[0]);
     }
+    const steal = state.serial > 0 && state.busyUntil > start + 1e-6;
     state.busyUntil = Math.max(state.busyUntil, end);
     state.serial = ++this.serial;
-    return state;
+    return { state, steal };
   }
 
-  protected allocateHeld(note: string, start: number): VoiceState {
+  protected allocateHeld(note: string, start: number): { state: VoiceState; steal: boolean } {
     const existing = this.heldStates.get(note);
-    if (existing) return existing;
+    if (existing) return { state: existing, steal: false };
     let state = this.states.find(candidate => !candidate.held && candidate.busyUntil <= start);
-    if (!state) state = this.states.find(candidate => !candidate.held);
     if (!state && this.states.length < this.maxVoices) {
       state = { voice: this.createVoice(), busyUntil: 0, held: false, note: null, serial: 0, velocity: 0.8 };
       this.states.push(state);
     }
     if (!state) {
-      state = this.states.reduce((oldest, candidate) => candidate.busyUntil < oldest.busyUntil ? candidate : oldest, this.states[0]);
+      state = this.states.find(candidate => !candidate.held)
+        ?? this.states.reduce((oldest, candidate) => candidate.busyUntil < oldest.busyUntil ? candidate : oldest, this.states[0]);
       if (state.note) this.heldStates.delete(state.note);
     }
+    const steal = state.serial > 0 && state.busyUntil > start + 1e-6;
     state.held = true;
     state.note = note;
     state.busyUntil = start;
     state.serial = ++this.serial;
     this.heldStates.set(note, state);
-    return state;
+    return { state, steal };
   }
 
   triggerAttackRelease(note: string, duration: number | string, time?: number, velocity = 0.8) {
     const start = Math.max(0, time ?? 0);
     const seconds = durationSeconds(duration, this.bpm);
     const endGuess = start + seconds + this.config.ampEnv.release + 0.02;
-    const state = this.allocateOneShot(start, endGuess);
+    const { state, steal } = this.allocateOneShot(start, endGuess);
     state.held = false;
     state.note = null;
-    const end = state.voice.triggerOneShot(noteToMidi(note), start, seconds, velocity);
+    const end = state.voice.triggerOneShot(noteToMidi(note), start, seconds, velocity, steal);
     state.busyUntil = Math.max(state.busyUntil, end);
   }
 
   triggerAttack(note: string, time?: number, velocity = 0.8) {
     const start = Math.max(0, time ?? 0);
-    const state = this.allocateHeld(note, start);
+    const { state, steal } = this.allocateHeld(note, start);
     state.velocity = velocity;
-    state.voice.triggerHeldOn(noteToMidi(note), start, velocity);
+    state.voice.triggerHeldOn(noteToMidi(note), start, velocity, steal);
   }
 
   triggerRelease(note: string, time?: number) {

@@ -20,6 +20,7 @@ function fakeOfflineContext() {
       linearRampToValueAtTime(value: number, time: number) { calls.push({ type: 'ramp', value, time }); },
       exponentialRampToValueAtTime(value: number, time: number) { calls.push({ type: 'exp', value, time }); },
       cancelScheduledValues() {},
+      cancelAndHoldAtTime(time: number) { calls.push({ type: 'hold', value: 0, time }); },
     };
   };
   const connectable = (extra: Record<string, any>) => ({
@@ -108,6 +109,42 @@ describe('offline drum kit', () => {
       expect(peaks[0]).toBeCloseTo(0.5 * 0.5, 6); // snareBody
       expect(peaks[1]).toBeCloseTo(0.5 * 0.7, 6); // snareNoise
       kit.dispose();
+    } finally {
+      setOfflineRenderContext(null);
+    }
+  });
+});
+
+describe('offline poly synth voice stealing', () => {
+  it('fades a stolen voice to zero before retriggering instead of snapping its gain', () => {
+    const ctx = fakeOfflineContext();
+    setOfflineRenderContext(ctx as any, 120);
+    try {
+      const voice = createInstrument({
+        instrument: 'piano',
+        env: { attack: 0.015, decay: 2.2, sustain: 0.18, release: 2.6 },
+      });
+      const notes = ['C3', 'D3', 'E3', 'F3', 'G3', 'A3', 'B3', 'C4', 'D4', 'E4', 'F4', 'G4'];
+      for (const note of notes) voice.triggerAttackRelease(note, 1, 0.1, 0.3);
+      const simultaneousVoices = ctx.gains.filter((gain: any) =>
+        gain.gain.calls.some((call: ParamCall) => call.type === 'set' && Math.abs(call.time - 0.1) < 1e-9));
+      expect(simultaneousVoices).toHaveLength(12);
+      voice.triggerAttackRelease('A4', 1, 0.5, 0.3);
+      const stolen = ctx.gains.filter((gain: any) =>
+        gain.gain.calls.some((call: ParamCall) => call.type === 'hold' && Math.abs(call.time - 0.495) < 1e-6));
+      expect(stolen).toHaveLength(1);
+      const calls: ParamCall[] = stolen[0].gain.calls;
+      const holdIndex = calls.findIndex(call => call.type === 'hold');
+      const fadeIndex = calls.findIndex((call, index) =>
+        index > holdIndex && call.type === 'ramp' && call.value === 0 && call.time < 0.5);
+      const retriggerIndex = calls.findIndex((call, index) =>
+        index > fadeIndex && call.type === 'set' && call.value === 0 && Math.abs(call.time - 0.5) < 1e-9);
+      expect(holdIndex).toBeGreaterThanOrEqual(0);
+      expect(fadeIndex).toBeGreaterThan(holdIndex);
+      expect(retriggerIndex).toBeGreaterThan(fadeIndex);
+      expect(calls[fadeIndex].time).toBeGreaterThan(0.495);
+      expect(calls[fadeIndex].time).toBeLessThan(0.5);
+      voice.dispose();
     } finally {
       setOfflineRenderContext(null);
     }
