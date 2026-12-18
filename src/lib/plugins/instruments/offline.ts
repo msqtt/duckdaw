@@ -294,6 +294,10 @@ export class NativeVoice {
 
     for (const spec of config.layers) {
       const layerGain = spec.gain ?? 1;
+      if (layerGain <= 1e-6) {
+        this.layers.push({ spec, gain: null, oscs: [] });
+        continue;
+      }
       const gain = Math.abs(layerGain - 1) < 1e-6 ? null : makeGain(layerGain);
       if (gain) {
         this.nodes.push(gain);
@@ -896,12 +900,20 @@ export function buildOfflineCoreVoice(p: OfflineCoreParams, ctx: PluginContext):
 export interface OfflineOmniSettings {
   oscA: string;
   oscB: string;
+  oscC: string;
+  oscD: string;
   octaveA: number;
   octaveB: number;
+  octaveC: number;
+  octaveD: number;
   detuneA: number;
   detuneB: number;
+  detuneC: number;
+  detuneD: number;
   mixA: number;
   mixB: number;
+  mixC: number;
+  mixD: number;
   unison: number;
   spread: number;
   glide: number;
@@ -959,6 +971,8 @@ class OfflineOmniSynth extends BaseOfflineSynth {
       layers: [
         { type: s.oscA, count: s.unison, spread: s.spread, detune: s.detuneA, octave: s.octaveA, gain: s.mixA },
         { type: s.oscB, count: s.unison, spread: s.spread, detune: s.detuneB, octave: s.octaveB, gain: s.mixB },
+        { type: s.oscC, count: s.unison, spread: s.spread, detune: s.detuneC, octave: s.octaveC, gain: s.mixC },
+        { type: s.oscD, count: s.unison, spread: s.spread, detune: s.detuneD, octave: s.octaveD, gain: s.mixD },
       ],
       filter: {
         type: s.filterType, stages: 2, cutoff: s.cutoff, q: s.q,
@@ -1081,7 +1095,12 @@ class OfflineOmniSynth extends BaseOfflineSynth {
   }
 
   supportsLiveParam(key: string) {
-    return key !== 'oscA' && key !== 'oscB' && key !== 'octaveA' && key !== 'octaveB' && key !== 'unison' && key !== 'spread';
+    return !new Set([
+      'oscA', 'oscB', 'oscC', 'oscD',
+      'octaveA', 'octaveB', 'octaveC', 'octaveD',
+      'detuneC', 'detuneD', 'mixC', 'mixD',
+      'unison', 'spread',
+    ]).has(key);
   }
 
   setParam(key: string, value: ParamValue) {
@@ -1094,6 +1113,12 @@ class OfflineOmniSynth extends BaseOfflineSynth {
       case 'mixB':
         if (Number.isFinite(numeric)) { s.mixB = clampNumber(numeric, 0, 1); this.config.layers[1].gain = s.mixB; this.onConfigChanged(); }
         return;
+      case 'mixC':
+        if (Number.isFinite(numeric)) { s.mixC = clampNumber(numeric, 0, 1); this.config.layers[2].gain = s.mixC; this.onConfigChanged(); }
+        return;
+      case 'mixD':
+        if (Number.isFinite(numeric)) { s.mixD = clampNumber(numeric, 0, 1); this.config.layers[3].gain = s.mixD; this.onConfigChanged(); }
+        return;
       case 'sub':
         if (Number.isFinite(numeric)) { s.sub = clampNumber(numeric, 0, 1); if (this.config.sub) this.config.sub.gain = s.sub; this.onConfigChanged(); }
         return;
@@ -1105,6 +1130,12 @@ class OfflineOmniSynth extends BaseOfflineSynth {
         return;
       case 'detuneB':
         if (Number.isFinite(numeric)) { s.detuneB = numeric; this.config.layers[1].detune = numeric; this.onConfigChanged(); }
+        return;
+      case 'detuneC':
+        if (Number.isFinite(numeric)) { s.detuneC = numeric; this.config.layers[2].detune = numeric; this.onConfigChanged(); }
+        return;
+      case 'detuneD':
+        if (Number.isFinite(numeric)) { s.detuneD = numeric; this.config.layers[3].detune = numeric; this.onConfigChanged(); }
         return;
       case 'filterType':
         s.filterType = String(value);

@@ -33,12 +33,20 @@ const DEFAULT_ENV: EnvConfig = { attack: 0.01, decay: 0.25, sustain: 0.7, releas
 export const omniParams: ParamSpec[] = [
   { key: 'oscA', label: 'Osc A', type: 'enum', default: 'fatsawtooth', options: OSC_OPTIONS, group: 'Oscillator' },
   { key: 'oscB', label: 'Osc B', type: 'enum', default: 'square', options: OSC_OPTIONS, group: 'Oscillator' },
+  { key: 'oscC', label: 'Osc C', type: 'enum', default: 'triangle', options: OSC_OPTIONS, group: 'Oscillator' },
+  { key: 'oscD', label: 'Osc D', type: 'enum', default: 'sawtooth', options: OSC_OPTIONS, group: 'Oscillator' },
   { key: 'octaveA', label: 'Octave A', type: 'int', min: -2, max: 2, step: 1, default: 0, unit: 'oct', group: 'Oscillator' },
   { key: 'octaveB', label: 'Octave B', type: 'int', min: -2, max: 2, step: 1, default: -1, unit: 'oct', group: 'Oscillator' },
+  { key: 'octaveC', label: 'Octave C', type: 'int', min: -2, max: 2, step: 1, default: 0, unit: 'oct', group: 'Oscillator' },
+  { key: 'octaveD', label: 'Octave D', type: 'int', min: -2, max: 2, step: 1, default: 0, unit: 'oct', group: 'Oscillator' },
   { key: 'detuneA', label: 'Detune A', type: 'float', min: -50, max: 50, step: 1, default: 0, unit: 'ct', group: 'Oscillator' },
   { key: 'detuneB', label: 'Detune B', type: 'float', min: -50, max: 50, step: 1, default: 8, unit: 'ct', group: 'Oscillator' },
+  { key: 'detuneC', label: 'Detune C', type: 'float', min: -50, max: 50, step: 1, default: 0, unit: 'ct', group: 'Oscillator' },
+  { key: 'detuneD', label: 'Detune D', type: 'float', min: -50, max: 50, step: 1, default: 0, unit: 'ct', group: 'Oscillator' },
   { key: 'mixA', label: 'Level A', type: 'float', min: 0, max: 1, step: 0.01, default: 0.75, group: 'Mixer' },
   { key: 'mixB', label: 'Level B', type: 'float', min: 0, max: 1, step: 0.01, default: 0.35, group: 'Mixer' },
+  { key: 'mixC', label: 'Level C', type: 'float', min: 0, max: 1, step: 0.01, default: 0, group: 'Mixer' },
+  { key: 'mixD', label: 'Level D', type: 'float', min: 0, max: 1, step: 0.01, default: 0, group: 'Mixer' },
   { key: 'unison', label: 'Unison', type: 'int', min: 1, max: 9, step: 1, default: 4, group: 'Oscillator' },
   { key: 'spread', label: 'Spread', type: 'float', min: 0, max: 60, step: 1, default: 22, unit: 'ct', group: 'Oscillator' },
   { key: 'glide', label: 'Glide', type: 'float', min: 0, max: 0.5, step: 0.005, default: 0, unit: 's', group: 'Oscillator' },
@@ -67,7 +75,12 @@ export const omniParams: ParamSpec[] = [
 
 // Parameters that change oscillator topology or note transposition. Editing
 // these rebuilds the voice; everything else updates the running graph in place.
-const STRUCTURAL = new Set(['oscA', 'oscB', 'octaveA', 'octaveB', 'unison', 'spread']);
+const STRUCTURAL = new Set([
+  'oscA', 'oscB', 'oscC', 'oscD',
+  'octaveA', 'octaveB', 'octaveC', 'octaveD',
+  'detuneC', 'detuneD', 'mixC', 'mixD',
+  'unison', 'spread',
+]);
 
 const num = (value: unknown, fallback = 0) => {
   const numeric = Number(value);
@@ -84,12 +97,20 @@ const nowSeconds = () => (Tone as unknown as { now?: () => number }).now?.() ?? 
 interface OmniSettings {
   oscA: string;
   oscB: string;
+  oscC: string;
+  oscD: string;
   octaveA: number;
   octaveB: number;
+  octaveC: number;
+  octaveD: number;
   detuneA: number;
   detuneB: number;
+  detuneC: number;
+  detuneD: number;
   mixA: number;
   mixB: number;
+  mixC: number;
+  mixD: number;
   unison: number;
   spread: number;
   glide: number;
@@ -121,12 +142,20 @@ function toSettings(resolved: ParamValues, env: EnvConfig): OmniSettings {
   return {
     oscA: String(resolved.oscA),
     oscB: String(resolved.oscB),
+    oscC: String(resolved.oscC ?? 'triangle'),
+    oscD: String(resolved.oscD ?? 'sawtooth'),
     octaveA: Math.round(num(resolved.octaveA)),
     octaveB: Math.round(num(resolved.octaveB)),
+    octaveC: Math.round(num(resolved.octaveC)),
+    octaveD: Math.round(num(resolved.octaveD)),
     detuneA: num(resolved.detuneA),
     detuneB: num(resolved.detuneB),
+    detuneC: num(resolved.detuneC),
+    detuneD: num(resolved.detuneD),
     mixA: clamp(num(resolved.mixA, 0.75), 0, 1),
     mixB: clamp(num(resolved.mixB, 0.35), 0, 1),
+    mixC: clamp(num(resolved.mixC, 0), 0, 1),
+    mixD: clamp(num(resolved.mixD, 0), 0, 1),
     unison: Math.max(1, Math.round(num(resolved.unison, 4))),
     spread: num(resolved.spread, 22),
     glide: Math.max(0, num(resolved.glide)),
@@ -183,10 +212,14 @@ function filterEnvelopeOptions(settings: OmniSettings) {
 interface OmniVoice {
   layerA: Tone.MonoSynth;
   layerB: Tone.MonoSynth;
+  layerC: Tone.MonoSynth | null;
+  layerD: Tone.MonoSynth | null;
   sub: Tone.Synth;
   noise: Tone.NoiseSynth;
   gainA: Tone.Gain;
   gainB: Tone.Gain;
+  gainC: Tone.Gain | null;
+  gainD: Tone.Gain | null;
   subGain: Tone.Gain;
   noiseGain: Tone.Gain;
   note: string | null;
@@ -312,6 +345,8 @@ export class OmniSynth implements InstrumentInstance {
     const env = this.settings.env;
     voice.layerA.set({ envelope: env } as never);
     voice.layerB.set({ envelope: env } as never);
+    voice.layerC?.set({ envelope: env } as never);
+    voice.layerD?.set({ envelope: env } as never);
     voice.sub.set({ envelope: env } as never);
     voice.noise.set({ envelope: env } as never);
   }
@@ -320,6 +355,8 @@ export class OmniSynth implements InstrumentInstance {
     const s = this.settings;
     voice.layerA.set({ filter: filterOptions(s), filterEnvelope: filterEnvelopeOptions(s) } as never);
     voice.layerB.set({ filter: filterOptions(s), filterEnvelope: filterEnvelopeOptions(s) } as never);
+    voice.layerC?.set({ filter: filterOptions(s), filterEnvelope: filterEnvelopeOptions(s) } as never);
+    voice.layerD?.set({ filter: filterOptions(s), filterEnvelope: filterEnvelopeOptions(s) } as never);
   }
 
   private applyVoiceMix() {
@@ -327,6 +364,8 @@ export class OmniSynth implements InstrumentInstance {
     for (const voice of this.voices) {
       voice.gainA.gain.value = s.mixA;
       voice.gainB.gain.value = s.mixB;
+      if (voice.gainC) voice.gainC.gain.value = s.mixC;
+      if (voice.gainD) voice.gainD.gain.value = s.mixD;
       voice.subGain.gain.value = s.sub;
       voice.noiseGain.gain.value = s.noise;
     }
@@ -334,22 +373,18 @@ export class OmniSynth implements InstrumentInstance {
 
   private createVoice(): OmniVoice {
     const s = this.settings;
-    const layerA = new Tone.MonoSynth({
-      oscillator: oscillatorOptions(s.oscA, s.unison, s.spread),
-      filter: filterOptions(s),
-      filterEnvelope: filterEnvelopeOptions(s),
-      envelope: s.env,
-      detune: s.detuneA,
-      portamento: s.glide,
-    } as never);
-    const layerB = new Tone.MonoSynth({
-      oscillator: oscillatorOptions(s.oscB, s.unison, s.spread),
-      filter: filterOptions(s),
-      filterEnvelope: filterEnvelopeOptions(s),
-      envelope: s.env,
-      detune: s.detuneB,
-      portamento: s.glide,
-    } as never);
+    const makeLayer = (type: string, detune: number) => new Tone.MonoSynth({
+        oscillator: oscillatorOptions(type, s.unison, s.spread),
+        filter: filterOptions(s),
+        filterEnvelope: filterEnvelopeOptions(s),
+        envelope: s.env,
+        detune,
+        portamento: s.glide,
+      } as never);
+    const layerA = makeLayer(s.oscA, s.detuneA);
+    const layerB = makeLayer(s.oscB, s.detuneB);
+    const layerC = s.mixC > 0 ? makeLayer(s.oscC, s.detuneC) : null;
+    const layerD = s.mixD > 0 ? makeLayer(s.oscD, s.detuneD) : null;
     const sub = new Tone.Synth({
       oscillator: { type: 'sine' },
       envelope: s.env,
@@ -361,27 +396,38 @@ export class OmniSynth implements InstrumentInstance {
 
     const gainA = new Tone.Gain(s.mixA);
     const gainB = new Tone.Gain(s.mixB);
+    const gainC = layerC ? new Tone.Gain(s.mixC) : null;
+    const gainD = layerD ? new Tone.Gain(s.mixD) : null;
     const subGain = new Tone.Gain(s.sub);
     const noiseGain = new Tone.Gain(s.noise);
 
     layerA.chain(gainA, this.sum);
     layerB.chain(gainB, this.sum);
+    if (layerC && gainC) layerC.chain(gainC, this.sum);
+    if (layerD && gainD) layerD.chain(gainD, this.sum);
     sub.chain(subGain, this.sum);
     noise.chain(noiseGain, this.sum);
 
-    return {
+    const nodes: Tone.ToneAudioNode[] = [
       layerA, layerB, sub, noise, gainA, gainB, subGain, noiseGain,
+    ];
+    if (layerC && gainC) nodes.push(layerC, gainC);
+    if (layerD && gainD) nodes.push(layerD, gainD);
+
+    return {
+      layerA, layerB, layerC, layerD, sub, noise, gainA, gainB, gainC, gainD, subGain, noiseGain,
       note: null, held: false, serial: 0, busyUntil: 0,
-      nodes: [layerA, layerB, sub, noise, gainA, gainB, subGain, noiseGain],
+      nodes,
     };
   }
 
   private releaseVoice(voice: OmniVoice, time?: number) {
-    const s = this.settings;
     const note = voice.note;
     if (!note) return;
     try { voice.layerA.triggerRelease(time); } catch { /* voice already idle */ }
     try { voice.layerB.triggerRelease(time); } catch { /* voice already idle */ }
+    try { voice.layerC?.triggerRelease(time); } catch { /* voice already idle */ }
+    try { voice.layerD?.triggerRelease(time); } catch { /* voice already idle */ }
     try { voice.sub.triggerRelease(time); } catch { /* voice already idle */ }
     try { voice.noise.triggerRelease(time); } catch { /* voice already idle */ }
     voice.held = false;
@@ -421,6 +467,12 @@ export class OmniSynth implements InstrumentInstance {
     const noteB = this.transpose(note, s.octaveB * 12);
     try { voice.layerA.triggerAttack(noteA, time, velocity); } catch { /* ignore voice error */ }
     try { voice.layerB.triggerAttack(noteB, time, velocity); } catch { /* ignore voice error */ }
+    if (voice.layerC) {
+      try { voice.layerC.triggerAttack(this.transpose(note, s.octaveC * 12), time, velocity); } catch { /* ignore voice error */ }
+    }
+    if (voice.layerD) {
+      try { voice.layerD.triggerAttack(this.transpose(note, s.octaveD * 12), time, velocity); } catch { /* ignore voice error */ }
+    }
     try { voice.sub.triggerAttack(this.transpose(note, -12 * s.subOct), time, velocity); } catch { /* ignore voice error */ }
     if (s.noise > 0) {
       try { voice.noise.triggerAttack(time, velocity); } catch { /* ignore voice error */ }
@@ -494,6 +546,12 @@ export class OmniSynth implements InstrumentInstance {
     const noteB = this.transpose(note, s.octaveB * 12);
     try { voice.layerA.triggerAttackRelease(noteA, duration, startTime, velocity); } catch { /* ignore voice error */ }
     try { voice.layerB.triggerAttackRelease(noteB, duration, startTime, velocity); } catch { /* ignore voice error */ }
+    if (voice.layerC) {
+      try { voice.layerC.triggerAttackRelease(this.transpose(note, s.octaveC * 12), duration, startTime, velocity); } catch { /* ignore voice error */ }
+    }
+    if (voice.layerD) {
+      try { voice.layerD.triggerAttackRelease(this.transpose(note, s.octaveD * 12), duration, startTime, velocity); } catch { /* ignore voice error */ }
+    }
     try { voice.sub.triggerAttackRelease(this.transpose(note, -12 * s.subOct), duration, startTime, velocity); } catch { /* ignore voice error */ }
     if (s.noise > 0) {
       try { voice.noise.triggerAttackRelease(duration, startTime, velocity); } catch { /* ignore voice error */ }
@@ -529,14 +587,34 @@ export class OmniSynth implements InstrumentInstance {
       case 'mixB':
         if (Number.isFinite(numeric)) { s.mixB = clamp(numeric, 0, 1); this.applyVoiceMix(); }
         return;
+      case 'mixC':
+        if (Number.isFinite(numeric)) { s.mixC = clamp(numeric, 0, 1); this.applyVoiceMix(); }
+        return;
+      case 'mixD':
+        if (Number.isFinite(numeric)) { s.mixD = clamp(numeric, 0, 1); this.applyVoiceMix(); }
+        return;
       case 'detuneA':
         if (Number.isFinite(numeric)) { s.detuneA = numeric; for (const v of this.voices) v.layerA.detune.value = numeric; }
         return;
       case 'detuneB':
         if (Number.isFinite(numeric)) { s.detuneB = numeric; for (const v of this.voices) v.layerB.detune.value = numeric; }
         return;
+      case 'detuneC':
+        if (Number.isFinite(numeric)) { s.detuneC = numeric; for (const v of this.voices) { if (v.layerC) v.layerC.detune.value = numeric; } }
+        return;
+      case 'detuneD':
+        if (Number.isFinite(numeric)) { s.detuneD = numeric; for (const v of this.voices) { if (v.layerD) v.layerD.detune.value = numeric; } }
+        return;
       case 'glide':
-        if (Number.isFinite(numeric)) { s.glide = Math.max(0, numeric); for (const v of this.voices) { v.layerA.set({ portamento: s.glide } as never); v.layerB.set({ portamento: s.glide } as never); } }
+        if (Number.isFinite(numeric)) {
+          s.glide = Math.max(0, numeric);
+          for (const v of this.voices) {
+            v.layerA.set({ portamento: s.glide } as never);
+            v.layerB.set({ portamento: s.glide } as never);
+            v.layerC?.set({ portamento: s.glide } as never);
+            v.layerD?.set({ portamento: s.glide } as never);
+          }
+        }
         return;
       case 'sub':
         if (Number.isFinite(numeric)) { s.sub = clamp(numeric, 0, 1); this.applyVoiceMix(); }

@@ -722,8 +722,11 @@ function OmniVisual({ params, env }: { params: ParamValues; env: EnvConfig }) {
   const accent = '#a855f7';
   const oscA = stringParam(params, 'oscA', 'fatsawtooth');
   const oscB = stringParam(params, 'oscB', 'square');
+  const oscC = stringParam(params, 'oscC', 'triangle');
+  const oscD = stringParam(params, 'oscD', 'sawtooth');
+  const mixC = numericParam(params, 'mixC', 0);
+  const mixD = numericParam(params, 'mixD', 0);
   const cutoff = numericParam(params, 'cutoff', 1400);
-  const q = numericParam(params, 'q', 2);
   const drive = numericParam(params, 'drive', 0.15);
   const lfoRate = numericParam(params, 'lfoRate', 2);
   const lfoDepth = numericParam(params, 'lfoDepth', 0);
@@ -732,30 +735,44 @@ function OmniVisual({ params, env }: { params: ParamValues; env: EnvConfig }) {
   const kindB = waveKind(oscB);
   const waveA = shapedWavePath({ kind: kindA, cycles: 2.2, amplitude: 0.5, drive, yOffset: -16, samples: 180 });
   const waveB = shapedWavePath({ kind: kindB, cycles: 3.1, amplitude: 0.32, drive, phase: 0.4, yOffset: 18, samples: 180 });
+  const waveC = mixC > 0
+    ? shapedWavePath({ kind: waveKind(oscC), cycles: 2.7, amplitude: 0.16 + mixC * 0.22, drive, phase: 0.2, yOffset: -32, samples: 180 })
+    : null;
+  const waveD = mixD > 0
+    ? shapedWavePath({ kind: waveKind(oscD), cycles: 3.6, amplitude: 0.16 + mixD * 0.22, drive, phase: 0.7, yOffset: 34, samples: 180 })
+    : null;
   const lfoCycles = clamp(lfoRate * 0.4, 0.5, 8);
   const lfoWave = shapedWavePath({ kind: 'sine', cycles: lfoCycles, amplitude: Math.max(0.05, lfoDepth * 0.42), yOffset: 0, samples: 160 });
+  const activeLabel = [
+    oscLabel(oscA),
+    oscLabel(oscB),
+    mixC > 0 ? oscLabel(oscC) : null,
+    mixD > 0 ? oscLabel(oscD) : null,
+  ].filter(Boolean).join(' + ');
   return (
     <VisualShell
       pluginId="omni"
       title="Omni Pro"
-      subtitle="Dual osc · Filter · FX"
+      subtitle={`Quad osc · Filter · FX${mixC > 0 || mixD > 0 ? ` · ${mixC > 0 ? 'C' : ''}${mixD > 0 ? 'D' : ''} active` : ''}`}
       accent={accent}
       metrics={[
         { label: 'Osc A', value: oscLabel(oscA) },
         { label: 'Osc B', value: oscLabel(oscB) },
+        { label: 'Osc C', value: mixC > 0 ? oscLabel(oscC) : 'Off' },
+        { label: 'Osc D', value: mixD > 0 ? oscLabel(oscD) : 'Off' },
         { label: 'Cutoff', value: formatHz(cutoff) },
-        { label: 'Q', value: q.toFixed(1) },
-        { label: 'Drive', value: formatPercent(drive) },
         { label: 'LFO', value: `${lfoRate.toFixed(1)} Hz · ${target}` },
       ]}
     >
       <Canvas>
         <SvgGrid vertical={8} horizontal={4} />
+        {waveC && <path d={waveC} fill="none" stroke="#c084fc" strokeOpacity={0.65} strokeWidth={1.5} />}
+        {waveD && <path d={waveD} fill="none" stroke="#34d399" strokeOpacity={0.65} strokeWidth={1.5} />}
         <GlowStroke d={waveA} accent={accent} width={2.2} opacity={0.9} />
         <path d={waveB} fill="none" stroke="#38bdf8" strokeOpacity={0.55} strokeWidth={1.8} />
         {lfoDepth > 0 && <path d={lfoWave} fill="none" stroke="#fbbf24" strokeOpacity={0.5} strokeWidth={1.4} strokeDasharray="4 4" />}
         <text x={16} y={22} fontSize={8} fontWeight={700} letterSpacing="0.12em" className="fill-neutral-400 dark:fill-neutral-500">
-          {oscLabel(oscA).toUpperCase()} + {oscLabel(oscB).toUpperCase()}
+          {activeLabel.toUpperCase()}
         </text>
         <MiniEnvelope env={env} accent={accent} />
       </Canvas>
