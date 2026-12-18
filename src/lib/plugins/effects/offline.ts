@@ -22,6 +22,10 @@ const setParamValue = (param: any, value: number, time?: number) => {
 
 const dbToGain = (db: number) => Math.pow(10, db / 20);
 const gainToDb = (gain: number) => (gain <= 0 ? -Infinity : 20 * Math.log10(gain));
+const equalPowerMix = (wet: number) => {
+  const clamped = Math.max(0, Math.min(1, wet));
+  return { dry: Math.cos((clamped * Math.PI) / 2), wet: Math.sin((clamped * Math.PI) / 2) };
+};
 
 interface NativeBuild {
   first: any;
@@ -87,10 +91,10 @@ function makeGain(value = 1): any {
 
 function shapedCurve(bits: number): Float32Array {
   const levels = Math.pow(2, Math.max(1, Math.min(16, Math.round(bits))) - 1);
-  const curve = new Float32Array(2048);
+  const curve = new Float32Array(8193);
   for (let i = 0; i < curve.length; i += 1) {
     const x = (i / (curve.length - 1)) * 2 - 1;
-    curve[i] = Math.round(x * levels) / levels;
+    curve[i] = Math.floor(x * levels + 0.5) / levels;
   }
   return curve;
 }
@@ -98,7 +102,7 @@ function shapedCurve(bits: number): Float32Array {
 function distortionCurve(amount: number): Float32Array {
   const k = Math.max(0, Math.min(1, amount)) * 100;
   const deg = Math.PI / 180;
-  const curve = new Float32Array(2048);
+  const curve = new Float32Array(4096);
   for (let i = 0; i < curve.length; i += 1) {
     const x = (i / (curve.length - 1)) * 2 - 1;
     curve[i] = Math.abs(x) < 0.001 ? 0 : ((3 + k) * x * 20 * deg) / (Math.PI + k * Math.abs(x));
@@ -121,12 +125,22 @@ function reverbBuffer(context: PluginContext, decay: number, preDelay: number): 
   const total = Math.max(0.05, decay + preDelay);
   const length = Math.max(1, Math.floor(total * sampleRate));
   const buffer = create('createBuffer', 2, length, sampleRate);
-  const preSamples = Math.max(0, Math.floor(preDelay * sampleRate));
+  // Tone.Reverb renders a decaying white-noise burst with
+  // exponentialApproachValueAtTime(0, preDelay, decay): setTargetAtTime is held
+  // at 90% of the decay and linearly ramped to zero at preDelay + decay.
+  const timeConstant = Math.log(decay + 1) / Math.log(200);
+  const holdValue = Math.exp(-(0.9 * decay) / timeConstant);
   for (let channel = 0; channel < 2; channel += 1) {
     const data = buffer.getChannelData(channel);
-    for (let i = preSamples; i < length; i += 1) {
-      const t = (i - preSamples) / Math.max(1, length - preSamples);
-      data[i] = (Math.random() * 2 - 1) * Math.pow(1 - t, 2.4) * 0.6;
+    for (let i = 0; i < length; i += 1) {
+      const t = i / sampleRate;
+      let envelope = 0;
+      if (t >= preDelay) {
+        const u = t - preDelay;
+        if (u <= 0.9 * decay) envelope = Math.exp(-u / timeConstant);
+        else if (u < decay) envelope = holdValue * (1 - (u - 0.9 * decay) / (0.1 * decay));
+      }
+      data[i] = (Math.random() * 2 - 1) * envelope;
     }
   }
   return buffer;
@@ -140,388 +154,127 @@ function wavetableReverb(context: PluginContext, decay: number, preDelay: number
   return convolver;
 }
 
-export function createOfflineEffect(effectId: string, context: PluginContext): EffectInstance | null {
-  switch (effectId) {
-    case 'eq3':
-      return nativeEffect(() => {
-        const low = create('createBiquadFilter');
-        low.type = 'lowshelf';
-        const mid = create('createBiquadFilter');
-        mid.type = 'peaking';
-        mid.Q.value = 1;
-        const high = create('createBiquadFilter');
-        high.type = 'highshelf';
-        let lowFreq = 250;
-        let highFreq = 2500;
-        low.frequency.value = lowFreq;
-        high.frequency.value = highFreq;
-        mid.frequency.value = Math.sqrt(lowFreq * highFreq);
-        connect(low, mid);
-        connect(mid, high);
-        return {
-          first: low,
-          last: high,
-          setParam: (key, value) => {
-            if (key === 'low') setParamValue(low.gain, num(value));
-            else if (key === 'mid') setParamValue(mid.gain, num(value));
-            else if (key === 'high') setParamValue(high.gain, num(value));
-            else if (key === 'lowFrequency') { lowFreq = Math.max(20, num(value, 250)); setParamValue(low.frequency, lowFreq); setParamValue(mid.frequency, Math.sqrt(lowFreq * highFreq)); }
-            else if (key === 'highFrequency') { highFreq = Math.max(20, num(value, 2500)); setParamValue(high.frequency, highFreq); setParamValue(mid.frequency, Math.sqrt(lowFreq * highFreq)); }
-          },
-          dispose: () => { low.disconnect(); mid.disconnect(); high.disconnect(); },
-        };
-      }, context);
-    case 'compressor':
-      return nativeEffect(() => {
-        const comp = create('createDynamicsCompressor');
-        comp.threshold.value = -18;
-        comp.ratio.value = 4;
-        comp.attack.value = 0.01;
-        comp.release.value = 0.25;
-        comp.knee.value = 6;
-        return {
-          first: comp,
-          last: comp,
-          setParam: (key, value) => {
-            if (key === 'threshold') setParamValue(comp.threshold, num(value, -18));
-            else if (key === 'ratio') setParamValue(comp.ratio, num(value, 4));
-            else if (key === 'attack') setParamValue(comp.attack, num(value, 0.01));
-            else if (key === 'release') setParamValue(comp.release, num(value, 0.25));
-            else if (key === 'knee') setParamValue(comp.knee, num(value, 6));
-          },
-          dispose: () => comp.disconnect(),
-        };
-      }, context);
-    case 'limiter':
-      return nativeEffect(() => {
-        const comp = create('createDynamicsCompressor');
-        comp.threshold.value = -1;
-        comp.knee.value = 0;
-        comp.ratio.value = 20;
-        comp.attack.value = 0.003;
-        comp.release.value = 0.1;
-        return {
-          first: comp,
-          last: comp,
-          setParam: (key, value) => {
-            if (key === 'threshold') setParamValue(comp.threshold, num(value, -1));
-          },
-          dispose: () => comp.disconnect(),
-        };
-      }, context);
-    case 'distortion':
-      return nativeEffect(() => {
-        const input = makeGain(1);
-        const dry = makeGain(0);
-        const wet = makeGain(1);
-        const shaper = create('createWaveShaper');
-        shaper.curve = distortionCurve(0.3);
-        shaper.oversample = 'none';
-        let amount = 0.3;
-        let mix = 1;
-        const updateMix = () => {
-          dry.gain.value = 1 - mix;
-          wet.gain.value = mix;
-        };
-        connect(input, dry);
-        connect(input, shaper);
-        connect(shaper, wet);
-        // Bus them back together with a gain node so there is one output.
-        const sum = makeGain(1);
-        connect(dry, sum);
-        connect(wet, sum);
-        updateMix();
-        return {
-          first: input,
-          last: sum,
-          setParam: (key, value) => {
-            if (key === 'drive') {
-              amount = Math.max(0, Math.min(1, num(value, 0.3)));
-              shaper.curve = distortionCurve(amount);
-            } else if (key === 'wet') {
-              mix = Math.max(0, Math.min(1, num(value, 1)));
-              updateMix();
-            }
-          },
-          dispose: () => { input.disconnect(); dry.disconnect(); wet.disconnect(); shaper.disconnect(); sum.disconnect(); },
-        };
-      }, context);
-    case 'bitcrusher':
-      return nativeEffect(() => {
-        const input = makeGain(1);
-        const dry = makeGain(0);
-        const wet = makeGain(1);
-        const shaper = create('createWaveShaper');
-        shaper.curve = shapedCurve(8);
-        let bits = 8;
-        let mix = 1;
-        const updateCurve = () => { shaper.curve = shapedCurve(bits); };
-        const updateMix = () => { dry.gain.value = 1 - mix; wet.gain.value = mix; };
-        connect(input, dry);
-        connect(input, shaper);
-        connect(shaper, wet);
-        const sum = makeGain(1);
-        connect(dry, sum);
-        connect(wet, sum);
-        updateMix();
-        return {
-          first: input,
-          last: sum,
-          setParam: (key, value) => {
-            if (key === 'bits') {
-              const next = Math.max(1, Math.min(16, Math.round(num(value, 8))));
-              if (next !== bits) { bits = next; updateCurve(); }
-            } else if (key === 'wet') {
-              mix = Math.max(0, Math.min(1, num(value, 1)));
-              updateMix();
-            }
-          },
-          dispose: () => { input.disconnect(); dry.disconnect(); wet.disconnect(); shaper.disconnect(); sum.disconnect(); },
-        };
-      }, context);
-    case 'filter':
-      return nativeEffect(() => {
-        const input = makeGain(1);
-        const output = makeGain(1);
-        const filters: any[] = [];
-        const buildFilter = (rolloff: number) => {
-          for (const filter of filters) {
-            try { filter.disconnect(); } catch { /* noop */ }
-          }
-          filters.length = 0;
-          const stages = Math.max(1, Math.min(4, Math.round(Math.abs(rolloff) / 12)));
-          for (let i = 0; i < stages; i += 1) {
-            const stage = create('createBiquadFilter');
-            stage.type = 'lowpass';
-            stage.frequency.value = 1000;
-            stage.Q.value = 1;
-            filters.push(stage);
-          }
-          connect(input, filters[0]);
-          for (let i = 0; i < filters.length - 1; i += 1) connect(filters[i], filters[i + 1]);
-          connect(filters[filters.length - 1], output);
-        };
-        buildFilter(-24);
-        let rolloff = -24;
-        let cutoff = 1000;
-        let q = 1;
-        return {
-          first: input,
-          last: output,
-          setParam: (key, value) => {
-            if (key === 'cutoff') {
-              cutoff = Math.max(20, num(value, 1000));
-              for (const stage of filters) setParamValue(stage.frequency, cutoff);
-            } else if (key === 'type') {
-              const type = String(value);
-              for (const stage of filters) stage.type = type;
-            } else if (key === 'rolloff') {
-              const next = num(value, -24);
-              if (next !== rolloff) {
-                rolloff = next;
-                const oldType = filters[0]?.type ?? 'lowpass';
-                buildFilter(rolloff);
-                for (const stage of filters) {
-                  stage.type = oldType;
-                  stage.frequency.value = cutoff;
-                  stage.Q.value = q;
-                }
-              }
-            } else if (key === 'q') {
-              q = Math.max(0.0001, num(value, 1));
-              for (const stage of filters) setParamValue(stage.Q, q);
-            }
-          },
-          setParamAtTime: (key, value, time, rampSeconds) => {
-            const numeric = num(value, 0);
-            const end = time + Math.max(0.001, rampSeconds);
-            if (key === 'cutoff') {
-              cutoff = Math.max(20, numeric);
-              for (const stage of filters) {
-                const param = stage.frequency;
-                try {
-                  param.setValueAtTime(param.value, time);
-                  param.linearRampToValueAtTime(cutoff, end);
-                } catch { param.value = cutoff; }
-              }
-            } else if (key === 'q') {
-              q = Math.max(0.0001, numeric);
-              for (const stage of filters) {
-                const param = stage.Q;
-                try {
-                  param.setValueAtTime(param.value, time);
-                  param.linearRampToValueAtTime(q, end);
-                } catch { param.value = q; }
-              }
-            }
-          },
-          dispose: () => {
-            input.disconnect();
-            output.disconnect();
-            for (const stage of filters) stage.disconnect();
-          },
-        };
-      }, context);
-    case 'reverb':
-      return nativeEffect(() => {
-        const input = makeGain(1);
-        const output = makeGain(1);
-        const dry = makeGain(0);
-        const wet = makeGain(1);
-        let decay = 2;
-        let preDelay = 0.01;
-        let mix = 1;
-        let convolver = wavetableReverb(context, decay, preDelay);
-        const updateMix = () => {
-          dry.gain.value = 1 - mix;
-          wet.gain.value = mix;
-        };
-        const rebuild = () => {
-          const next = wavetableReverb(context, decay, preDelay);
-          try { input.disconnect(convolver); } catch { /* noop */ }
-          try { convolver.disconnect(); } catch { /* noop */ }
-          convolver = next;
-          connect(input, convolver);
-          connect(convolver, wet);
-        };
-        connect(input, dry);
-        connect(input, convolver);
-        connect(convolver, wet);
-        connect(dry, output);
-        connect(wet, output);
-        updateMix();
-        return {
-          first: input,
-          last: output,
-          setParam: (key, value) => {
-            if (key === 'decay') {
-              const next = Math.max(0.05, num(value, 2));
-              if (next !== decay) { decay = next; rebuild(); }
-            } else if (key === 'preDelay') {
-              const next = Math.max(0, num(value, 0.01));
-              if (next !== preDelay) { preDelay = next; rebuild(); }
-            } else if (key === 'wet') {
-              mix = Math.max(0, Math.min(1, num(value, 1)));
-              updateMix();
-            }
-          },
-          dispose: () => { input.disconnect(); output.disconnect(); dry.disconnect(); wet.disconnect(); convolver.disconnect(); },
-        };
-      }, context);
-    case 'delay':
-      return nativeEffect(() => {
-        const input = makeGain(1);
-        const output = makeGain(1);
-        const dry = makeGain(0);
-        const wet = makeGain(1);
-        const delay = create('createDelay', 5);
-        const feedback = makeGain(0.3);
-        let mix = 1;
-        let time = delaySeconds('8n', context.bpm);
-        delay.delayTime.value = time;
-        const updateMix = () => { dry.gain.value = 1 - mix; wet.gain.value = mix; };
-        connect(input, dry);
-        connect(input, delay);
-        connect(delay, wet);
-        connect(delay, feedback);
-        connect(feedback, delay);
-        connect(dry, output);
-        connect(wet, output);
-        updateMix();
-        return {
-          first: input,
-          last: output,
-          setParam: (key, value) => {
-            if (key === 'delayTime') {
-              time = delaySeconds(value as string | number, context.bpm);
-              setParamValue(delay.delayTime, Math.min(5, time));
-            } else if (key === 'feedback') {
-              setParamValue(feedback.gain, Math.max(0, Math.min(0.95, num(value, 0.3))));
-            } else if (key === 'wet') {
-              mix = Math.max(0, Math.min(1, num(value, 1)));
-              updateMix();
-            }
-          },
-          dispose: () => { input.disconnect(); output.disconnect(); dry.disconnect(); wet.disconnect(); delay.disconnect(); feedback.disconnect(); },
-        };
-      }, context);
-    default:
-      return null;
-  }
-}
-
-export const NATIVE_OFFLINE_EFFECTS = new Set(['eq3', 'compressor', 'limiter', 'distortion', 'bitcrusher', 'filter', 'reverb', 'delay']);
-
-// Exported for tests and diagnostics.
-export const nativeGainToDb = gainToDb;
-export const nativeDbToGain = dbToGain;
-
-// ---------------------------------------------------------------------------
-// Minimal raw native effect graphs used by the offline mixer fast path.
-// No Tone wrappers or redundant gain stages: each effect exposes the raw
-// input/output boundary nodes so the mixer can wire inserts directly.
-// ---------------------------------------------------------------------------
-
-export interface RawOfflineEffect {
+interface RawGraph {
   inputs: any[];
   outputs: any[];
+  ready?: Promise<void>;
   setParam: (key: string, value: ParamValue) => void;
   setParamAtTime?: (key: string, value: ParamValue, time: number, rampSeconds: number) => void;
   dispose: () => void;
-  ready?: Promise<void>;
 }
 
-export function createRawOfflineEffect(
+function wrapWetGraph(
+  effectInput: any,
+  effectOutput: any,
+  effectNodes: any[],
+  initialWet: number,
+  disconnectEffect: () => void,
+  applyEffectParam: (key: string, value: ParamValue) => void,
+): RawGraph {
+  const input = makeGain(1);
+  const dry = makeGain(0);
+  const wet = makeGain(0);
+  const sum = makeGain(1);
+  connect(input, dry);
+  connect(input, effectInput);
+  connect(effectOutput, wet);
+  connect(dry, sum);
+  connect(wet, sum);
+  let wetAmount = Math.max(0, Math.min(1, initialWet));
+  const applyMix = () => {
+    const mix = equalPowerMix(wetAmount);
+    dry.gain.value = mix.dry;
+    wet.gain.value = mix.wet;
+  };
+  applyMix();
+  return {
+    inputs: [input],
+    outputs: [sum],
+    setParam: (key, value) => {
+      if (key === 'wet') {
+        wetAmount = Math.max(0, Math.min(1, num(value, 1)));
+        applyMix();
+        return;
+      }
+      applyEffectParam(key, value);
+    },
+    dispose: () => {
+      disconnectEffect();
+      for (const node of [input, dry, wet, sum, ...effectNodes]) {
+        try { node.disconnect(); } catch { /* noop */ }
+      }
+    },
+  };
+}
+
+function buildRawGraph(
   effectId: string,
   params: Record<string, ParamValue>,
   context: PluginContext,
   options?: { skipNeutral?: boolean },
-): RawOfflineEffect | null {
+): RawGraph | null {
   const initial = (key: string, fallback: number) => {
     const value = params[key];
     return value === undefined ? fallback : num(value, fallback);
   };
   switch (effectId) {
     case 'eq3': {
-      const low = initial('low', 0);
-      const mid = initial('mid', 0);
-      const high = initial('high', 0);
-      if (options?.skipNeutral && Math.abs(low) < 1e-4 && Math.abs(mid) < 1e-4 && Math.abs(high) < 1e-4) return null;
-      const lowFilter = create('createBiquadFilter');
-      lowFilter.type = 'lowshelf';
-      const midFilter = create('createBiquadFilter');
-      midFilter.type = 'peaking';
-      midFilter.Q.value = 1;
-      const highFilter = create('createBiquadFilter');
-      highFilter.type = 'highshelf';
+      const input = makeGain(0);
+      const lowBand = makeGain(dbToGain(initial('low', 0)));
+      const midBand = makeGain(dbToGain(initial('mid', 0)));
+      const highBand = makeGain(dbToGain(initial('high', 0)));
+      const sum = makeGain(1);
       let lowFreq = Math.max(20, initial('lowFrequency', 250));
       let highFreq = Math.max(20, initial('highFrequency', 2500));
-      lowFilter.frequency.value = lowFreq;
-      highFilter.frequency.value = highFreq;
-      midFilter.frequency.value = Math.sqrt(lowFreq * highFreq);
-      lowFilter.gain.value = low;
-      midFilter.gain.value = mid;
-      highFilter.gain.value = high;
-      connect(lowFilter, midFilter);
-      connect(midFilter, highFilter);
+      const lowPass = create('createBiquadFilter');
+      lowPass.type = 'lowpass';
+      lowPass.frequency.value = lowFreq;
+      lowPass.Q.value = 1;
+      const midHighPass = create('createBiquadFilter');
+      midHighPass.type = 'highpass';
+      midHighPass.frequency.value = lowFreq;
+      midHighPass.Q.value = 1;
+      const midLowPass = create('createBiquadFilter');
+      midLowPass.type = 'lowpass';
+      midLowPass.frequency.value = highFreq;
+      midLowPass.Q.value = 1;
+      const highPass = create('createBiquadFilter');
+      highPass.type = 'highpass';
+      highPass.frequency.value = highFreq;
+      highPass.Q.value = 1;
+      connect(input, lowPass);
+      connect(input, midHighPass);
+      connect(input, highPass);
+      connect(lowPass, lowBand);
+      connect(midHighPass, midLowPass);
+      connect(midLowPass, midBand);
+      connect(highPass, highBand);
+      connect(lowBand, sum);
+      connect(midBand, sum);
+      connect(highBand, sum);
+      const filters = [lowPass, midHighPass, midLowPass, highPass];
       return {
-        inputs: [lowFilter],
-        outputs: [highFilter],
+        inputs: [input],
+        outputs: [sum],
         setParam: (key, value) => {
-          if (key === 'low') setParamValue(lowFilter.gain, num(value));
-          else if (key === 'mid') setParamValue(midFilter.gain, num(value));
-          else if (key === 'high') setParamValue(highFilter.gain, num(value));
+          if (key === 'low') setParamValue(lowBand.gain, dbToGain(num(value)));
+          else if (key === 'mid') setParamValue(midBand.gain, dbToGain(num(value)));
+          else if (key === 'high') setParamValue(highBand.gain, dbToGain(num(value)));
           else if (key === 'lowFrequency') {
             lowFreq = Math.max(20, num(value, 250));
-            setParamValue(lowFilter.frequency, lowFreq);
-            setParamValue(midFilter.frequency, Math.sqrt(lowFreq * highFreq));
+            setParamValue(lowPass.frequency, lowFreq);
+            setParamValue(midHighPass.frequency, lowFreq);
           } else if (key === 'highFrequency') {
             highFreq = Math.max(20, num(value, 2500));
-            setParamValue(highFilter.frequency, highFreq);
-            setParamValue(midFilter.frequency, Math.sqrt(lowFreq * highFreq));
+            setParamValue(midLowPass.frequency, highFreq);
+            setParamValue(highPass.frequency, highFreq);
           }
         },
-        dispose: () => { lowFilter.disconnect(); midFilter.disconnect(); highFilter.disconnect(); },
+        dispose: () => {
+          for (const node of [input, sum, lowBand, midBand, highBand, ...filters]) {
+            try { node.disconnect(); } catch { /* noop */ }
+          }
+        },
       };
     }
     case 'compressor': {
@@ -547,7 +300,7 @@ export function createRawOfflineEffect(
     case 'limiter': {
       const comp = create('createDynamicsCompressor');
       comp.threshold.value = initial('threshold', -1);
-      comp.knee.value = 0;
+      comp.knee.value = 30;
       comp.ratio.value = 20;
       comp.attack.value = 0.003;
       comp.release.value = 0.01;
@@ -566,66 +319,38 @@ export function createRawOfflineEffect(
       const shaper = create('createWaveShaper');
       shaper.curve = distortionCurve(initial('drive', 0.3));
       shaper.oversample = 'none';
+      const apply = (key: string, value: ParamValue) => {
+        if (key === 'drive') shaper.curve = distortionCurve(Math.max(0, Math.min(1, num(value, 0.3))));
+      };
       if (wet >= 0.999) {
         return {
           inputs: [shaper],
           outputs: [shaper],
-          setParam: (key, value) => {
-            if (key === 'drive') shaper.curve = distortionCurve(Math.max(0, Math.min(1, num(value, 0.3))));
-          },
+          setParam: apply,
           dispose: () => shaper.disconnect(),
         };
       }
-      const dry = makeGain(1 - wet);
-      const wetGain = makeGain(wet);
-      connect(shaper, wetGain);
-      return {
-        inputs: [shaper, dry],
-        outputs: [wetGain, dry],
-        setParam: (key, value) => {
-          if (key === 'drive') shaper.curve = distortionCurve(Math.max(0, Math.min(1, num(value, 0.3))));
-          else if (key === 'wet') {
-            const next = Math.max(0, Math.min(1, num(value, 1)));
-            dry.gain.value = 1 - next;
-            wetGain.gain.value = next;
-          }
-        },
-        dispose: () => { shaper.disconnect(); dry.disconnect(); wetGain.disconnect(); },
-      };
+      return wrapWetGraph(shaper, shaper, [shaper], wet, () => {}, apply);
     }
     case 'bitcrusher': {
       const wet = Math.max(0, Math.min(1, initial('wet', 1)));
       if (options?.skipNeutral && wet < 1e-4) return null;
-      const bits = Math.max(1, Math.min(16, Math.round(initial('bits', 8))));
       const shaper = create('createWaveShaper');
+      const bits = Math.max(1, Math.min(16, Math.round(initial('bits', 8))));
       shaper.curve = shapedCurve(bits);
       shaper.oversample = 'none';
+      const apply = (key: string, value: ParamValue) => {
+        if (key === 'bits') shaper.curve = shapedCurve(Math.max(1, Math.min(16, Math.round(num(value, 8)))));
+      };
       if (wet >= 0.999) {
         return {
           inputs: [shaper],
           outputs: [shaper],
-          setParam: (key, value) => {
-            if (key === 'bits') shaper.curve = shapedCurve(Math.max(1, Math.min(16, Math.round(num(value, 8)))));
-          },
+          setParam: apply,
           dispose: () => shaper.disconnect(),
         };
       }
-      const dry = makeGain(1 - wet);
-      const wetGain = makeGain(wet);
-      connect(shaper, wetGain);
-      return {
-        inputs: [shaper, dry],
-        outputs: [wetGain, dry],
-        setParam: (key, value) => {
-          if (key === 'bits') shaper.curve = shapedCurve(Math.max(1, Math.min(16, Math.round(num(value, 8)))));
-          else if (key === 'wet') {
-            const next = Math.max(0, Math.min(1, num(value, 1)));
-            dry.gain.value = 1 - next;
-            wetGain.gain.value = next;
-          }
-        },
-        dispose: () => { shaper.disconnect(); dry.disconnect(); wetGain.disconnect(); },
-      };
+      return wrapWetGraph(shaper, shaper, [shaper], wet, () => {}, apply);
     }
     case 'filter': {
       const initialRolloff = initial('rolloff', -24);
@@ -692,91 +417,111 @@ export function createRawOfflineEffect(
       if (options?.skipNeutral && wet < 1e-4) return null;
       let decay = Math.max(0.05, initial('decay', 2));
       let preDelay = Math.max(0, initial('preDelay', 0.01));
-      const convolver = wavetableReverb(context, decay, preDelay);
+      let convolver = wavetableReverb(context, decay, preDelay);
+      const apply = (key: string, value: ParamValue) => {
+        if (key === 'decay') {
+          const next = Math.max(0.05, num(value, 2));
+          if (next !== decay) { decay = next; convolver.buffer = reverbBuffer(context, decay, preDelay); }
+        } else if (key === 'preDelay') {
+          const next = Math.max(0, num(value, 0.01));
+          if (next !== preDelay) { preDelay = next; convolver.buffer = reverbBuffer(context, decay, preDelay); }
+        }
+      };
       if (wet >= 0.999) {
         return {
           inputs: [convolver],
           outputs: [convolver],
-          setParam: (key, value) => {
-            if (key === 'decay') {
-              const next = Math.max(0.05, num(value, 2));
-              if (next !== decay) { decay = next; convolver.buffer = reverbBuffer(context, decay, preDelay); }
-            } else if (key === 'preDelay') {
-              const next = Math.max(0, num(value, 0.01));
-              if (next !== preDelay) { preDelay = next; convolver.buffer = reverbBuffer(context, decay, preDelay); }
-            }
-          },
+          setParam: apply,
           dispose: () => convolver.disconnect(),
         };
       }
-      const dry = makeGain(1 - wet);
-      const wetGain = makeGain(wet);
-      connect(convolver, wetGain);
-      return {
-        inputs: [convolver, dry],
-        outputs: [wetGain, dry],
-        setParam: (key, value) => {
-          if (key === 'decay') {
-            const next = Math.max(0.05, num(value, 2));
-            if (next !== decay) { decay = next; convolver.buffer = reverbBuffer(context, decay, preDelay); }
-          } else if (key === 'preDelay') {
-            const next = Math.max(0, num(value, 0.01));
-            if (next !== preDelay) { preDelay = next; convolver.buffer = reverbBuffer(context, decay, preDelay); }
-          } else if (key === 'wet') {
-            const next = Math.max(0, Math.min(1, num(value, 1)));
-            dry.gain.value = 1 - next;
-            wetGain.gain.value = next;
-          }
-        },
-        dispose: () => { convolver.disconnect(); dry.disconnect(); wetGain.disconnect(); },
-      };
+      const graph = wrapWetGraph(convolver, convolver, [], wet, () => {
+        try { convolver.disconnect(); } catch { /* noop */ }
+      }, apply);
+      const baseDispose = graph.dispose;
+      graph.dispose = () => { baseDispose(); try { convolver.disconnect(); } catch { /* noop */ } };
+      return graph;
     }
     case 'delay': {
       const wet = Math.max(0, Math.min(1, initial('wet', 1)));
       if (options?.skipNeutral && wet < 1e-4) return null;
       let time = delaySeconds((params.delayTime as string | number) ?? '8n', context.bpm);
-      const delay = create('createDelay', 5);
-      delay.delayTime.value = Math.min(5, time);
-      const feedback = makeGain(Math.max(0, Math.min(0.95, initial('feedback', 0.3))));
+      // Tone.FeedbackDelay uses maxDelay 1s.
+      const delay = create('createDelay', 1);
+      delay.delayTime.value = Math.min(1, time);
+      const feedback = makeGain(Math.max(0, Math.min(0.9, initial('feedback', 0.3))));
       connect(delay, feedback);
       connect(feedback, delay);
-      const applyParams = (key: string, value: ParamValue) => {
+      const apply = (key: string, value: ParamValue) => {
         if (key === 'delayTime') {
           time = delaySeconds(value as string | number, context.bpm);
-          setParamValue(delay.delayTime, Math.min(5, time));
+          setParamValue(delay.delayTime, Math.min(1, time));
         } else if (key === 'feedback') {
-          setParamValue(feedback.gain, Math.max(0, Math.min(0.95, num(value, 0.3))));
+          setParamValue(feedback.gain, Math.max(0, Math.min(0.9, num(value, 0.3))));
         }
       };
       if (wet >= 0.999) {
         return {
           inputs: [delay],
           outputs: [delay],
-          setParam: applyParams,
+          setParam: apply,
           dispose: () => { delay.disconnect(); feedback.disconnect(); },
         };
       }
-      const dry = makeGain(1 - wet);
-      const wetGain = makeGain(wet);
-      connect(delay, wetGain);
-      return {
-        inputs: [delay, dry],
-        outputs: [wetGain, dry],
-        setParam: (key, value) => {
-          if (key === 'wet') {
-            const next = Math.max(0, Math.min(1, num(value, 1)));
-            dry.gain.value = 1 - next;
-            wetGain.gain.value = next;
-          } else {
-            applyParams(key, value);
-          }
-        },
-        dispose: () => { delay.disconnect(); feedback.disconnect(); dry.disconnect(); wetGain.disconnect(); },
-      };
+      return wrapWetGraph(delay, delay, [feedback], wet, () => {
+        try { delay.disconnect(); } catch { /* noop */ }
+        try { feedback.disconnect(); } catch { /* noop */ }
+      }, apply);
     }
     default:
       return null;
   }
+}
+
+export function createOfflineEffect(effectId: string, context: PluginContext): EffectInstance | null {
+  if (!RAW_OFFLINE_EFFECT_IDS.has(effectId)) return null;
+  return nativeEffect(() => {
+    const graph = buildRawGraph(effectId, {}, context);
+    if (!graph) throw new Error(`Unsupported offline effect: ${effectId}`);
+    return {
+      first: graph.inputs[0],
+      last: graph.outputs[0],
+      ready: graph.ready,
+      setParam: graph.setParam,
+      setParamAtTime: graph.setParamAtTime,
+      dispose: graph.dispose,
+    };
+  }, context);
+}
+
+export const NATIVE_OFFLINE_EFFECTS = new Set(['eq3', 'compressor', 'limiter', 'distortion', 'bitcrusher', 'filter', 'reverb', 'delay']);
+
+// Exported for tests and diagnostics.
+export const nativeGainToDb = gainToDb;
+export const nativeDbToGain = dbToGain;
+
+// ---------------------------------------------------------------------------
+// Minimal raw native effect graphs used by the offline mixer fast path.
+// No Tone wrappers or redundant gain stages: each effect exposes the raw
+// input/output boundary nodes so the mixer can wire inserts directly.
+// ---------------------------------------------------------------------------
+
+export interface RawOfflineEffect {
+  inputs: any[];
+  outputs: any[];
+  setParam: (key: string, value: ParamValue) => void;
+  setParamAtTime?: (key: string, value: ParamValue, time: number, rampSeconds: number) => void;
+  dispose: () => void;
+  ready?: Promise<void>;
+}
+
+export function createRawOfflineEffect(
+  effectId: string,
+  params: Record<string, ParamValue>,
+  context: PluginContext,
+  options?: { skipNeutral?: boolean },
+): RawOfflineEffect | null {
+  return buildRawGraph(effectId, params, context, options);
 }
 
 export const RAW_OFFLINE_EFFECT_IDS = new Set(['eq3', 'compressor', 'limiter', 'distortion', 'bitcrusher', 'filter', 'reverb', 'delay']);

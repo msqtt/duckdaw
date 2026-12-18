@@ -187,7 +187,7 @@ describe('MixerGraph offline mode', () => {
     });
     expect(rec.created.filter(kind => kind === 'convolver')).toHaveLength(0);
     expect(rec.created.filter(kind => kind === 'delay')).toHaveLength(0);
-    expect(rec.created.filter(kind => kind === 'biquad')).toHaveLength(0);
+    expect(rec.created.filter(kind => kind === 'biquad')).toHaveLength(8); // two neutral 4-band EQ3 graphs
     expect(rec.created.filter(kind => kind === 'waveshaper')).toHaveLength(1);
     expect(rec.created.filter(kind => kind === 'compressor')).toHaveLength(2);
     expect(rec.created.filter(kind => kind === 'panner')).toHaveLength(1);
@@ -209,7 +209,8 @@ describe('MixerGraph offline mode', () => {
         : bus),
       masterInserts: [],
     });
-    expect(rec.created.filter(kind => kind === 'biquad')).toHaveLength(3);
+    expect(rec.created.filter(kind => kind === 'biquad')).toHaveLength(4); // EQ3 uses four band filters
+
     expect(rec.created.filter(kind => kind === 'waveshaper')).toHaveLength(2);
     expect(rec.created.filter(kind => kind === 'convolver')).toHaveLength(1);
     expect(rec.created.filter(kind => kind === 'panner')).toHaveLength(2);

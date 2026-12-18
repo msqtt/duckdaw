@@ -90,6 +90,7 @@ const growl: InstrumentPlugin = {
         lfoRate: typeof params.lfoRate === 'string' ? params.lfoRate : '8n',
         lfoMin: 120,
         lfoMax: typeof params.cutoff === 'number' ? cutoff : 1400,
+        filterQ: 6,
       }, ctx);
     }
     const poly = new Tone.PolySynth(Tone.FMSynth, {

@@ -44,7 +44,7 @@ function makeShaper(curve: Float32Array): AnyNode {
 const distortionCurve = (amount: number): Float32Array => {
   const k = clampNumber(amount, 0, 1) * 100;
   const deg = Math.PI / 180;
-  const curve = new Float32Array(2048);
+  const curve = new Float32Array(4096);
   for (let i = 0; i < curve.length; i += 1) {
     const x = (i / (curve.length - 1)) * 2 - 1;
     curve[i] = Math.abs(x) < 0.001 ? 0 : ((3 + k) * x * 20 * deg) / (Math.PI + k * Math.abs(x));
@@ -54,28 +54,119 @@ const distortionCurve = (amount: number): Float32Array => {
 
 const crushCurve = (bits: number): Float32Array => {
   const levels = Math.pow(2, clampNumber(Math.round(bits), 1, 16) - 1);
-  const curve = new Float32Array(2048);
+  const curve = new Float32Array(8193);
   for (let i = 0; i < curve.length; i += 1) {
     const x = (i / (curve.length - 1)) * 2 - 1;
-    curve[i] = Math.round(x * levels) / levels;
+    curve[i] = Math.floor(x * levels + 0.5) / levels;
   }
   return curve;
 };
 
-const noiseBuffers = new WeakMap<object, AnyNode>();
+const noiseBuffers = new WeakMap<object, { white?: AnyNode; pink?: AnyNode }>();
 
-function whiteNoiseBuffer(): AnyNode {
+function noiseBuffer(type: 'white' | 'pink' = 'white'): AnyNode {
   const context = getOfflineRenderContext() ?? Tone.getContext();
-  let buffer = noiseBuffers.get(context as unknown as object);
-  if (buffer) return buffer;
+  const key = context as unknown as object;
+  const cache = noiseBuffers.get(key) ?? {};
+  if (cache[type]) return cache[type]!;
   const sampleRate = Math.max(8000, context.sampleRate || 44100);
-  const length = Math.max(1, Math.floor(sampleRate * 2));
-  buffer = create('createBuffer', 1, length, sampleRate);
-  const data = buffer.getChannelData(0);
-  for (let i = 0; i < length; i += 1) data[i] = Math.random() * 2 - 1;
-  noiseBuffers.set(context as unknown as object, buffer);
+  const length = Math.max(1, sampleRate * 5);
+  const buffer = create('createBuffer', 2, length, sampleRate);
+  for (let channel = 0; channel < 2; channel += 1) {
+    const data = buffer.getChannelData(channel);
+    if (type === 'pink') {
+      let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+      for (let i = 0; i < length; i += 1) {
+        const white = Math.random() * 2 - 1;
+        b0 = 0.99886 * b0 + white * 0.0555179;
+        b1 = 0.99332 * b1 + white * 0.0750759;
+        b2 = 0.969 * b2 + white * 0.153852;
+        b3 = 0.8665 * b3 + white * 0.3104856;
+        b4 = 0.55 * b4 + white * 0.5329522;
+        b5 = -0.7616 * b5 - white * 0.016898;
+        data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.11;
+        b6 = white * 0.115926;
+      }
+    } else {
+      for (let i = 0; i < length; i += 1) data[i] = Math.random() * 2 - 1;
+    }
+  }
+  cache[type] = buffer;
+  noiseBuffers.set(key, cache);
   return buffer;
 }
+
+const periodicWaves = new WeakMap<object, Map<string, AnyNode>>();
+
+const BASE_OSCILLATOR_TYPES = new Set(['sine', 'square', 'sawtooth', 'triangle']);
+
+function periodicWave(type: string, phaseDeg: number): AnyNode | null {
+  if (!BASE_OSCILLATOR_TYPES.has(type)) return null;
+  const api = ctxApi();
+  if (typeof api.createPeriodicWave !== 'function') return null;
+  const context = (getOfflineRenderContext() ?? Tone.getContext()) as unknown as object;
+  const phaseRad = ((phaseDeg % 360) + 360) % 360 * Math.PI / 180;
+  const key = `${type}:${phaseRad.toFixed(6)}`;
+  let cache = periodicWaves.get(context);
+  if (!cache) {
+    cache = new Map();
+    periodicWaves.set(context, cache);
+  }
+  const cached = cache.get(key);
+  if (cached) return cached;
+  const periodicWaveSize = 2048;
+  const real = new Float32Array(periodicWaveSize);
+  const imag = new Float32Array(periodicWaveSize);
+  for (let n = 1; n < periodicWaveSize; n += 1) {
+    let b = 0;
+    if (type === 'sine') {
+      b = n === 1 ? 1 : 0;
+    } else if (type === 'square') {
+      b = n % 2 === 1 ? 4 / (n * Math.PI) : 0;
+    } else if (type === 'sawtooth') {
+      b = (2 / (n * Math.PI)) * (n % 2 === 1 ? 1 : -1);
+    } else if (type === 'triangle') {
+      if (n % 2 === 1) {
+        const amp = 2 * Math.pow(2 / (n * Math.PI), 2);
+        b = amp * ((((n - 1) >> 1) & 1) ? -1 : 1);
+      }
+    }
+    real[n] = -b * Math.sin(phaseRad * n);
+    imag[n] = b * Math.cos(phaseRad * n);
+  }
+  try {
+    const wave = api.createPeriodicWave(real, imag);
+    cache.set(key, wave);
+    return wave;
+  } catch {
+    return null;
+  }
+}
+
+function createPhaseOscillator(type: string, phaseDeg: number): AnyNode {
+  const osc = create('createOscillator');
+  const nativeType = type === 'pwm' ? 'square' : type;
+  try { osc.type = BASE_OSCILLATOR_TYPES.has(nativeType) ? nativeType : 'sine'; } catch { osc.type = 'sine'; }
+  const phase = ((phaseDeg % 360) + 360) % 360;
+  if (phase > 1e-6) {
+    const wave = periodicWave(nativeType, phase);
+    if (wave && typeof osc.setPeriodicWave === 'function') {
+      try { osc.setPeriodicWave(wave); } catch { /* keep native type */ }
+    }
+  }
+  return osc;
+}
+
+const equalPowerMix = (wet: number) => {
+  const clamped = clampNumber(wet, 0, 1);
+  return { dry: Math.cos((clamped * Math.PI) / 2), wet: Math.sin((clamped * Math.PI) / 2) };
+};
+
+const applyEqualPowerWet = (dry: AnyNode | null, wet: AnyNode | null, amount: number) => {
+  const mix = equalPowerMix(amount);
+  if (dry) dry.gain.value = mix.dry;
+  if (wet) wet.gain.value = mix.wet;
+};
 
 const SEMITONES: Record<string, number> = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
 
@@ -121,34 +212,104 @@ const safeEnv = (env: Partial<EnvConfig> | undefined): OfflineEnv => ({
   release: Math.max(0.01, Number(env?.release) || 0.2),
 });
 
-function scheduleAmpEnvelope(param: AnyNode, start: number, duration: number, peak: number, env: OfflineEnv) {
+interface EnvelopeCurves {
+  attack?: 'linear' | 'exponential';
+  decay?: 'linear' | 'exponential';
+  release?: 'linear' | 'exponential';
+}
+
+const TONE_CURVES: EnvelopeCurves = { attack: 'linear', decay: 'exponential', release: 'exponential' };
+
+const envelopeTimeConstant = (duration: number) => Math.log(Math.max(0.0001, duration) + 1) / Math.log(200);
+
+const supportsApproach = (param: AnyNode) =>
+  typeof param?.setTargetAtTime === 'function' && typeof param?.cancelAndHoldAtTime === 'function';
+
+// Tone's exponential ramps use exponentialApproachValueAtTime: setTargetAtTime,
+// hold at 90%, then a short linear ramp to the target.
+function approachValue(param: AnyNode, target: number, time: number, duration: number) {
+  const d = Math.max(0.0001, duration);
+  if (supportsApproach(param)) {
+    try {
+      param.setTargetAtTime(target, time, envelopeTimeConstant(d));
+      param.cancelAndHoldAtTime(time + d * 0.9);
+      param.linearRampToValueAtTime(target, time + d);
+      return;
+    } catch { /* fallback below */ }
+  }
+  try { param.linearRampToValueAtTime(target, time + d); } catch { param.value = target; }
+}
+
+function scheduleToneAttackDecay(
+  param: AnyNode,
+  start: number,
+  peak: number,
+  env: OfflineEnv,
+  curves: EnvelopeCurves = TONE_CURVES,
+  retrigger = false,
+) {
   const a = env.attack;
   const d = env.decay;
   const s = env.sustain;
-  const r = env.release;
-  const rel = start + Math.max(0.001, duration);
   const level = Math.max(0, peak);
-  try { param.cancelScheduledValues?.(start); } catch { /* noop */ }
-  param.setValueAtTime(0, start);
-  if (rel <= start + a) {
-    const value = level * ((rel - start) / a);
-    param.linearRampToValueAtTime(value, rel);
-    param.linearRampToValueAtTime(0, rel + r);
-    return rel + r + 0.01;
+  if (retrigger && supportsApproach(param)) {
+    try { param.cancelAndHoldAtTime(start); } catch { /* noop */ }
+  } else {
+    try { param.cancelScheduledValues?.(start); } catch { /* noop */ }
+    param.setValueAtTime(0, start);
   }
-  param.linearRampToValueAtTime(level, start + a);
-  const decayEnd = start + a + d;
-  if (rel <= decayEnd) {
-    const t = (rel - (start + a)) / d;
-    const value = level + (level * s - level) * t;
-    param.linearRampToValueAtTime(value, rel);
-    param.linearRampToValueAtTime(0, rel + r);
-    return rel + r + 0.01;
+  if (curves.attack === 'exponential' && supportsApproach(param)) {
+    approachValue(param, level, start, a);
+  } else {
+    param.linearRampToValueAtTime(level, start + a);
   }
-  param.linearRampToValueAtTime(level * s, decayEnd);
-  param.setValueAtTime(level * s, rel);
-  param.linearRampToValueAtTime(0, rel + r);
-  return rel + r + 0.01;
+  if (s < 1) {
+    const decayStart = start + a;
+    const target = level * s;
+    if (curves.decay !== 'linear' && supportsApproach(param)) {
+      approachValue(param, target, decayStart, d);
+    } else {
+      param.linearRampToValueAtTime(target, decayStart + d);
+    }
+  }
+}
+
+function scheduleToneRelease(
+  param: AnyNode,
+  time: number,
+  env: OfflineEnv,
+  curves: EnvelopeCurves = TONE_CURVES,
+  fallbackValue = 0,
+) {
+  const r = env.release;
+  if (supportsApproach(param)) {
+    try { param.cancelAndHoldAtTime(time); } catch { /* noop */ }
+    if (curves.release === 'linear') {
+      try { param.linearRampToValueAtTime(0, time + r); } catch { /* noop */ }
+    } else {
+      approachValue(param, 0, time, r);
+    }
+    return;
+  }
+  try { param.cancelScheduledValues?.(time); } catch { /* noop */ }
+  try { param.setValueAtTime(Math.max(0, fallbackValue), time); } catch { /* noop */ }
+  try { param.linearRampToValueAtTime(0, time + r); } catch { /* noop */ }
+}
+
+function scheduleOneShotEnvelope(
+  param: AnyNode,
+  start: number,
+  duration: number,
+  peak: number,
+  env: OfflineEnv,
+  curves: EnvelopeCurves = TONE_CURVES,
+  retrigger = false,
+) {
+  scheduleToneAttackDecay(param, start, peak, env, curves, retrigger);
+  const rel = start + Math.max(0.001, duration);
+  const fallback = envelopeValueAt(Math.max(0.001, duration), peak, env);
+  scheduleToneRelease(param, rel, env, curves, fallback);
+  return rel + env.release + 0.01;
 }
 
 function envelopeValueAt(elapsed: number, peak: number, env: OfflineEnv): number {
@@ -160,65 +321,58 @@ function envelopeValueAt(elapsed: number, peak: number, env: OfflineEnv): number
   return peak * env.sustain;
 }
 
-function scheduleFilterEnvelope(param: AnyNode, start: number, duration: number, cutoff: number, octaves: number, env: OfflineEnv) {
+function powCurve2(): Float32Array {
+  const curve = new Float32Array(4097);
+  for (let i = 0; i < curve.length; i += 1) {
+    const x = (i / (curve.length - 1)) * 2 - 1;
+    curve[i] = x <= 0 ? 0 : x * x;
+  }
+  return curve;
+}
+
+function scheduleFilterFallback(
+  filters: AnyNode[],
+  start: number,
+  duration: number,
+  cutoff: number,
+  octaves: number,
+  env: OfflineEnv,
+  held = false,
+) {
   const base = clampNumber(cutoff, 20, 18000);
-  if (!Number.isFinite(octaves) || octaves <= 0) {
+  const oct = Number.isFinite(octaves) && octaves > 0 ? octaves : 0;
+  const rel = start + Math.max(0.001, duration);
+  for (const filter of filters) {
+    const param = filter.frequency;
     try { param.cancelScheduledValues?.(start); } catch { /* noop */ }
     param.setValueAtTime(base, start);
-    return;
+    if (oct <= 0) continue;
+    const attack = start + env.attack;
+    const decayEnd = attack + env.decay;
+    if (held || rel >= decayEnd) {
+      const peak = clampNumber(base * Math.pow(2, oct), 20, 19000);
+      const sustain = clampNumber(base * Math.pow(2, oct * env.sustain), 20, 19000);
+      try { param.exponentialRampToValueAtTime(peak, attack); } catch { /* noop */ }
+      try { param.exponentialRampToValueAtTime(sustain, decayEnd); } catch { /* noop */ }
+      if (!held) {
+        try { param.setValueAtTime(sustain, rel); } catch { /* noop */ }
+        try { param.exponentialRampToValueAtTime(base, rel + env.release); } catch { /* noop */ }
+      }
+    }
   }
-  const a = env.attack;
-  const d = env.decay;
-  const s = env.sustain;
-  const r = env.release;
-  const rel = start + Math.max(0.001, duration);
-  const peak = clampNumber(base * Math.pow(2, octaves), 20, 19000);
-  const sustain = clampNumber(base * Math.pow(2, octaves * s), 20, 19000);
-  const ramp = (value: number, time: number) => {
-    const v = Math.max(1, value);
-    try { param.exponentialRampToValueAtTime(v, time); }
-    catch { try { param.linearRampToValueAtTime(v, time); } catch { param.value = v; } }
-  };
-  try { param.cancelScheduledValues?.(start); } catch { /* noop */ }
-  param.setValueAtTime(base, start);
-  if (rel <= start + a) {
-    const value = base * Math.pow(2, octaves * ((rel - start) / a));
-    ramp(value, rel);
-    ramp(base, rel + r);
-    return;
-  }
-  ramp(peak, start + a);
-  const decayEnd = start + a + d;
-  if (rel <= decayEnd) {
-    const t = (rel - (start + a)) / d;
-    const oct = octaves * (1 + (s - 1) * t);
-    ramp(base * Math.pow(2, oct), rel);
-    ramp(base, rel + r);
-    return;
-  }
-  ramp(sustain, decayEnd);
-  param.setValueAtTime(sustain, rel);
-  ramp(base, rel + r);
 }
 
-function scheduleHeldAmp(param: AnyNode, start: number, velocity: number, env: OfflineEnv) {
-  try { param.cancelScheduledValues?.(start); } catch { /* noop */ }
-  param.setValueAtTime(0, start);
-  param.linearRampToValueAtTime(velocity, start + env.attack);
-  param.linearRampToValueAtTime(velocity * env.sustain, start + env.attack + env.decay);
-}
-
-function scheduleHeldFilter(param: AnyNode, start: number, cutoff: number, octaves: number, env: OfflineEnv) {
+function scheduleHeldFilterRelease(filters: AnyNode[], time: number, cutoff: number, octaves: number, env: OfflineEnv) {
   const base = clampNumber(cutoff, 20, 18000);
-  try { param.cancelScheduledValues?.(start); } catch { /* noop */ }
-  param.setValueAtTime(base, start);
-  if (!Number.isFinite(octaves) || octaves <= 0) return;
-  const ramp = (value: number, time: number) => {
-    try { param.exponentialRampToValueAtTime(Math.max(1, value), time); }
-    catch { try { param.linearRampToValueAtTime(Math.max(1, value), time); } catch { /* noop */ } }
-  };
-  ramp(clampNumber(base * Math.pow(2, octaves), 20, 19000), start + env.attack);
-  ramp(clampNumber(base * Math.pow(2, octaves * env.sustain), 20, 19000), start + env.attack + env.decay);
+  const oct = Number.isFinite(octaves) && octaves > 0 ? octaves : 0;
+  for (const filter of filters) {
+    const param = filter.frequency;
+    try { param.cancelScheduledValues?.(time); } catch { /* noop */ }
+    const current = oct > 0 ? clampNumber(base * Math.pow(2, oct * env.sustain), 20, 19000) : base;
+    try { param.setValueAtTime(current, time); } catch { /* noop */ }
+    if (oct <= 0) continue;
+    try { param.exponentialRampToValueAtTime(base, time + env.release); } catch { /* noop */ }
+  }
 }
 
 export interface OfflineLayerSpec {
@@ -246,6 +400,7 @@ export interface OfflineVoiceConfig {
   sub?: { octave: number; gain: number } | null;
   noise?: { gain: number } | null;
   ampEnv: OfflineEnv;
+  subBypassPostChain?: boolean;
 }
 
 interface LayerRuntime {
@@ -256,10 +411,23 @@ interface LayerRuntime {
   modOsc?: AnyNode;
 }
 
+const FM_VOLUME_GAIN = dbToGain(-10);
+
+function layerGainFactor(spec: OfflineLayerSpec): number {
+  const isFat = spec.type.startsWith('fat');
+  const count = isFat ? Math.max(1, Math.round(spec.count ?? 3)) : 1;
+  const fatScale = isFat ? dbToGain(-6 - count * 1.1) : 1;
+  const fmScale = spec.fm ? FM_VOLUME_GAIN : 1;
+  return (spec.gain ?? 1) * fatScale * fmScale;
+}
+
 export class NativeVoice {
   private layers: LayerRuntime[] = [];
   private filters: AnyNode[] = [];
   private ampGain: AnyNode;
+  private subAmpGain: AnyNode | null = null;
+  private filterEnvSource: AnyNode | null = null;
+  private filterEnvRange: AnyNode | null = null;
   private subOsc?: AnyNode;
   private subGain?: AnyNode;
   private noiseSource?: AnyNode;
@@ -267,11 +435,12 @@ export class NativeVoice {
   private held = false;
   private heldStart = 0;
   private heldVelocity = 0;
+  private heldMidi = 60;
   private nodes: AnyNode[] = [];
   private config: OfflineVoiceConfig;
   private destination: AnyNode;
 
-  constructor(config: OfflineVoiceConfig, destination: AnyNode) {
+  constructor(config: OfflineVoiceConfig, destination: AnyNode, subDestination?: AnyNode) {
     this.config = config;
     this.destination = destination;
     this.ampGain = makeGain(0);
@@ -290,6 +459,21 @@ export class NativeVoice {
         else connect(this.filters[i], this.ampGain);
       }
       filterInput = this.filters[0];
+      const octaves = Math.max(0, config.filter.envOctaves ?? 0);
+      const api = ctxApi();
+      if (octaves > 0 && typeof api.createConstantSource === 'function') {
+        const source = api.createConstantSource();
+        source.offset.value = 0;
+        const shaper = makeShaper(powCurve2());
+        const range = makeGain(Math.max(0, baseFreq * Math.pow(2, octaves) - baseFreq));
+        connect(source, shaper);
+        connect(shaper, range);
+        for (const filter of this.filters) connect(range, filter.frequency);
+        try { source.start(0); } catch { /* noop */ }
+        this.filterEnvSource = source;
+        this.filterEnvRange = range;
+        this.nodes.push(source, shaper, range);
+      }
     }
 
     for (const spec of config.layers) {
@@ -298,25 +482,29 @@ export class NativeVoice {
         this.layers.push({ spec, gain: null, oscs: [] });
         continue;
       }
-      const gain = Math.abs(layerGain - 1) < 1e-6 ? null : makeGain(layerGain);
-      if (gain) {
-        this.nodes.push(gain);
-        connect(gain, filterInput);
-      }
+      const gain = makeGain(layerGainFactor(spec));
+      this.nodes.push(gain);
+      connect(gain, filterInput);
       const isFat = spec.type.startsWith('fat');
       const baseType = isFat ? spec.type.slice(3) : spec.type;
       const nativeType = baseType === 'pwm' ? 'square' : baseType;
-      const count = isFat ? Math.max(1, Math.round(spec.count ?? 1)) : 1;
+      const count = isFat ? Math.max(1, Math.round(spec.count ?? 3)) : 1;
+      const spread = spec.spread ?? (isFat ? 20 : 0);
       const oscs: { osc: AnyNode; detune: number }[] = [];
       for (let i = 0; i < count; i += 1) {
-        const osc = create('createOscillator');
-        try { osc.type = nativeType; } catch { osc.type = 'sine'; }
-        osc.frequency.value = 440;
-        const spread = spec.spread ?? 0;
+        const phaseDeg = isFat ? (i / count) * 360 : 0;
+        let osc: AnyNode;
+        if (isFat && phaseDeg > 1e-6) {
+          osc = createPhaseOscillator(nativeType, phaseDeg);
+        } else {
+          osc = create('createOscillator');
+          try { osc.type = BASE_OSCILLATOR_TYPES.has(nativeType) ? nativeType : 'sine'; } catch { osc.type = 'sine'; }
+        }
+        osc.frequency.value = 0;
         const offset = count > 1 ? (i - (count - 1) / 2) * (spread / Math.max(1, count - 1)) : 0;
         const detune = (spec.detune ?? 0) + offset;
         osc.detune.value = detune;
-        connect(osc, gain ?? filterInput);
+        connect(osc, gain);
         osc.start(0);
         oscs.push({ osc, detune: offset });
         this.nodes.push(osc);
@@ -328,7 +516,9 @@ export class NativeVoice {
         if (carrier) {
           modOsc = create('createOscillator');
           try { modOsc.type = spec.fm.modType === 'square' ? 'square' : 'sine'; } catch { modOsc.type = 'sine'; }
-          modOsc.frequency.value = 440 * Math.max(0.01, spec.fm.harmonicity);
+          const harmonicity = Math.max(0.01, spec.fm.harmonicity);
+          modOsc.frequency.value = 0;
+          modOsc.detune.value = spec.detune ?? 0;
           fmGain = makeGain(0);
           connect(modOsc, fmGain);
           connect(fmGain, carrier.frequency);
@@ -342,22 +532,29 @@ export class NativeVoice {
     if (config.sub && config.sub.gain > 0) {
       this.subOsc = create('createOscillator');
       this.subOsc.type = 'sine';
-      this.subOsc.frequency.value = 440;
+      this.subOsc.frequency.value = 0;
       this.subGain = makeGain(config.sub.gain);
       connect(this.subOsc, this.subGain);
-      connect(this.subGain, this.ampGain);
+      if (config.subBypassPostChain && subDestination) {
+        this.subAmpGain = makeGain(0);
+        connect(this.subGain, this.subAmpGain);
+        connect(this.subAmpGain, subDestination);
+        this.nodes.push(this.subAmpGain);
+      } else {
+        connect(this.subGain, this.ampGain);
+      }
       this.subOsc.start(0);
       this.nodes.push(this.subOsc, this.subGain);
     }
 
     if (config.noise && config.noise.gain > 0) {
       this.noiseSource = create('createBufferSource');
-      this.noiseSource.buffer = whiteNoiseBuffer();
+      this.noiseSource.buffer = noiseBuffer('white');
       this.noiseSource.loop = true;
       this.noiseGain = makeGain(config.noise.gain);
       connect(this.noiseSource, this.noiseGain);
       connect(this.noiseGain, this.ampGain);
-      this.noiseSource.start(0);
+      try { this.noiseSource.start(0); } catch { /* noop */ }
       this.nodes.push(this.noiseSource, this.noiseGain);
     }
   }
@@ -383,14 +580,78 @@ export class NativeVoice {
     }
   }
 
-  private scheduleModEnvelope(start: number, duration: number, midi: number, velocity: number) {
+  private modPeak(layer: LayerRuntime, midi: number, velocity: number): number {
+    if (!layer.spec.fm) return 0;
+    const frequency = midiToFreq(midi + (layer.spec.octave ?? 0) * 12);
+    return frequency * Math.max(0, layer.spec.fm.index) * FM_VOLUME_GAIN * clampNumber(velocity, 0, 1.5);
+  }
+
+  private scheduleModEnvelopeOneShot(start: number, duration: number, midi: number, velocity: number, retrigger = false) {
     for (const layer of this.layers) {
       if (!layer.spec.fm || !layer.fmGain) continue;
       const env = layer.spec.fm.modEnv ?? this.config.ampEnv;
-      const frequency = midiToFreq(midi + (layer.spec.octave ?? 0) * 12);
-      const index = Math.max(0, layer.spec.fm.index) * 0.25;
-      const peak = clampNumber(index * Math.max(40, frequency), 0, 8000) * velocity;
-      scheduleAmpEnvelope(layer.fmGain.gain, start, duration, peak, env);
+      scheduleOneShotEnvelope(layer.fmGain.gain, start, duration, this.modPeak(layer, midi, velocity), env, TONE_CURVES, retrigger);
+    }
+  }
+
+  private scheduleModEnvelopeHeldOn(start: number, midi: number, velocity: number, retrigger = false) {
+    for (const layer of this.layers) {
+      if (!layer.spec.fm || !layer.fmGain) continue;
+      const env = layer.spec.fm.modEnv ?? this.config.ampEnv;
+      scheduleToneAttackDecay(layer.fmGain.gain, start, this.modPeak(layer, midi, velocity), env, TONE_CURVES, retrigger);
+    }
+  }
+
+  private scheduleModEnvelopeHeldOff(time: number, midi: number, velocity: number) {
+    const elapsed = Math.max(0, time - this.heldStart);
+    for (const layer of this.layers) {
+      if (!layer.spec.fm || !layer.fmGain) continue;
+      const env = layer.spec.fm.modEnv ?? this.config.ampEnv;
+      const peak = this.modPeak(layer, midi, velocity);
+      scheduleToneRelease(layer.fmGain.gain, time, env, TONE_CURVES, envelopeValueAt(elapsed, peak, env));
+    }
+  }
+
+  private scheduleFilterOneShot(start: number, duration: number, retrigger = false) {
+    const filter = this.config.filter;
+    if (!filter) return;
+    const octaves = Math.max(0, filter.envOctaves ?? 0);
+    if (octaves <= 0) return;
+    const env = filter.env ?? this.config.ampEnv;
+    if (this.filterEnvSource) {
+      const param = this.filterEnvSource.offset;
+      scheduleToneAttackDecay(param, start, 1, env, TONE_CURVES, retrigger);
+      const rel = start + Math.max(0.001, duration);
+      scheduleToneRelease(param, rel, env, TONE_CURVES, envelopeValueAt(Math.max(0.001, duration), 1, env));
+    } else {
+      scheduleFilterFallback(this.filters, start, duration, filter.cutoff, octaves, env, false);
+    }
+  }
+
+  private scheduleFilterHeldOn(start: number, retrigger = false) {
+    const filter = this.config.filter;
+    if (!filter) return;
+    const octaves = Math.max(0, filter.envOctaves ?? 0);
+    if (octaves <= 0) return;
+    const env = filter.env ?? this.config.ampEnv;
+    if (this.filterEnvSource) {
+      scheduleToneAttackDecay(this.filterEnvSource.offset, start, 1, env, TONE_CURVES, retrigger);
+    } else {
+      scheduleFilterFallback(this.filters, start, 0, filter.cutoff, octaves, env, true);
+    }
+  }
+
+  private scheduleFilterHeldOff(time: number) {
+    const filter = this.config.filter;
+    if (!filter) return;
+    const octaves = Math.max(0, filter.envOctaves ?? 0);
+    if (octaves <= 0) return;
+    const env = filter.env ?? this.config.ampEnv;
+    const elapsed = Math.max(0, time - this.heldStart);
+    if (this.filterEnvSource) {
+      scheduleToneRelease(this.filterEnvSource.offset, time, env, TONE_CURVES, envelopeValueAt(elapsed, 1, env));
+    } else {
+      scheduleHeldFilterRelease(this.filters, time, filter.cutoff, octaves, env);
     }
   }
 
@@ -399,48 +660,41 @@ export class NativeVoice {
     if (fade <= 0) return;
     const fadeStart = start - fade;
     const fadeEnd = start - Math.min(0.0001, fade * 0.25);
-    try {
-      if (typeof this.ampGain.gain.cancelAndHoldAtTime === 'function') {
-        this.ampGain.gain.cancelAndHoldAtTime(fadeStart);
-      } else {
-        this.ampGain.gain.cancelScheduledValues?.(fadeStart);
-      }
-    } catch { /* noop */ }
-    this.ampGain.gain.linearRampToValueAtTime(0, fadeEnd);
+    for (const param of [this.ampGain.gain, ...(this.subAmpGain ? [this.subAmpGain.gain] : [])]) {
+      try {
+        if (typeof param.cancelAndHoldAtTime === 'function') param.cancelAndHoldAtTime(fadeStart);
+        else param.cancelScheduledValues?.(fadeStart);
+      } catch { /* noop */ }
+      param.linearRampToValueAtTime(0, fadeEnd);
+    }
   }
 
-  triggerOneShot(midi: number, start: number, duration: number, velocity: number, steal = false): number {
+  triggerOneShot(midi: number, start: number, duration: number, velocity: number, steal = false, retrigger = false): number {
     if (steal) this.fadeOutBefore(start);
     this.held = false;
     this.scheduleFrequencies(midi, start);
     const ampEnv = this.config.ampEnv;
-    const end = scheduleAmpEnvelope(this.ampGain.gain, start, duration, clampNumber(velocity, 0, 1.5), ampEnv);
-    if (this.config.filter) {
-      const env = this.config.filter.env ?? ampEnv;
-      const octaves = this.config.filter.envOctaves ?? 0;
-      for (const filter of this.filters) {
-        scheduleFilterEnvelope(filter.frequency, start, duration, this.config.filter.cutoff, octaves, env);
-      }
-    }
-    this.scheduleModEnvelope(start, duration, midi, velocity);
+    const peak = clampNumber(velocity, 0, 1.5);
+    const end = scheduleOneShotEnvelope(this.ampGain.gain, start, duration, peak, ampEnv, TONE_CURVES, retrigger);
+    if (this.subAmpGain) scheduleOneShotEnvelope(this.subAmpGain.gain, start, duration, peak, ampEnv, TONE_CURVES, retrigger);
+    this.scheduleFilterOneShot(start, duration, retrigger);
+    this.scheduleModEnvelopeOneShot(start, duration, midi, velocity, retrigger);
     return end;
   }
 
-  triggerHeldOn(midi: number, start: number, velocity: number, steal = false) {
+  triggerHeldOn(midi: number, start: number, velocity: number, steal = false, retrigger = false) {
     if (steal) this.fadeOutBefore(start);
     this.held = true;
     this.heldStart = start;
     this.heldVelocity = velocity;
+    this.heldMidi = midi;
     this.scheduleFrequencies(midi, start);
     const ampEnv = this.config.ampEnv;
-    scheduleHeldAmp(this.ampGain.gain, start, clampNumber(velocity, 0, 1.5), ampEnv);
-    if (this.config.filter) {
-      const env = this.config.filter.env ?? ampEnv;
-      const octaves = this.config.filter.envOctaves ?? 0;
-      for (const filter of this.filters) {
-        scheduleHeldFilter(filter.frequency, start, this.config.filter.cutoff, octaves, env);
-      }
-    }
+    const peak = clampNumber(velocity, 0, 1.5);
+    scheduleToneAttackDecay(this.ampGain.gain, start, peak, ampEnv, TONE_CURVES, retrigger);
+    if (this.subAmpGain) scheduleToneAttackDecay(this.subAmpGain.gain, start, peak, ampEnv, TONE_CURVES, retrigger);
+    this.scheduleFilterHeldOn(start, retrigger);
+    this.scheduleModEnvelopeHeldOn(start, midi, velocity, retrigger);
   }
 
   triggerHeldOff(time: number): number {
@@ -448,21 +702,12 @@ export class NativeVoice {
     this.held = false;
     const env = this.config.ampEnv;
     const elapsed = Math.max(0, time - this.heldStart);
-    const value = envelopeValueAt(elapsed, clampNumber(this.heldVelocity, 0, 1.5), env);
-    try { this.ampGain.gain.cancelScheduledValues?.(time); } catch { /* noop */ }
-    this.ampGain.gain.setValueAtTime(value, time);
-    this.ampGain.gain.linearRampToValueAtTime(0, time + env.release);
-    if (this.config.filter) {
-      const base = clampNumber(this.config.filter.cutoff, 20, 18000);
-      const octaves = this.config.filter.envOctaves ?? 0;
-      const filterEnv = this.config.filter.env ?? env;
-      for (const filter of this.filters) {
-        try { filter.frequency.cancelScheduledValues?.(time); } catch { /* noop */ }
-        const current = base * Math.pow(2, octaves * clampNumber(filterEnv.sustain, 0, 1));
-        try { filter.frequency.setValueAtTime(Math.max(1, current), time); } catch { /* noop */ }
-        try { filter.frequency.exponentialRampToValueAtTime(base, time + filterEnv.release); } catch { /* noop */ }
-      }
-    }
+    const peak = clampNumber(this.heldVelocity, 0, 1.5);
+    const value = envelopeValueAt(elapsed, peak, env);
+    scheduleToneRelease(this.ampGain.gain, time, env, TONE_CURVES, value);
+    if (this.subAmpGain) scheduleToneRelease(this.subAmpGain.gain, time, env, TONE_CURVES, value);
+    this.scheduleFilterHeldOff(time);
+    this.scheduleModEnvelopeHeldOff(time, this.heldMidi, this.heldVelocity);
     return time + env.release + 0.02;
   }
 
@@ -472,30 +717,41 @@ export class NativeVoice {
       const runtime = this.layers[i];
       const nextSpec = config.layers[i];
       if (!nextSpec) continue;
-      runtime.spec = { ...runtime.spec, gain: nextSpec.gain ?? 1 };
-      if (runtime.gain) runtime.gain.gain.value = nextSpec.gain ?? 1;
-      for (const { osc, detune } of runtime.oscs) osc.detune.value = (nextSpec.detune ?? 0) + detune;
+      const gainValue = nextSpec.gain ?? runtime.spec.gain ?? 1;
+      runtime.spec = { ...runtime.spec, ...nextSpec, gain: gainValue };
+      if (runtime.gain) runtime.gain.gain.value = layerGainFactor(runtime.spec);
+      for (const { osc, detune } of runtime.oscs) osc.detune.value = (runtime.spec.detune ?? 0) + detune;
+      if (runtime.modOsc) runtime.modOsc.detune.value = runtime.spec.detune ?? 0;
     }
     if (this.subGain && config.sub) this.subGain.gain.value = config.sub.gain;
     if (this.noiseGain && config.noise) this.noiseGain.gain.value = config.noise.gain;
-    if (config.filter) {
+    if (config.filter && this.filters.length) {
       const freq = clampNumber(config.filter.cutoff, 20, 18000);
+      const octaves = Math.max(0, config.filter.envOctaves ?? 0);
       for (const filter of this.filters) {
         filter.type = config.filter.type;
         try { filter.frequency.setValueAtTime(freq, offlineNow()); } catch { filter.frequency.value = freq; }
         filter.Q.value = Math.max(0.0001, config.filter.q);
+      }
+      if (this.filterEnvRange) {
+        const range = Math.max(0, freq * Math.pow(2, octaves) - freq);
+        try { this.filterEnvRange.gain.setValueAtTime(range, offlineNow()); } catch { this.filterEnvRange.gain.value = range; }
       }
     }
   }
 
   dispose() {
     try { this.ampGain.disconnect(); } catch { /* noop */ }
+    try { this.subAmpGain?.disconnect(); } catch { /* noop */ }
     for (const node of this.nodes) {
       try { node.disconnect(); } catch { /* noop */ }
     }
     this.nodes = [];
     this.layers = [];
     this.filters = [];
+    this.subAmpGain = null;
+    this.filterEnvSource = null;
+    this.filterEnvRange = null;
   }
 }
 
@@ -557,6 +813,7 @@ export class BaseOfflineSynth implements InstrumentInstance {
   protected config: OfflineVoiceConfig;
   protected out: NativeOutput;
   protected voiceBus: AnyNode;
+  protected subBus: AnyNode | null = null;
   protected states: VoiceState[] = [];
   protected heldStates = new Map<string, VoiceState>();
   protected maxVoices: number;
@@ -571,6 +828,10 @@ export class BaseOfflineSynth implements InstrumentInstance {
     this.bpm = options.bpm ?? 120;
     this.out = new NativeOutput(options.level ?? 1);
     this.voiceBus = makeGain(1);
+    if (config.subBypassPostChain) {
+      this.subBus = makeGain(1);
+      connect(this.subBus, this.out.out);
+    }
   }
 
   protected attachPostChain(finalNode: AnyNode) {
@@ -578,10 +839,10 @@ export class BaseOfflineSynth implements InstrumentInstance {
   }
 
   protected createVoice(): NativeVoice {
-    return new NativeVoice(this.config, this.voiceBus);
+    return new NativeVoice(this.config, this.voiceBus, this.subBus ?? undefined);
   }
 
-  protected allocateOneShot(start: number, end: number): { state: VoiceState; steal: boolean } {
+  protected allocateOneShot(start: number, end: number): { state: VoiceState; steal: boolean; retrigger: boolean } {
     let state = this.states.find(candidate => !candidate.held && candidate.busyUntil <= start);
     if (!state && this.states.length < this.maxVoices) {
       state = { voice: this.createVoice(), busyUntil: 0, held: false, note: null, serial: 0, velocity: 0.8 };
@@ -593,12 +854,12 @@ export class BaseOfflineSynth implements InstrumentInstance {
     const steal = state.serial > 0 && state.busyUntil > start + 1e-6;
     state.busyUntil = Math.max(state.busyUntil, end);
     state.serial = ++this.serial;
-    return { state, steal };
+    return { state, steal, retrigger: false };
   }
 
-  protected allocateHeld(note: string, start: number): { state: VoiceState; steal: boolean } {
+  protected allocateHeld(note: string, start: number): { state: VoiceState; steal: boolean; retrigger: boolean } {
     const existing = this.heldStates.get(note);
-    if (existing) return { state: existing, steal: false };
+    if (existing) return { state: existing, steal: false, retrigger: existing.serial > 0 };
     let state = this.states.find(candidate => !candidate.held && candidate.busyUntil <= start);
     if (!state && this.states.length < this.maxVoices) {
       state = { voice: this.createVoice(), busyUntil: 0, held: false, note: null, serial: 0, velocity: 0.8 };
@@ -615,25 +876,25 @@ export class BaseOfflineSynth implements InstrumentInstance {
     state.busyUntil = start;
     state.serial = ++this.serial;
     this.heldStates.set(note, state);
-    return { state, steal };
+    return { state, steal, retrigger: false };
   }
 
   triggerAttackRelease(note: string, duration: number | string, time?: number, velocity = 0.8) {
     const start = Math.max(0, time ?? 0);
     const seconds = durationSeconds(duration, this.bpm);
     const endGuess = start + seconds + this.config.ampEnv.release + 0.02;
-    const { state, steal } = this.allocateOneShot(start, endGuess);
+    const { state, steal, retrigger } = this.allocateOneShot(start, endGuess);
     state.held = false;
     state.note = null;
-    const end = state.voice.triggerOneShot(noteToMidi(note), start, seconds, velocity, steal);
+    const end = state.voice.triggerOneShot(noteToMidi(note), start, seconds, velocity, steal, retrigger);
     state.busyUntil = Math.max(state.busyUntil, end);
   }
 
   triggerAttack(note: string, time?: number, velocity = 0.8) {
     const start = Math.max(0, time ?? 0);
-    const { state, steal } = this.allocateHeld(note, start);
+    const { state, steal, retrigger } = this.allocateHeld(note, start);
     state.velocity = velocity;
-    state.voice.triggerHeldOn(noteToMidi(note), start, velocity, steal);
+    state.voice.triggerHeldOn(noteToMidi(note), start, velocity, steal, retrigger);
   }
 
   triggerRelease(note: string, time?: number) {
@@ -702,6 +963,7 @@ export class BaseOfflineSynth implements InstrumentInstance {
     }
     this.extraNodes = [];
     try { this.voiceBus.disconnect(); } catch { /* noop */ }
+    try { this.subBus?.disconnect(); } catch { /* noop */ }
     this.out.dispose();
   }
 }
@@ -764,8 +1026,9 @@ class OfflineCoreSynth extends BaseOfflineSynth {
       sub: p.sub > 0 ? { octave: -Math.max(1, Math.round(p.subOct)), gain: p.sub } : null,
       noise: null,
       ampEnv: env,
+      subBypassPostChain: true,
     };
-    super(config, { ctx, level: p.level, maxVoices: 8, bpm: ctx.bpm });
+    super(config, { ctx, level: p.level, maxVoices: 32, bpm: ctx.bpm });
     this.p = p;
     this.toneCutoff = Math.max(20, p.cutoff);
     this.toneQ = Math.max(0.0001, p.q);
@@ -831,6 +1094,19 @@ class OfflineCoreSynth extends BaseOfflineSynth {
     this.attachPostChain(cursor);
   }
 
+  private updateFilterLfo(cutoff: number, depth: number) {
+    if (!this.lfoOsc || !this.lfoGain || this.tremGain) return;
+    const sweep = depth * 4000;
+    const lo = Math.max(40, cutoff - sweep / 2);
+    const hi = Math.max(lo, cutoff + sweep / 2);
+    const center = (lo + hi) / 2;
+    const amp = (hi - lo) / 2;
+    for (const filter of this.toneFilters) {
+      try { filter.frequency.setValueAtTime(center, offlineNow()); } catch { filter.frequency.value = center; }
+    }
+    try { this.lfoGain.gain.setValueAtTime(amp, offlineNow()); } catch { this.lfoGain.gain.value = amp; }
+  }
+
   supportsLiveParam(key: string) {
     return new Set([
       'unison', 'spread', 'glide', 'sub', 'subOct', 'cutoff', 'q',
@@ -850,25 +1126,33 @@ class OfflineCoreSynth extends BaseOfflineSynth {
           const cutoff = clampNumber(numeric, 20, 20000);
           this.p.cutoff = cutoff;
           this.toneCutoff = cutoff;
-          if (this.config.filter) this.config.filter.cutoff = cutoff;
-          for (const filter of this.toneFilters) {
-            try { filter.frequency.setValueAtTime(cutoff, offlineNow()); } catch { filter.frequency.value = cutoff; }
+          if (this.lfoOsc && !this.tremGain) {
+            this.updateFilterLfo(cutoff, this.p.lfoDepth);
+          } else {
+            for (const filter of this.toneFilters) {
+              try { filter.frequency.setValueAtTime(cutoff, offlineNow()); } catch { filter.frequency.value = cutoff; }
+            }
           }
-          this.onConfigChanged();
         }
         return;
       case 'q':
         if (Number.isFinite(numeric)) {
           this.toneQ = Math.max(0.0001, numeric);
-          if (this.config.filter) this.config.filter.q = this.toneQ;
           for (const filter of this.toneFilters) filter.Q.value = this.toneQ;
-          this.onConfigChanged();
         }
         return;
       case 'drive':
         if (Number.isFinite(numeric)) {
           this.p.drive = clampNumber(numeric, 0, 1);
           this.shaper.curve = distortionCurve(this.p.drive);
+        }
+        return;
+      case 'crush':
+        if (Number.isFinite(numeric)) {
+          this.p.crush = Math.max(0, Math.round(numeric));
+          if (this.crushShaper) {
+            this.crushShaper.curve = crushCurve(this.p.crush >= 1 ? this.p.crush : 16);
+          }
         }
         return;
       case 'sub':
@@ -895,10 +1179,15 @@ class OfflineCoreSynth extends BaseOfflineSynth {
         if (this.lfoOsc) this.lfoOsc.frequency.value = rateToHz(value as string | number, this.bpm);
         return;
       case 'lfoDepth':
-        if (Number.isFinite(numeric) && this.tremGain && this.lfoDepthGain) {
+        if (Number.isFinite(numeric)) {
           const depth = clampNumber(numeric, 0, 1);
-          this.tremGain.gain.value = 1 - depth / 2;
-          this.lfoDepthGain.gain.value = depth / 2;
+          this.p.lfoDepth = depth;
+          if (this.tremGain && this.lfoDepthGain) {
+            this.tremGain.gain.value = 1 - depth / 2;
+            this.lfoDepthGain.gain.value = depth / 2;
+          } else if (this.lfoOsc && !this.tremGain) {
+            this.updateFilterLfo(this.toneCutoff, depth);
+          }
         }
         return;
       default:
@@ -1017,143 +1306,207 @@ class OfflineOmniSynth extends BaseOfflineSynth {
       this.extraNodes.push(this.crushShaper);
     }
 
-    let branches: AnyNode[] = cursor ? [cursor] : [];
-    const connectBranches = (sources: AnyNode[], targets: AnyNode[]) => {
-      for (const source of sources) for (const target of targets) connect(source, target);
-    };
-
     const filterLfo = s.lfoDepth > 0 && (s.lfoTarget === 'filter' || s.lfoTarget === 'both');
     if (filterLfo) {
-      const dry = makeGain(1 - clampNumber(s.lfoDepth, 0, 1));
-      const wet = makeGain(clampNumber(s.lfoDepth, 0, 1));
-      const filter = makeBiquad('lowpass', 306, 1.5);
+      const depth = clampNumber(s.lfoDepth, 0, 1);
+      const mix = equalPowerMix(depth);
+      const dry = makeGain(mix.dry);
+      const wet = makeGain(mix.wet);
+      const sum = makeGain(1);
+      const min = 120;
+      const max = 120 * Math.pow(2, 2.7);
+      const center = (min + max) / 2;
+      const amp = ((max - min) * 0.85) / 2;
+      const filter = makeBiquad('lowpass', center, 1);
       const lfo = create('createOscillator');
       lfo.type = 'sine';
       lfo.frequency.value = clampNumber(s.lfoRate, 0.05, 20);
-      const lfoGain = makeGain(230);
+      const lfoGain = makeGain(amp);
       connect(lfo, lfoGain);
       connect(lfoGain, filter.frequency);
-      lfo.start(0);
+      try { lfo.start(0); } catch { /* noop */ }
+      connect(cursor, dry);
+      connect(dry, sum);
+      connect(cursor, filter);
       connect(filter, wet);
-      connectBranches(branches, [dry, filter]);
-      branches = [dry, wet];
+      connect(wet, sum);
       this.autoFilterDry = dry;
       this.autoFilterWet = wet;
       this.autoFilterNode = filter;
       this.autoFilterLfo = lfo;
       this.autoFilterLfoGain = lfoGain;
-      this.extraNodes.push(dry, wet, filter, lfo, lfoGain);
+      this.extraNodes.push(dry, wet, sum, filter, lfo, lfoGain);
+      cursor = sum;
     }
 
     const ampLfo = s.lfoDepth > 0 && (s.lfoTarget === 'amp' || s.lfoTarget === 'both');
     if (ampLfo) {
-      const dry = makeGain(1 - clampNumber(s.lfoDepth, 0, 1));
-      const wet = makeGain(clampNumber(s.lfoDepth, 0, 1));
       const depth = 0.85;
-      const trem = makeGain(1 - depth / 2);
-      const lfo = create('createOscillator');
-      lfo.type = 'sine';
+      const wetAmount = clampNumber(s.lfoDepth, 0, 1);
+      const mix = equalPowerMix(wetAmount);
+      const dry = makeGain(mix.dry);
+      const wet = makeGain(mix.wet);
+      const sum = makeGain(1);
+      const trem = makeGain(0.5);
+      const lfo = createPhaseOscillator('sine', 90);
       lfo.frequency.value = clampNumber(s.lfoRate, 0.05, 20);
-      const lfoGain = makeGain(depth / 2);
+      const lfoGain = makeGain(-depth / 2);
       connect(lfo, lfoGain);
       connect(lfoGain, trem.gain);
-      lfo.start(0);
+      try { lfo.start(0); } catch { /* noop */ }
+      connect(cursor, dry);
+      connect(dry, sum);
+      connect(cursor, trem);
       connect(trem, wet);
-      connectBranches(branches, [dry, trem]);
-      branches = [dry, wet];
+      connect(wet, sum);
       this.tremDry = dry;
       this.tremWet = wet;
       this.tremGain = trem;
       this.tremLfo = lfo;
       this.tremLfoGain = lfoGain;
-      this.extraNodes.push(dry, wet, trem, lfo, lfoGain);
+      this.extraNodes.push(dry, wet, sum, trem, lfo, lfoGain);
+      cursor = sum;
     }
 
     if (s.chorus > 0) {
       const amount = clampNumber(s.chorus, 0, 1);
-      const dry = makeGain(1 - amount);
-      const wet = makeGain(amount);
+      const mix = equalPowerMix(amount);
+      const dry = makeGain(mix.dry);
+      const wet = makeGain(mix.wet);
+      const sum = makeGain(1);
+      connect(cursor, dry);
+      connect(dry, sum);
       const chorusInput = makeGain(1);
       try {
-        chorusInput.channelCount = 1;
+        chorusInput.channelCount = 2;
         chorusInput.channelCountMode = 'explicit';
         chorusInput.channelInterpretation = 'speakers';
       } catch { /* noop */ }
-      connectBranches(branches, [dry, chorusInput]);
+      connect(cursor, chorusInput);
+      const center = 0.0035;
+      const deviation = center * 0.55;
+      const delayL = create('createDelay', 1);
+      delayL.delayTime.value = center;
+      const delayR = create('createDelay', 1);
+      delayR.delayTime.value = center;
+      const lfo = create('createOscillator');
+      lfo.type = 'sine';
+      lfo.frequency.value = 1.2;
+      const lfoGainL = makeGain(deviation);
+      const lfoGainR = makeGain(-deviation);
+      connect(lfo, lfoGainL);
+      connect(lfoGainL, delayL.delayTime);
+      connect(lfo, lfoGainR);
+      connect(lfoGainR, delayR.delayTime);
+      try { lfo.start(0); } catch { /* noop */ }
       const api = ctxApi();
-      if (typeof api.createStereoPanner === 'function') {
-        const delayL = create('createDelay', 0.1);
-        delayL.delayTime.value = 0.0035;
-        const delayR = create('createDelay', 0.1);
-        delayR.delayTime.value = 0.0052;
-        const lfoL = create('createOscillator');
-        lfoL.type = 'sine';
-        lfoL.frequency.value = 1.15;
-        const lfoR = create('createOscillator');
-        lfoR.type = 'sine';
-        lfoR.frequency.value = 1.25;
-        const lfoGainL = makeGain(0.001);
-        const lfoGainR = makeGain(0.0012);
-        connect(lfoL, lfoGainL);
-        connect(lfoGainL, delayL.delayTime);
-        lfoL.start(0);
-        connect(lfoR, lfoGainR);
-        connect(lfoGainR, delayR.delayTime);
-        lfoR.start(0);
+      const hasSplitter = typeof api.createChannelSplitter === 'function' && typeof api.createChannelMerger === 'function';
+      const nodes: AnyNode[] = [dry, wet, sum, chorusInput, delayL, delayR, lfo, lfoGainL, lfoGainR];
+      if (hasSplitter) {
+        const splitter = api.createChannelSplitter(2);
+        const merger = api.createChannelMerger(2);
+        connect(chorusInput, splitter);
+        const link = (source: AnyNode, target: AnyNode, outIndex: number, inIndex: number) => {
+          try { source.connect(target, outIndex, inIndex); } catch { /* noop */ }
+        };
+        link(splitter, delayL, 0, 0);
+        link(splitter, delayR, 1, 0);
+        link(delayL, merger, 0, 0);
+        link(delayR, merger, 0, 1);
+        connect(merger, wet);
+        nodes.push(splitter, merger);
+      } else {
         connect(chorusInput, delayL);
         connect(chorusInput, delayR);
-        const panL = api.createStereoPanner();
-        panL.pan.value = -1;
-        const panR = api.createStereoPanner();
-        panR.pan.value = 1;
-        connect(delayL, panL);
-        connect(delayR, panR);
-        connect(panL, wet);
-        connect(panR, wet);
-        this.chorusDelay = delayL;
-        this.chorusLfo = lfoL;
-        this.chorusLfoGain = lfoGainL;
-        this.extraNodes.push(dry, wet, chorusInput, delayL, delayR, lfoL, lfoR, lfoGainL, lfoGainR, panL, panR);
-      } else {
-        const delay = create('createDelay', 0.1);
-        delay.delayTime.value = 0.0035;
-        const lfo = create('createOscillator');
-        lfo.type = 'sine';
-        lfo.frequency.value = 1.2;
-        const lfoGain = makeGain(0.001);
-        connect(lfo, lfoGain);
-        connect(lfoGain, delay.delayTime);
-        lfo.start(0);
-        connect(chorusInput, delay);
-        connect(delay, wet);
-        this.chorusDelay = delay;
-        this.chorusLfo = lfo;
-        this.chorusLfoGain = lfoGain;
-        this.extraNodes.push(dry, wet, chorusInput, delay, lfo, lfoGain);
+        connect(delayL, wet);
+        connect(delayR, wet);
       }
-      branches = [dry, wet];
+      connect(wet, sum);
       this.chorusDry = dry;
       this.chorusWet = wet;
+      this.chorusDelay = delayL;
+      this.chorusLfo = lfo;
+      this.chorusLfoGain = lfoGainL;
+      this.extraNodes.push(...nodes);
+      cursor = sum;
     }
 
     if (s.delayMix > 0) {
-      const dry = makeGain(1 - clampNumber(s.delayMix, 0, 1));
-      const wet = makeGain(clampNumber(s.delayMix, 0, 1));
-      const delay = create('createDelay', 2);
-      delay.delayTime.value = clampNumber(s.delayTime, 0.02, 1);
-      const feedback = makeGain(clampNumber(s.delayFeedback, 0, 0.9));
+      const amount = clampNumber(s.delayMix, 0, 1);
+      const mix = equalPowerMix(amount);
+      const dry = makeGain(mix.dry);
+      const wet = makeGain(mix.wet);
+      const sum = makeGain(1);
+      const delay = create('createDelay', 1);
+      delay.delayTime.value = clampNumber(s.delayTime, 0.02, 0.75);
+      const feedback = makeGain(clampNumber(s.delayFeedback, 0, 0.85));
+      connect(delay, feedback);
+      connect(feedback, delay);
+      connect(cursor, dry);
+      connect(dry, sum);
+      connect(cursor, delay);
       connect(delay, wet);
-      connect(delay, feedback); connect(feedback, delay);
-      connectBranches(branches, [dry, delay]);
-      branches = [dry, wet];
+      connect(wet, sum);
       this.delayDry = dry;
       this.delayWet = wet;
       this.delayNode = delay;
       this.delayFeedbackGain = feedback;
-      this.extraNodes.push(dry, wet, delay, feedback);
+      this.extraNodes.push(dry, wet, sum, delay, feedback);
+      cursor = sum;
     }
 
-    for (const branch of branches) connect(branch, this.out.out);
+    connect(cursor, this.out.out);
+  }
+
+  // Mirrors OmniSynth's own voice pool: live Omni reuses a non-held voice even
+  // while its previous release is still ringing, and only steals when every
+  // slot is held.
+  protected allocateOneShot(start: number, end: number): { state: VoiceState; steal: boolean; retrigger: boolean } {
+    let state = this.states.find(candidate => !candidate.held && candidate.busyUntil <= start);
+    if (!state) state = this.states.find(candidate => !candidate.held);
+    if (!state && this.states.length < this.maxVoices) {
+      state = { voice: this.createVoice(), busyUntil: 0, held: false, note: null, serial: 0, velocity: 0.8 };
+      this.states.push(state);
+    }
+    if (!state) {
+      state = this.states.reduce((oldest, candidate) => candidate.serial < oldest.serial ? candidate : oldest, this.states[0]);
+      for (const [heldNote, heldState] of [...this.heldStates]) {
+        if (heldState === state) this.heldStates.delete(heldNote);
+      }
+      state.held = false;
+      state.note = null;
+    }
+    const retrigger = state.serial > 0 && state.busyUntil > start + 1e-6;
+    state.busyUntil = Math.max(state.busyUntil, end);
+    state.serial = ++this.serial;
+    return { state, steal: false, retrigger };
+  }
+
+  protected allocateHeld(note: string, start: number): { state: VoiceState; steal: boolean; retrigger: boolean } {
+    const existing = this.heldStates.get(note);
+    if (existing) return { state: existing, steal: false, retrigger: existing.serial > 0 };
+    let state = this.states.find(candidate => !candidate.held && candidate.busyUntil <= start);
+    if (!state) {
+      state = this.states.find(candidate => !candidate.held);
+      if (!state && this.states.length < this.maxVoices) {
+        state = { voice: this.createVoice(), busyUntil: 0, held: false, note: null, serial: 0, velocity: 0.8 };
+        this.states.push(state);
+      } else if (!state) {
+        state = this.states.reduce((oldest, candidate) => candidate.serial < oldest.serial ? candidate : oldest, this.states[0]);
+        for (const [heldNote, heldState] of [...this.heldStates]) {
+          if (heldState === state) this.heldStates.delete(heldNote);
+        }
+        state.held = false;
+        state.note = null;
+      }
+    }
+    const retrigger = state.serial > 0;
+    state.held = true;
+    state.note = note;
+    state.busyUntil = start;
+    state.serial = ++this.serial;
+    this.heldStates.set(note, state);
+    return { state, steal: false, retrigger };
   }
 
   supportsLiveParam(key: string) {
@@ -1234,8 +1587,8 @@ class OfflineOmniSynth extends BaseOfflineSynth {
         if (Number.isFinite(numeric)) {
           const depth = clampNumber(numeric, 0, 1);
           s.lfoDepth = depth;
-          if (this.autoFilterDry && this.autoFilterWet) { this.autoFilterDry.gain.value = 1 - depth; this.autoFilterWet.gain.value = depth; }
-          if (this.tremDry && this.tremWet) { this.tremDry.gain.value = 1 - depth; this.tremWet.gain.value = depth; }
+          applyEqualPowerWet(this.autoFilterDry, this.autoFilterWet, depth);
+          applyEqualPowerWet(this.tremDry, this.tremWet, depth);
         }
         return;
       case 'drive':
@@ -1253,20 +1606,26 @@ class OfflineOmniSynth extends BaseOfflineSynth {
       case 'chorus':
         if (Number.isFinite(numeric)) {
           s.chorus = clampNumber(numeric, 0, 1);
-          if (this.chorusDry && this.chorusWet) { this.chorusDry.gain.value = 1 - s.chorus; this.chorusWet.gain.value = s.chorus; }
+          applyEqualPowerWet(this.chorusDry, this.chorusWet, s.chorus);
         }
         return;
       case 'delayMix':
         if (Number.isFinite(numeric)) {
           s.delayMix = clampNumber(numeric, 0, 1);
-          if (this.delayDry && this.delayWet) { this.delayDry.gain.value = 1 - s.delayMix; this.delayWet.gain.value = s.delayMix; }
+          applyEqualPowerWet(this.delayDry, this.delayWet, s.delayMix);
         }
         return;
       case 'delayTime':
-        if (Number.isFinite(numeric)) { s.delayTime = clampNumber(numeric, 0.02, 1); if (this.delayNode) this.delayNode.delayTime.value = s.delayTime; }
+        if (Number.isFinite(numeric)) {
+          s.delayTime = clampNumber(numeric, 0.02, 0.75);
+          if (this.delayNode) this.delayNode.delayTime.value = s.delayTime;
+        }
         return;
       case 'delayFeedback':
-        if (Number.isFinite(numeric)) { s.delayFeedback = clampNumber(numeric, 0, 0.9); if (this.delayFeedbackGain) this.delayFeedbackGain.gain.value = s.delayFeedback; }
+        if (Number.isFinite(numeric)) {
+          s.delayFeedback = clampNumber(numeric, 0, 0.85);
+          if (this.delayFeedbackGain) this.delayFeedbackGain.gain.value = s.delayFeedback;
+        }
         return;
       case 'level':
         if (Number.isFinite(numeric)) { s.level = clampNumber(numeric, 0, 1); this.out.setLevel(s.level); }
@@ -1302,7 +1661,7 @@ export class OfflinePolySynth extends BaseOfflineSynth {
       noise: null,
       ampEnv: safeEnv(spec.env),
     };
-    super(config, { ctx, level: spec.level ?? 1, maxVoices: spec.maxVoices ?? 12, bpm: ctx.bpm });
+    super(config, { ctx, level: spec.level ?? 1, maxVoices: spec.maxVoices ?? 32, bpm: ctx.bpm });
     this.attachPostChain(this.voiceBus);
   }
 }
@@ -1325,18 +1684,20 @@ export function buildOfflineGrowl(
     lfoRate?: string;
     lfoMin?: number;
     lfoMax?: number;
+    filterQ?: number;
     level?: number;
   },
   ctx: PluginContext,
 ): InstrumentInstance {
   const env = safeEnv(opts.env);
   const modEnv = safeEnv({ attack: 0.01, decay: 0.15, sustain: 0.6, release: 0.1, ...opts.modEnv });
+  const cutoff = Math.max(20, opts.cutoff ?? 1400);
   const config: OfflineVoiceConfig = {
     layers: [{
       type: opts.oscType ?? 'sawtooth', count: 1, spread: 0, detune: 0, octave: 0, gain: 1,
       fm: { harmonicity: opts.harmonicity, index: opts.modIndex, modType: opts.modType ?? 'square', modEnv },
     }],
-    filter: { type: 'lowpass', stages: 2, cutoff: opts.cutoff, q: 6 },
+    filter: undefined,
     sub: null,
     noise: null,
     ampEnv: env,
@@ -1347,17 +1708,18 @@ export function buildOfflineGrowl(
     private lfo?: AnyNode;
     private lfoGain?: AnyNode;
     constructor() {
-      super(config, { ctx, level: opts.level ?? 0.6, maxVoices: 8, bpm: ctx.bpm });
+      super(config, { ctx, level: opts.level ?? 0.6, maxVoices: 32, bpm: ctx.bpm });
+      const filterQ = Math.max(0, opts.filterQ ?? 1);
       this.shaper = makeShaper(distortionCurve(opts.drive));
       connect(this.voiceBus, this.shaper);
-      this.filters = [makeBiquad('lowpass', opts.cutoff, 6), makeBiquad('lowpass', opts.cutoff, 6)];
+      this.filters = [makeBiquad('lowpass', cutoff, filterQ), makeBiquad('lowpass', cutoff, filterQ)];
       connect(this.shaper, this.filters[0]);
       connect(this.filters[0], this.filters[1]);
       let cursor: AnyNode = this.filters[1];
       this.extraNodes.push(this.shaper, ...this.filters);
       if (opts.lfoRate) {
         const min = opts.lfoMin ?? 120;
-        const max = opts.lfoMax ?? Math.max(1400, opts.cutoff);
+        const max = Math.max(min + 1, opts.lfoMax ?? Math.max(1400, cutoff));
         const center = (min + max) / 2;
         const amp = (max - min) / 2;
         for (const filter of this.filters) filter.frequency.value = center;
@@ -1367,7 +1729,7 @@ export function buildOfflineGrowl(
         this.lfoGain = makeGain(amp);
         connect(this.lfo, this.lfoGain);
         for (const filter of this.filters) connect(this.lfoGain, filter.frequency);
-        this.lfo.start(0);
+        try { this.lfo.start(0); } catch { /* noop */ }
         this.extraNodes.push(this.lfo, this.lfoGain);
       }
       this.attachPostChain(cursor);
@@ -1382,10 +1744,16 @@ export function buildOfflineGrowl(
         return;
       }
       if (key === 'cutoff' && Number.isFinite(numeric)) {
-        const cutoff = Math.max(20, numeric);
-        if (this.config.filter) this.config.filter.cutoff = cutoff;
-        for (const filter of this.filters) if (!this.lfo) filter.frequency.value = cutoff;
-        this.onConfigChanged();
+        const next = Math.max(20, numeric);
+        if (this.lfo && this.lfoGain) {
+          const min = opts.lfoMin ?? 120;
+          const max = Math.max(min + 1, next);
+          const center = (min + max) / 2;
+          for (const filter of this.filters) filter.frequency.value = center;
+          this.lfoGain.gain.value = (max - min) / 2;
+        } else {
+          for (const filter of this.filters) filter.frequency.value = next;
+        }
         return;
       }
       super.setParam(key, value);
@@ -1416,28 +1784,22 @@ interface DrumNoteSpec {
 }
 
 class DrumComponentPool {
-  private static readonly MAX_VOICES = 2;
-  private states: { voice: DrumComponentVoice; busyUntil: number }[] = [];
+  private voice: DrumComponentVoice | null = null;
+  private last = -Infinity;
+  private hits = 0;
   constructor(private spec: DrumComponentSpec, private destination: AnyNode) {}
   trigger(midi: number, duration: number, start: number, velocity: number): number {
-    const release = this.spec.env?.release ?? 0.1;
-    const endGuess = start + Math.max(0.02, duration) + release + 0.02;
-    let state = this.states.find(candidate => candidate.busyUntil <= start);
-    if (!state && this.states.length < DrumComponentPool.MAX_VOICES) {
-      state = { voice: new DrumComponentVoice(this.spec, this.destination), busyUntil: 0 };
-      this.states.push(state);
-    }
-    if (!state) {
-      state = this.states.reduce((oldest, candidate) => candidate.busyUntil < oldest.busyUntil ? candidate : oldest, this.states[0]);
-    }
-    state.busyUntil = Math.max(state.busyUntil, endGuess);
-    const end = state.voice.trigger(midi, duration, start, velocity);
-    state.busyUntil = Math.max(state.busyUntil, end);
-    return end;
+    let t = start;
+    if (t <= this.last && t > this.last - 0.05) t = this.last + 0.0005;
+    this.last = t;
+    if (!this.voice) this.voice = new DrumComponentVoice(this.spec, this.destination);
+    const retrigger = this.hits > 0;
+    this.hits += 1;
+    return this.voice.trigger(midi, duration, t, velocity, retrigger);
   }
   dispose() {
-    for (const state of this.states) state.voice.dispose();
-    this.states = [];
+    this.voice?.dispose();
+    this.voice = null;
   }
 }
 
@@ -1448,40 +1810,54 @@ class DrumComponentVoice {
   private nodes: AnyNode[] = [];
   constructor(private spec: DrumComponentSpec, destination: AnyNode) {
     this.gain = makeGain(0);
-    connect(this.gain, destination);
     if (spec.kind === 'membrane') {
       this.source = create('createOscillator');
       this.source.type = 'sine';
-      this.source.frequency.value = midiToFreq(spec.midi ?? 36);
+      this.source.frequency.value = 0;
     } else {
       this.source = create('createBufferSource');
-      this.source.buffer = whiteNoiseBuffer();
+      this.source.buffer = noiseBuffer(spec.noiseType ?? 'white');
       this.source.loop = true;
     }
     if (spec.kind === 'noise' && spec.filterType && spec.filterFrequency) {
       this.filter = makeBiquad(spec.filterType, spec.filterFrequency, spec.filterQ ?? 1);
-      connect(this.source, this.filter);
-      connect(this.filter, this.gain);
+      // Live NoiseSynth envelopes first, then the external tone filter.
+      connect(this.source, this.gain);
+      connect(this.gain, this.filter);
+      connect(this.filter, destination);
       this.nodes.push(this.filter);
     } else {
       connect(this.source, this.gain);
+      connect(this.gain, destination);
     }
     this.source.start(0);
     this.nodes.push(this.source, this.gain);
   }
-  trigger(midi: number, duration: number, start: number, velocity: number): number {
+  trigger(midi: number, duration: number, start: number, velocity: number, retrigger = false): number {
     const spec = this.spec;
     const env = safeEnv(spec.env);
+    const curves: EnvelopeCurves = spec.kind === 'membrane'
+      ? { attack: 'exponential', decay: 'exponential', release: 'exponential' }
+      : { attack: 'linear', decay: 'exponential', release: 'exponential' };
     if (spec.kind === 'membrane') {
       const base = midiToFreq(spec.midi ?? midi);
-      const startFreq = Math.min(19000, base * Math.pow(2, spec.octaves ?? 0));
-      const pitchTime = Math.max(0.004, (spec.pitchDecay ?? 0.02) * 4);
+      const octaves = spec.octaves ?? 1;
+      const startFreq = Math.min(19000, Math.max(1, base * octaves));
+      const pitchTime = Math.max(0.0001, spec.pitchDecay ?? 0.02);
       try { this.source.frequency.cancelScheduledValues?.(start); } catch { /* noop */ }
       this.source.frequency.setValueAtTime(startFreq, start);
       try { this.source.frequency.exponentialRampToValueAtTime(Math.max(1, base), start + pitchTime); }
       catch { this.source.frequency.linearRampToValueAtTime(Math.max(1, base), start + pitchTime); }
     }
-    return scheduleAmpEnvelope(this.gain.gain, start, duration, clampNumber(velocity, 0, 1.5) * clampNumber(spec.level, 0, 1.5), env);
+    return scheduleOneShotEnvelope(
+      this.gain.gain,
+      start,
+      duration,
+      clampNumber(velocity, 0, 1.5) * clampNumber(spec.level, 0, 1.5),
+      env,
+      curves,
+      retrigger,
+    );
   }
   dispose() {
     for (const node of this.nodes) {
@@ -1495,7 +1871,7 @@ const DRUM_COMPONENTS: Record<string, DrumComponentSpec> = {
   kick: { kind: 'membrane', midi: 24, level: 1.1, env: { attack: 0.001, decay: 0.32, sustain: 0, release: 0.08 }, pitchDecay: 0.03, octaves: 5 },
   snareNoise: { kind: 'noise', level: 0.7, env: { attack: 0.001, decay: 0.14, sustain: 0, release: 0.05 }, filterType: 'bandpass', filterFrequency: 1800, filterQ: 0.9 },
   snareBody: { kind: 'membrane', midi: 43, level: 0.5, env: { attack: 0.001, decay: 0.09, sustain: 0, release: 0.03 }, pitchDecay: 0.01, octaves: 1.2 },
-  clap: { kind: 'noise', level: 0.8, env: { attack: 0.002, decay: 0.22, sustain: 0, release: 0.08 }, filterType: 'bandpass', filterFrequency: 1300, filterQ: 1.6 },
+  clap: { kind: 'noise', noiseType: 'pink', level: 0.8, env: { attack: 0.002, decay: 0.22, sustain: 0, release: 0.08 }, filterType: 'bandpass', filterFrequency: 1300, filterQ: 1.6 },
   hatClosed: { kind: 'noise', level: 0.45, env: { attack: 0.001, decay: 0.045, sustain: 0, release: 0.02 }, filterType: 'highpass', filterFrequency: 7500, filterQ: 0.7 },
   hatOpen: { kind: 'noise', level: 0.4, env: { attack: 0.001, decay: 0.32, sustain: 0, release: 0.1 }, filterType: 'highpass', filterFrequency: 6800, filterQ: 0.7 },
   rim: { kind: 'membrane', midi: 48, level: 0.6, env: { attack: 0.001, decay: 0.035, sustain: 0, release: 0.02 }, pitchDecay: 0.004, octaves: 0.6 },
@@ -1525,8 +1901,10 @@ export class OfflineDrumKit implements InstrumentInstance {
   private output: NativeOutput;
   private nodes: AnyNode[] = [];
   private disposed = false;
+  private bpm: number;
 
   constructor(ctx: PluginContext) {
+    this.bpm = ctx.bpm ?? 120;
     this.output = new NativeOutput(0.9);
     for (const [name, spec] of Object.entries(DRUM_COMPONENTS)) {
       const pool = new DrumComponentPool(spec, this.output.out);
@@ -1537,7 +1915,7 @@ export class OfflineDrumKit implements InstrumentInstance {
 
   triggerAttackRelease(note: string, duration: number | string, time?: number, velocity = 0.8) {
     const start = Math.max(0, time ?? 0);
-    const seconds = durationSeconds(duration, 120);
+    const seconds = durationSeconds(duration, this.bpm);
     const names = DRUM_MAP[note] ?? ['hatClosed'];
     let midi = 60;
     try { midi = noteToMidi(note); } catch { /* noop */ }
@@ -1545,10 +1923,7 @@ export class OfflineDrumKit implements InstrumentInstance {
       const pool = this.pools.get(name);
       const spec = DRUM_COMPONENTS[name];
       if (!pool || !spec) continue;
-      const dur = spec.kind === 'noise' || spec.kind === 'membrane'
-        ? Math.max(0.02, pickDrumDuration(name, seconds, spec))
-        : seconds;
-      pool.trigger(spec.midi ?? midi, dur, start, velocity);
+      pool.trigger(spec.midi ?? midi, Math.max(0.001, seconds), start, velocity);
     }
   }
 
@@ -1571,14 +1946,6 @@ export class OfflineDrumKit implements InstrumentInstance {
     this.pools.clear();
     this.output.dispose();
   }
-}
-
-// Drum envelope decay defines the tail; sustain=0 means the note can end
-// naturally even if the MIDI note is longer than the decay.
-function pickDrumDuration(_name: string, midiDuration: number, spec: DrumComponentSpec): number {
-  const env = spec.env;
-  const natural = env.attack + env.decay + env.release;
-  return Math.min(midiDuration, natural);
 }
 
 export function createOfflineDrumKit(ctx: PluginContext): InstrumentInstance {
@@ -1617,8 +1984,10 @@ class OfflineSampler implements InstrumentInstance {
   private settings: OfflineSamplerSettingsInput;
   private sources: AnyNode[] = [];
   private disposed = false;
+  private bpm: number;
 
-  constructor(settings: OfflineSamplerSettingsInput, buffer: AudioBuffer | null) {
+  constructor(settings: OfflineSamplerSettingsInput, buffer: AudioBuffer | null, bpm = 120) {
+    this.bpm = bpm;
     this.settings = { ...settings, env: safeEnv(settings.env) };
     this.output = new NativeOutput(clampNumber(settings.level, 0, 1));
     this.sum = makeGain(1);
@@ -1709,7 +2078,7 @@ class OfflineSampler implements InstrumentInstance {
     } catch { /* noop */ }
 
     if (!s.oneShot) {
-      const noteSeconds = Math.max(0.01, durationSeconds(duration, 60));
+      const noteSeconds = Math.max(0.01, durationSeconds(duration, this.bpm));
       const rel = when + noteSeconds;
       const valueAtRel = envelopeValueAt(noteSeconds, peak, env);
       try {
@@ -1722,7 +2091,7 @@ class OfflineSampler implements InstrumentInstance {
         try { source.stop(rel + release + 0.02); } catch { /* ignore if already ended */ }
       }
     } else if (s.loop) {
-      stopAt(when + Math.max(0.01, durationSeconds(duration, 60)) + release + 0.02);
+      stopAt(when + Math.max(0.01, durationSeconds(duration, this.bpm)) + release + 0.02);
     }
   }
 
@@ -1791,6 +2160,5 @@ class OfflineSampler implements InstrumentInstance {
 export function buildOfflineSampler(settings: OfflineSamplerSettingsInput, sampleKey: string, ctx?: PluginContext): InstrumentInstance | null {
   const buffer = getOfflineSampleBuffer(sampleKey);
   if (!buffer) return null;
-  void ctx;
-  return new OfflineSampler(settings, buffer);
+  return new OfflineSampler(settings, buffer, ctx?.bpm ?? 120);
 }
