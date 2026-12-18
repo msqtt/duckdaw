@@ -99,6 +99,7 @@ interface SignalFlowEdge {
   c1: GraphPoint;
   c2: GraphPoint;
   end: GraphPoint;
+  length: number;
 }
 
 function parseFlowColor(color: string): FlowColor | null {
@@ -150,49 +151,59 @@ function flowSeed(id: string) {
   return (hash % 997) / 997;
 }
 
-function drawFlowComet(
+function flowCurveLength(edge: Omit<SignalFlowEdge, 'length'>): number {
+  let total = 0;
+  let previous = flowPoint(edge as SignalFlowEdge, 0);
+  for (let index = 1; index <= 16; index += 1) {
+    const point = flowPoint(edge as SignalFlowEdge, index / 16);
+    total += Math.hypot(point.x - previous.x, point.y - previous.y);
+    previous = point;
+  }
+  return total;
+}
+
+const flowCycles = (length: number) => Math.max(2, Math.min(6, Math.round(length / 220)));
+
+function drawFlowStream(
   ctx: CanvasRenderingContext2D,
   edge: SignalFlowEdge,
-  head: number,
-  alpha: number,
+  phase: number,
+  level: number,
   selected: boolean,
-  primary: boolean,
 ) {
-  const trailLength = 0.28;
-  const t0 = Math.max(0, head - trailLength);
-  const t1 = Math.min(1, head);
-  if (t1 - t0 < 0.004) return;
-  const steps = Math.max(4, Math.ceil((t1 - t0) * 26));
-  const points: GraphPoint[] = [];
-  for (let i = 0; i <= steps; i += 1) points.push(flowPoint(edge, t0 + ((t1 - t0) * i) / steps));
-  const tailPoint = points[0];
-  const headPoint = points[points.length - 1];
-  ctx.beginPath();
-  ctx.moveTo(tailPoint.x, tailPoint.y);
-  for (let i = 1; i < points.length; i += 1) ctx.lineTo(points[i].x, points[i].y);
   const rgb = parseFlowColor(edge.color);
-  const glow = ctx.createLinearGradient(tailPoint.x, tailPoint.y, headPoint.x, headPoint.y);
-  const core = ctx.createLinearGradient(tailPoint.x, tailPoint.y, headPoint.x, headPoint.y);
-  if (rgb) {
-    glow.addColorStop(0, flowRgba(rgb, 0, 0));
-    glow.addColorStop(0.55, flowRgba(rgb, alpha * (primary ? 0.2 : 0.12), 0.05));
-    glow.addColorStop(1, flowRgba(rgb, alpha * (primary ? 0.42 : 0.24), 0.1));
-    core.addColorStop(0, flowRgba(rgb, 0, 0));
-    core.addColorStop(0.45, flowRgba(rgb, alpha * (primary ? 0.24 : 0.15), 0.08));
-    core.addColorStop(1, flowRgba(rgb, alpha * (primary ? 0.92 : 0.58), 0.22));
-  } else {
-    glow.addColorStop(0, 'transparent');
-    glow.addColorStop(1, edge.color);
-    core.addColorStop(0, 'transparent');
-    core.addColorStop(1, edge.color);
-  }
+  const { start, c1, c2, end } = edge;
+  if (Math.hypot(end.x - start.x, end.y - start.y) < 1) return;
+  ctx.beginPath();
+  ctx.moveTo(start.x, start.y);
+  ctx.bezierCurveTo(c1.x, c1.y, c2.x, c2.y, end.x, end.y);
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  ctx.strokeStyle = glow;
-  ctx.lineWidth = (selected ? 10 : 7.5) * (primary ? 1 : 0.8);
+  if (!rgb) {
+    ctx.strokeStyle = edge.color;
+    ctx.globalAlpha = Math.min(1, level) * (selected ? 0.75 : 0.5);
+    ctx.lineWidth = selected ? 3 : 2.2;
+    ctx.stroke();
+    return;
+  }
+  const cycles = flowCycles(edge.length);
+  const stops = Math.max(18, Math.ceil(cycles * 9));
+  const gradient = ctx.createLinearGradient(start.x, start.y, end.x, end.y);
+  for (let index = 0; index <= stops; index += 1) {
+    const u = index / stops;
+    const travel = (((u * cycles - phase) % 1) + 1) % 1;
+    // Asymmetric tail: bright leading edge with a soft continuous wake behind.
+    const tail = Math.pow(travel, 1.7);
+    const edgeFade = smoothstep(u / 0.035) * smoothstep((1 - u) / 0.035);
+    const alpha = edgeFade * (0.12 + 0.88 * tail);
+    gradient.addColorStop(u, flowRgba(rgb, alpha, 0.08 + tail * 0.24));
+  }
+  ctx.strokeStyle = gradient;
+  ctx.lineWidth = selected ? 9.5 : 7;
+  ctx.globalAlpha = Math.min(1, level) * (selected ? 0.42 : 0.28);
   ctx.stroke();
-  ctx.strokeStyle = core;
-  ctx.lineWidth = (selected ? 3.1 : 2.1) * (primary ? 1 : 0.85);
+  ctx.lineWidth = selected ? 3.1 : 2.2;
+  ctx.globalAlpha = Math.min(1, level) * (selected ? 1 : 0.82);
   ctx.stroke();
 }
 
@@ -260,7 +271,9 @@ function useSignalFlow(
         state.level += (target - state.level) * (reducedMotion ? 1 : 1 - Math.exp(-dt * response));
         if (target === 0 && state.level < 0.004) state.level = 0;
         if (state.level > 0 && !reducedMotion) {
-          const speed = 0.16 + Math.max(strength, state.level * 0.5) * 0.34;
+          const cycles = flowCycles(edge.length);
+          const pixelSpeed = 80 + Math.max(strength, state.level * 0.5) * 140;
+          const speed = (pixelSpeed * cycles) / Math.max(edge.length, 1);
           state.phase = (state.phase + dt * speed) % 1;
         }
         states.set(edge.id, state);
@@ -287,14 +300,10 @@ function useSignalFlow(
       for (const edge of liveEdges) {
         const state = states.get(edge.id);
         if (!state || state.level <= 0.003) continue;
-        const selected = selectedId === edge.id;
-        for (let index = 0; index < 2; index += 1) {
-          const head = (state.phase + index * 0.5) % 1;
-          const edgeFade = smoothstep(head / 0.08) * smoothstep((1 - head) / 0.08);
-          const alpha = state.level * edgeFade;
-          if (alpha > 0.004) drawFlowComet(ctx, edge, head, alpha, selected, index === 0);
-        }
+        ctx.globalAlpha = 1;
+        drawFlowStream(ctx, edge, state.phase, state.level, selectedId === edge.id);
       }
+      ctx.globalAlpha = 1;
     };
 
     update();
@@ -986,7 +995,7 @@ export function MixerGraph() {
   const flowEdges = useMemo<SignalFlowEdge[]>(() => edges.map(edge => {
     const anchors = edgeAnchors(edge, resolvedPositions);
     const [c1, c2] = curveControls(anchors.start, anchors.end);
-    return {
+    const geometry = {
       id: edge.id,
       color: edge.color,
       kind: edge.kind,
@@ -998,6 +1007,7 @@ export function MixerGraph() {
       c2,
       end: { x: anchors.end.x, y: anchors.end.y },
     };
+    return { ...geometry, length: flowCurveLength(geometry) };
   }), [edges, resolvedPositions]);
   const flowEdgesRef = useRef(flowEdges);
   flowEdgesRef.current = flowEdges;

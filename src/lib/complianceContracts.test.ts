@@ -279,7 +279,8 @@ describe('cross-component compliance contracts', () => {
   it('renders graph signal flow on one shared canvas without blinking per-edge dash animations', () => {
     const graph = source('../components/DAW/MixerGraph.tsx');
     expect(graph).toContain('useSignalFlow');
-    expect(graph).toContain('drawFlowComet');
+    expect(graph).toContain('drawFlowStream');
+    expect(graph).not.toContain('trailLength');
     expect(graph).toContain('flowCanvasRef');
     expect(graph).toContain('scaleX(');
     expect(graph).toContain('mixer-edge-flow');

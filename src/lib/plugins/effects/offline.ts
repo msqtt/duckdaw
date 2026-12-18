@@ -219,7 +219,7 @@ function buildRawGraph(
   };
   switch (effectId) {
     case 'eq3': {
-      const input = makeGain(0);
+      const input = makeGain(1);
       const lowBand = makeGain(dbToGain(initial('low', 0)));
       const midBand = makeGain(dbToGain(initial('mid', 0)));
       const highBand = makeGain(dbToGain(initial('high', 0)));
@@ -478,10 +478,10 @@ function buildRawGraph(
   }
 }
 
-export function createOfflineEffect(effectId: string, context: PluginContext): EffectInstance | null {
+export function createOfflineEffect(effectId: string, context: PluginContext, params: Record<string, ParamValue> = {}): EffectInstance | null {
   if (!RAW_OFFLINE_EFFECT_IDS.has(effectId)) return null;
   return nativeEffect(() => {
-    const graph = buildRawGraph(effectId, {}, context);
+    const graph = buildRawGraph(effectId, params, context);
     if (!graph) throw new Error(`Unsupported offline effect: ${effectId}`);
     return {
       first: graph.inputs[0],

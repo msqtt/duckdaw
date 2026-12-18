@@ -137,6 +137,7 @@ describe('raw offline effects', () => {
       const effect = createRawOfflineEffect('eq3', {
         low: 3, mid: -2, high: 4, lowFrequency: 200, highFrequency: 3000,
       }, pluginContext())!;
+      expect(ctx.gains[0].gain.value).toBe(1);
       expect(ctx.biquads).toHaveLength(4);
       expect(ctx.biquads.map(node => node.type)).toEqual(['lowpass', 'highpass', 'lowpass', 'highpass']);
       expect(ctx.biquads.map(node => node.frequency.value)).toEqual([200, 200, 3000, 3000]);
