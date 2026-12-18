@@ -1385,7 +1385,7 @@ class DrumComponentVoice {
   private filter?: AnyNode;
   private nodes: AnyNode[] = [];
   constructor(private spec: DrumComponentSpec, destination: AnyNode) {
-    this.gain = makeGain(spec.level);
+    this.gain = makeGain(0);
     connect(this.gain, destination);
     if (spec.kind === 'membrane') {
       this.source = create('createOscillator');
@@ -1419,7 +1419,7 @@ class DrumComponentVoice {
       try { this.source.frequency.exponentialRampToValueAtTime(Math.max(1, base), start + pitchTime); }
       catch { this.source.frequency.linearRampToValueAtTime(Math.max(1, base), start + pitchTime); }
     }
-    return scheduleAmpEnvelope(this.gain.gain, start, duration, clampNumber(velocity, 0, 1.5), env);
+    return scheduleAmpEnvelope(this.gain.gain, start, duration, clampNumber(velocity, 0, 1.5) * clampNumber(spec.level, 0, 1.5), env);
   }
   dispose() {
     for (const node of this.nodes) {
