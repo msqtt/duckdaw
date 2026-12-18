@@ -1,6 +1,16 @@
 import type { Clip, InstrumentType, Marker, Note, PersistedProjectState, Track } from '../store/dawStore';
+import cedarAfterRainData from './exampleProjects/cedarAfterRain.json';
+import circuitCathedralData from './exampleProjects/circuitCathedral.json';
+import midnightSolitudeData from './exampleProjects/midnightSolitude.json';
 
-export type StarterTemplateId = 'empty' | 'beat-sketch' | 'song-structure' | 'recording-session';
+export type StarterTemplateId =
+  | 'empty'
+  | 'beat-sketch'
+  | 'song-structure'
+  | 'recording-session'
+  | 'cedar-after-rain'
+  | 'circuit-cathedral'
+  | 'midnight-solitude';
 
 export interface StarterTemplateInfo {
   id: StarterTemplateId;
@@ -53,6 +63,36 @@ export const STARTER_TEMPLATES: StarterTemplateInfo[] = [
     meter: [4, 4],
     lengthBeats: 32,
     trackSummary: 'Vocals · Guitar · Keys',
+  },
+  {
+    id: 'cedar-after-rain',
+    title: 'Cedar After Rain',
+    description: 'Full mixed ambient neo-soul example praising the natural world, with layered synths, reverb and delay buses plus a complete master chain.',
+    tags: ['Example', 'Ambient', 'Neo-soul', '76 BPM'],
+    bpm: 76,
+    meter: [4, 4],
+    lengthBeats: 80,
+    trackSummary: 'Canopy Pad · Rain Keys · Forest Pluck · Meadow Lead · Roots Bass · Soft Rain Kit',
+  },
+  {
+    id: 'circuit-cathedral',
+    title: 'Circuit Cathedral',
+    description: 'Full mixed ambient neo-soul example in awe of technology, with dense arpeggios, choir swells, ping-pong delays and a complete master chain.',
+    tags: ['Example', 'Ambient', 'Neo-soul', '90 BPM'],
+    bpm: 90,
+    meter: [4, 4],
+    lengthBeats: 96,
+    trackSummary: 'Circuit Pad · Quad Osc Arp · Data Keys · Choir of Machines · Signal Bass · Lift Choir · Servo Kit',
+  },
+  {
+    id: 'midnight-solitude',
+    title: 'Midnight Solitude',
+    description: 'Full mixed ambient neo-soul example with a dark, melancholic mood, distant piano, nocturne lead, tape echoes and a complete master chain.',
+    tags: ['Example', 'Ambient', 'Neo-soul', '66 BPM'],
+    bpm: 66,
+    meter: [4, 4],
+    lengthBeats: 80,
+    trackSummary: 'Hollow Pad · Distant Piano · Nocturne Lead · Frozen Air · Wounded Bass · Heartbeat Kit',
   },
 ];
 
@@ -153,9 +193,30 @@ function buildBaseProject(name: string, description: string, bpm: number, keyRoo
   };
 }
 
+function buildExampleProject(data: unknown): PersistedProjectState {
+  const project = JSON.parse(JSON.stringify(data)) as PersistedProjectState;
+  return {
+    ...project,
+    projectId: crypto.randomUUID(),
+    createdAt: new Date().toISOString(),
+  };
+}
+
 export function buildStarterProject(id: StarterTemplateId): PersistedProjectState {
   if (id === 'empty') {
     return buildBaseProject('Untitled Session', 'New empty project', 120);
+  }
+
+  if (id === 'cedar-after-rain') {
+    return buildExampleProject(cedarAfterRainData);
+  }
+
+  if (id === 'circuit-cathedral') {
+    return buildExampleProject(circuitCathedralData);
+  }
+
+  if (id === 'midnight-solitude') {
+    return buildExampleProject(midnightSolitudeData);
   }
 
   if (id === 'beat-sketch') {

@@ -1,10 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { STARTER_TEMPLATES, buildStarterProject, type StarterTemplateId } from './starterTemplates';
 
-const IDS: StarterTemplateId[] = ['empty', 'beat-sketch', 'song-structure', 'recording-session'];
+const IDS: StarterTemplateId[] = [
+  'empty',
+  'beat-sketch',
+  'song-structure',
+  'recording-session',
+  'cedar-after-rain',
+  'circuit-cathedral',
+  'midnight-solitude',
+];
 
 describe('starterTemplates metadata', () => {
-  it('lists the four templates in a stable order with matching ids', () => {
+  it('lists the seven templates in a stable order with matching ids', () => {
     expect(STARTER_TEMPLATES.map(template => template.id)).toEqual(IDS);
     for (const template of STARTER_TEMPLATES) {
       expect(template.title.length).toBeGreaterThan(0);
@@ -34,7 +42,8 @@ describe('buildStarterProject', () => {
     for (const track of project.tracks) {
       expect(track.name.length).toBeGreaterThan(0);
       expect(track.volume).toBeGreaterThan(0);
-      expect(track.pan).toBe(0);
+      expect(track.pan).toBeGreaterThanOrEqual(-1);
+      expect(track.pan).toBeLessThanOrEqual(1);
       if (track.type === 'midi') expect(track.instrument).toBeTruthy();
     }
     const clipIds = new Set(project.clips.map(clip => clip.id));
@@ -102,5 +111,104 @@ describe('buildStarterProject', () => {
     expect(project.clips).toHaveLength(1);
     expect(project.clips[0].trackId).toBe('tpl-keys');
     expect(project.clips[0].notes!.length).toBeGreaterThan(0);
+  });
+
+  it('cedar-after-rain embeds the full mixed example project', () => {
+    const project = buildStarterProject('cedar-after-rain');
+    expect(project.projectName).toBe('Cedar After Rain (Remix)');
+    expect(project.bpm).toBe(76);
+    expect(project.keySignature).toEqual({ root: 2, scale: 'major' });
+    expect(project.tracks.map(track => track.name)).toEqual([
+      'Canopy Pad',
+      'Rain Keys',
+      'Forest Pluck',
+      'Meadow Lead',
+      'Roots Bass',
+      'Soft Rain Kit',
+    ]);
+    expect(project.tracks.every(track => track.type === 'midi')).toBe(true);
+    expect(project.tracks.find(track => track.id === 's1-keys')?.instrument).toBe('omni');
+    expect(project.tracks.find(track => track.id === 's1-pad')?.sends).toHaveLength(3);
+    expect(project.clips).toHaveLength(7);
+    expect(project.buses.map(bus => bus.name)).toEqual(['Cedar Hall', 'Dew Echo', 'Dew Echo R']);
+    expect(project.masterInserts).toHaveLength(4);
+    expect(project.masterVolume).toBeCloseTo(0.58, 6);
+    expect(project.markers.map(marker => marker.name)).toEqual([
+      'Intro · First Light',
+      'A · Rain Awakens',
+      'B · Canopy Bloom',
+      'Outro · Still Water',
+    ]);
+    expect(Math.max(...project.clips.map(clip => clip.start + clip.duration))).toBeLessThanOrEqual(project.loopEnd);
+  });
+
+  it('circuit-cathedral embeds the full mixed example project', () => {
+    const project = buildStarterProject('circuit-cathedral');
+    expect(project.projectName).toBe('Circuit Cathedral (Remix)');
+    expect(project.bpm).toBe(90);
+    expect(project.keySignature).toEqual({ root: 4, scale: 'dorian' });
+    expect(project.tracks.map(track => track.name)).toEqual([
+      'Circuit Pad',
+      'Quad Osc Arp',
+      'Data Keys',
+      'Choir of Machines',
+      'Signal Bass',
+      'Lift Choir',
+      'Servo Kit',
+    ]);
+    expect(project.tracks.every(track => track.type === 'midi')).toBe(true);
+    expect(project.tracks.find(track => track.id === 's2-arp')?.instrument).toBe('omni');
+    expect(project.tracks.find(track => track.id === 's2-bass')?.volume).toBeCloseTo(0.64, 6);
+    expect(project.clips).toHaveLength(8);
+    expect(project.buses.map(bus => bus.name)).toEqual(['Server Hall', 'Ping Bus', 'Ping Bus R']);
+    expect(project.masterInserts).toHaveLength(4);
+    expect(project.masterVolume).toBeCloseTo(0.48, 6);
+    expect(project.markers.map(marker => marker.name)).toEqual([
+      'Intro · Boot Sequence',
+      'A · Signal Wakes',
+      'B · Cathedral Opens',
+      'Outro · Quiet Servers',
+    ]);
+    expect(Math.max(...project.clips.map(clip => clip.start + clip.duration))).toBeLessThanOrEqual(project.loopEnd);
+  });
+
+  it('midnight-solitude embeds the full mixed example project', () => {
+    const project = buildStarterProject('midnight-solitude');
+    expect(project.projectName).toBe('Midnight Solitude (Remix)');
+    expect(project.bpm).toBe(66);
+    expect(project.keySignature).toEqual({ root: 0, scale: 'minor' });
+    expect(project.tracks.map(track => track.name)).toEqual([
+      'Hollow Pad',
+      'Distant Piano',
+      'Nocturne Lead',
+      'Frozen Air',
+      'Wounded Bass',
+      'Heartbeat Kit',
+    ]);
+    expect(project.tracks.every(track => track.type === 'midi')).toBe(true);
+    expect(project.tracks.find(track => track.id === 's3-air')?.instrument).toBe('omni');
+    expect(project.tracks.find(track => track.id === 's3-piano')?.volume).toBeCloseTo(0.42, 6);
+    expect(project.clips).toHaveLength(8);
+    expect(project.buses.map(bus => bus.name)).toEqual(['Cathedral of Night', 'Tape Echo', 'Tape Echo R']);
+    expect(project.masterInserts).toHaveLength(5);
+    expect(project.masterVolume).toBeCloseTo(0.54, 6);
+    expect(project.markers.map(marker => marker.name)).toEqual([
+      'Intro · Dusk',
+      'A · Empty Rooms',
+      'B · Long Night',
+      'Outro · Before Dawn',
+    ]);
+    expect(Math.max(...project.clips.map(clip => clip.start + clip.duration))).toBeLessThanOrEqual(project.loopEnd);
+  });
+
+  it('returns isolated copies of embedded example projects', () => {
+    const first = buildStarterProject('cedar-after-rain');
+    const second = buildStarterProject('cedar-after-rain');
+    expect(first.projectId).not.toBe(second.projectId);
+    expect(first.tracks[0]).not.toBe(second.tracks[0]);
+    first.tracks[0].name = 'Changed';
+    first.clips[0].notes![0].note = 'C0';
+    expect(second.tracks[0].name).toBe('Canopy Pad');
+    expect(second.clips[0].notes![0].note).not.toBe('C0');
   });
 });
