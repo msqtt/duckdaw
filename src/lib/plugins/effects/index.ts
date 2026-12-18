@@ -1,32 +1,103 @@
 import * as Tone from 'tone';
 import { registerEffectPlugin } from '../registry';
-import type { EffectPlugin, ParamValue } from '../types';
+import type { EffectInstance, EffectPlugin, ParamSpec, ParamValue, ParamValues } from '../types';
 import { wrapEffect } from './core';
 import { createOfflineEffect } from './offline';
+import { EQ_BANDS, clampEqParam, eqParamField, readEqBands } from './eqBands';
 
 const num = (value: ParamValue) => Number(value);
 
+const eq3Params: ParamSpec[] = EQ_BANDS.flatMap(band => {
+  const specs: ParamSpec[] = [
+    { key: band.gainKey, label: 'Gain', type: 'float', min: band.gainMin, max: band.gainMax, step: 0.1, default: band.defaultGain, unit: 'dB', group: band.label },
+    { key: band.freqKey, label: 'Freq', type: 'float', min: band.freqMin, max: band.freqMax, default: band.defaultFreq, unit: 'Hz', taper: 'log', group: band.label },
+  ];
+  if (band.qKey) {
+    specs.push({
+      key: band.qKey, label: 'Q', type: 'float', min: band.qMin ?? 0.3, max: band.qMax ?? 10,
+      step: 0.05, default: band.defaultQ ?? 1, group: band.label,
+    });
+  }
+  return specs;
+});
+
+function createLiveEq(initialParams: ParamValues): EffectInstance {
+  const input = new Tone.Gain(1);
+  const output = new Tone.Gain(1);
+  const bands = readEqBands(initialParams);
+  const filters = bands.map(band => new Tone.BiquadFilter({
+    type: band.spec.kind,
+    frequency: band.frequency,
+    Q: band.q,
+    gain: band.gain,
+  }));
+  input.connect(filters[0]);
+  for (let index = 1; index < filters.length; index += 1) filters[index - 1].connect(filters[index]);
+  filters[filters.length - 1].connect(output);
+
+  const apply = (key: string, value: ParamValue) => {
+    const match = eqParamField(key);
+    if (!match) return;
+    const index = EQ_BANDS.indexOf(match.band);
+    const filter = filters[index];
+    if (!filter) return;
+    const next = clampEqParam(match.band, match.field, value);
+    if (match.field === 'gain') filter.gain.value = next;
+    else if (match.field === 'frequency') filter.frequency.value = next;
+    else filter.Q.value = next;
+  };
+
+  const setParamAtTime = (key: string, value: ParamValue, time: number, rampSeconds: number) => {
+    const match = eqParamField(key);
+    if (!match) return;
+    const filter = filters[EQ_BANDS.indexOf(match.band)];
+    if (!filter) return;
+    const param = match.field === 'gain' ? filter.gain : match.field === 'frequency' ? filter.frequency : filter.Q;
+    const next = clampEqParam(match.band, match.field, value);
+    const end = time + Math.max(0.001, rampSeconds);
+    try {
+      if (typeof param.setValueAtTime !== 'function' || typeof param.linearRampToValueAtTime !== 'function') {
+        apply(key, value);
+        return;
+      }
+      param.setValueAtTime(Number(param.value), time);
+      param.linearRampToValueAtTime(next, end);
+    } catch {
+      apply(key, value);
+    }
+  };
+
+  let bypassed = false;
+  return {
+    input,
+    output,
+    setParam: apply,
+    setParamAtTime,
+    setBypass: (on) => {
+      if (on === bypassed) return;
+      bypassed = on;
+      if (on) {
+        input.disconnect(filters[0]);
+        input.connect(output);
+      } else {
+        input.disconnect(output);
+        input.connect(filters[0]);
+      }
+    },
+    dispose: () => {
+      input.dispose();
+      output.dispose();
+      for (const filter of filters) filter.dispose();
+    },
+  };
+}
+
 const eq3: EffectPlugin = {
-  id: 'eq3', name: 'EQ3', category: 'eq', version: 1,
-  params: [
-    { key: 'low', label: 'Low', type: 'float', min: -24, max: 12, step: 0.1, default: 0, unit: 'dB', group: 'Bands' },
-    { key: 'mid', label: 'Mid', type: 'float', min: -24, max: 12, step: 0.1, default: 0, unit: 'dB', group: 'Bands' },
-    { key: 'high', label: 'High', type: 'float', min: -24, max: 12, step: 0.1, default: 0, unit: 'dB', group: 'Bands' },
-    { key: 'lowFrequency', label: 'Low Xover', type: 'float', min: 40, max: 1000, default: 250, unit: 'Hz', taper: 'log', group: 'Crossover' },
-    { key: 'highFrequency', label: 'High Xover', type: 'float', min: 1000, max: 12000, default: 2500, unit: 'Hz', taper: 'log', group: 'Crossover' },
-  ],
+  id: 'eq3', name: 'EQ7', category: 'eq', version: 2,
+  params: eq3Params,
   create: (ctx, initialParams) => {
     if (ctx.isOffline) { const native = createOfflineEffect('eq3', ctx, initialParams ?? {}); if (native) return native; }
-    const node = new Tone.EQ3({ low: 0, mid: 0, high: 0, lowFrequency: 250, highFrequency: 2500 });
-    return wrapEffect(node, {
-      setParam: (key, value) => {
-        if (key === 'low') node.low.value = num(value);
-        else if (key === 'mid') node.mid.value = num(value);
-        else if (key === 'high') node.high.value = num(value);
-        else if (key === 'lowFrequency') node.lowFrequency.value = num(value);
-        else if (key === 'highFrequency') node.highFrequency.value = num(value);
-      },
-    });
+    return createLiveEq(initialParams ?? {});
   },
 };
 

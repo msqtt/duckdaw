@@ -1,5 +1,7 @@
-import type { ReactNode } from 'react';
-import type { ParamValues } from '../../../lib/plugins/types';
+import { useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode, type Ref } from 'react';
+import type { ParamValue, ParamValues } from '../../../lib/plugins/types';
+import { readEqBands, readEqResponseBands } from '../../../lib/plugins/effects/eqBands';
+import { beginGesture, cancelGesture, commitGesture } from '../../../store/dawStore';
 import {
   bitcrushSample,
   clamp,
@@ -26,14 +28,36 @@ export interface EffectVisualProps {
   pluginId: string;
   params: ParamValues;
   bypassed?: boolean;
+  onParamsChange?: (patch: Record<string, ParamValue>) => void;
 }
 
 const WIDTH = 480;
 const HEIGHT = 150;
 
-function Canvas({ children }: { children: ReactNode }) {
+function Canvas({
+  children,
+  ref,
+  onPointerMove,
+  onPointerUp,
+  onPointerCancel,
+}: {
+  children: ReactNode;
+  ref?: Ref<SVGSVGElement>;
+  onPointerMove?: (event: ReactPointerEvent<SVGSVGElement>) => void;
+  onPointerUp?: (event: ReactPointerEvent<SVGSVGElement>) => void;
+  onPointerCancel?: (event: ReactPointerEvent<SVGSVGElement>) => void;
+}) {
   return (
-    <svg viewBox="0 0 480 150" className="h-full w-full select-none" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+    <svg
+      ref={ref}
+      viewBox="0 0 480 150"
+      className="h-full w-full select-none"
+      preserveAspectRatio="xMidYMid meet"
+      aria-hidden={onPointerMove ? undefined : true}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerCancel}
+    >
       {children}
     </svg>
   );
@@ -48,13 +72,18 @@ function GlowStroke({ d, accent, width = 2.3, opacity = 1 }: { d: string; accent
   );
 }
 
-function Eq3Visual({ params, bypassed }: { params: ParamValues; bypassed: boolean }) {
+function Eq3Visual({
+  params,
+  bypassed,
+  onParamsChange,
+}: {
+  params: ParamValues;
+  bypassed: boolean;
+  onParamsChange?: (patch: Record<string, ParamValue>) => void;
+}) {
   const accent = '#0ea5e9';
-  const low = numericParam(params, 'low', 0);
-  const mid = numericParam(params, 'mid', 0);
-  const high = numericParam(params, 'high', 0);
-  const lowFreq = numericParam(params, 'lowFrequency', 250);
-  const highFreq = numericParam(params, 'highFrequency', 2500);
+  const bands = readEqBands(params);
+  const responseBands = readEqResponseBands(params);
   const left = 34;
   const right = 466;
   const top = 16;
@@ -63,33 +92,60 @@ function Eq3Visual({ params, bypassed }: { params: ParamValues; bypassed: boolea
   const maxDb = 15;
   const freqMin = 20;
   const freqMax = 20000;
-  const xForFreq = (freq: number) => left + (Math.log(freq / freqMin) / Math.log(freqMax / freqMin)) * (right - left);
+  const xForFreq = (freq: number) => left + (Math.log(clamp(freq, freqMin, freqMax) / freqMin) / Math.log(freqMax / freqMin)) * (right - left);
   const yForDb = (db: number) => bottom - ((clamp(db, minDb, maxDb) - minDb) / (maxDb - minDb)) * (bottom - top);
   const curve: VisualPoint[] = [];
-  for (let index = 0; index <= 160; index += 1) {
-    const progress = index / 160;
+  for (let index = 0; index <= 200; index += 1) {
+    const progress = index / 200;
     const freq = freqMin * Math.pow(freqMax / freqMin, progress);
-    curve.push([left + progress * (right - left), yForDb(eqResponseDb(freq, low, mid, high, lowFreq, highFreq))]);
+    curve.push([left + progress * (right - left), yForDb(eqResponseDb(freq, responseBands))]);
   }
   const zeroY = yForDb(0);
   const fillPath = `${pointsToPath(curve)} L${right} ${zeroY} L${left} ${zeroY} Z`;
-  const lowX = xForFreq(clamp(lowFreq, freqMin, freqMax));
-  const highX = xForFreq(clamp(highFreq, freqMin, freqMax));
+  const svgRef = useRef<SVGSVGElement>(null);
+  const [dragId, setDragId] = useState<string | null>(null);
+  const activeBand = dragId ? bands.find(band => band.spec.id === dragId) : undefined;
+
+  const updateFromPointer = (event: ReactPointerEvent<SVGSVGElement>) => {
+    if (!dragId || !onParamsChange) return;
+    const band = bands.find(item => item.spec.id === dragId);
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (!band || rect.width <= 0 || rect.height <= 0) return;
+    const svgX = ((event.clientX - rect.left) / rect.width) * WIDTH;
+    const svgY = ((event.clientY - rect.top) / rect.height) * HEIGHT;
+    const progress = clamp((svgX - left) / (right - left), 0, 1);
+    const rawFreq = freqMin * Math.pow(freqMax / freqMin, progress);
+    const freq = clamp(Math.round(rawFreq * 10) / 10, band.spec.freqMin, band.spec.freqMax);
+    const rawGain = minDb + ((bottom - clamp(svgY, top, bottom)) / (bottom - top)) * (maxDb - minDb);
+    const gain = clamp(Math.round(rawGain * 10) / 10, band.spec.gainMin, band.spec.gainMax);
+    onParamsChange({ [band.spec.freqKey]: freq, [band.spec.gainKey]: gain });
+  };
+
+  const endDrag = (cancelled: boolean) => {
+    if (!dragId) return;
+    if (cancelled) cancelGesture();
+    else commitGesture();
+    setDragId(null);
+  };
+
+  const low = bands[0];
+  const mid = bands[2];
+  const high = bands[6];
   return (
     <VisualShell
       pluginId="eq3"
-      title="EQ3"
-      subtitle="Low shelf · Mid bell · High shelf"
+      title="EQ7"
+      subtitle="7-point parametric · drag points"
       accent={accent}
       bypassed={bypassed}
       metrics={[
-        { label: 'Low', value: `${low.toFixed(1)} dB` },
-        { label: 'Mid', value: `${mid.toFixed(1)} dB` },
-        { label: 'High', value: `${high.toFixed(1)} dB` },
-        { label: 'Xover', value: `${formatHz(lowFreq)} / ${formatHz(highFreq)}` },
+        { label: 'Low', value: `${low.gain.toFixed(1)} dB @ ${formatHz(low.frequency)}` },
+        { label: 'Mid', value: `${mid.gain.toFixed(1)} dB @ ${formatHz(mid.frequency)}` },
+        { label: 'High', value: `${high.gain.toFixed(1)} dB @ ${formatHz(high.frequency)}` },
+        { label: 'Points', value: '7' },
       ]}
     >
-      <Canvas>
+      <Canvas ref={svgRef} onPointerMove={updateFromPointer} onPointerUp={() => endDrag(false)} onPointerCancel={() => endDrag(true)}>
         <SvgGrid vertical={8} horizontal={4} />
         {[-24, -12, 0, 12].map(db => (
           <g key={db}>
@@ -104,11 +160,55 @@ function Eq3Visual({ params, bypassed }: { params: ParamValues; bypassed: boolea
           </g>
         ))}
         <path d={fillPath} fill={accent} fillOpacity={0.13} />
-        <line x1={lowX} y1={top} x2={lowX} y2={bottom} stroke={accent} strokeOpacity={0.35} strokeDasharray="3 4" />
-        <line x1={highX} y1={top} x2={highX} y2={bottom} stroke={accent} strokeOpacity={0.35} strokeDasharray="3 4" />
+        {activeBand && (
+          <line
+            x1={xForFreq(activeBand.frequency)}
+            y1={top}
+            x2={xForFreq(activeBand.frequency)}
+            y2={bottom}
+            stroke={accent}
+            strokeOpacity={0.4}
+            strokeDasharray="3 4"
+          />
+        )}
         <GlowStroke d={pointsToPath(curve)} accent={accent} width={2.4} />
-        <circle cx={lowX} cy={yForDb(eqResponseDb(lowFreq, low, mid, high, lowFreq, highFreq))} r={3} fill={accent} />
-        <circle cx={highX} cy={yForDb(eqResponseDb(highFreq, low, mid, high, lowFreq, highFreq))} r={3} fill={accent} />
+        {bands.map(band => {
+          const x = xForFreq(band.frequency);
+          const y = yForDb(band.gain);
+          const active = dragId === band.spec.id;
+          return (
+            <g key={band.spec.id}>
+              {onParamsChange && (
+                <circle
+                  cx={x}
+                  cy={y}
+                  r={9}
+                  fill="transparent"
+                  data-eq-band={band.spec.id}
+                  style={{ cursor: 'ns-resize', touchAction: 'none' }}
+                  onPointerDown={event => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    beginGesture(`Adjust EQ ${band.spec.label}`);
+                    svgRef.current?.setPointerCapture?.(event.pointerId);
+                    setDragId(band.spec.id);
+                  }}
+                >
+                  <title>{`${band.spec.label}: ${band.gain.toFixed(1)} dB @ ${Math.round(band.frequency)} Hz`}</title>
+                </circle>
+              )}
+              <circle
+                cx={x}
+                cy={y}
+                r={active ? 4.2 : 3.1}
+                fill={active ? '#ffffff' : accent}
+                stroke={accent}
+                strokeWidth={active ? 2 : 1}
+                pointerEvents="none"
+              />
+            </g>
+          );
+        })}
         <text x={left + 4} y={13} fontSize={7.5} fontWeight={700} letterSpacing="0.1em" className="fill-neutral-400 dark:fill-neutral-500">FREQUENCY RESPONSE</text>
       </Canvas>
     </VisualShell>
@@ -553,11 +653,11 @@ function GenericEffectVisual({ pluginId, bypassed }: { pluginId: string; bypasse
   );
 }
 
-export function EffectVisual({ pluginId, params, bypassed = false }: EffectVisualProps) {
+export function EffectVisual({ pluginId, params, bypassed = false, onParamsChange }: EffectVisualProps) {
   const baseId = pluginId.split('@')[0];
   switch (baseId) {
     case 'eq3':
-      return <Eq3Visual params={params} bypassed={bypassed} />;
+      return <Eq3Visual params={params} bypassed={bypassed} onParamsChange={onParamsChange} />;
     case 'compressor':
       return <CompressorVisual params={params} bypassed={bypassed} />;
     case 'distortion':

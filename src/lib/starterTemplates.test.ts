@@ -131,8 +131,10 @@ describe('buildStarterProject', () => {
     expect(project.tracks.find(track => track.id === 's1-pad')?.sends).toHaveLength(3);
     expect(project.clips).toHaveLength(7);
     expect(project.buses.map(bus => bus.name)).toEqual(['Cedar Hall', 'Dew Echo', 'Dew Echo R']);
-    expect(project.masterInserts).toHaveLength(4);
-    expect(project.masterVolume).toBeCloseTo(0.58, 6);
+    expect(project.masterInserts).toHaveLength(1);
+    expect(project.masterInserts[0].pluginId).toBe('eq3');
+    expect(project.masterInserts[0].params?.band3Gain).toBeCloseTo(4.9, 6);
+    expect(project.masterVolume).toBeCloseTo(0.68, 6);
     expect(project.markers.map(marker => marker.name)).toEqual([
       'Intro · First Light',
       'A · Rain Awakens',
@@ -161,8 +163,10 @@ describe('buildStarterProject', () => {
     expect(project.tracks.find(track => track.id === 's2-bass')?.volume).toBeCloseTo(0.64, 6);
     expect(project.clips).toHaveLength(8);
     expect(project.buses.map(bus => bus.name)).toEqual(['Server Hall', 'Ping Bus', 'Ping Bus R']);
-    expect(project.masterInserts).toHaveLength(4);
-    expect(project.masterVolume).toBeCloseTo(0.48, 6);
+    expect(project.masterInserts).toHaveLength(1);
+    expect(project.masterInserts[0].pluginId).toBe('eq3');
+    expect(project.masterInserts[0].params?.band3Gain).toBeCloseTo(7.0, 6);
+    expect(project.masterVolume).toBeCloseTo(0.56, 6);
     expect(project.markers.map(marker => marker.name)).toEqual([
       'Intro · Boot Sequence',
       'A · Signal Wakes',
@@ -190,8 +194,10 @@ describe('buildStarterProject', () => {
     expect(project.tracks.find(track => track.id === 's3-piano')?.volume).toBeCloseTo(0.42, 6);
     expect(project.clips).toHaveLength(8);
     expect(project.buses.map(bus => bus.name)).toEqual(['Cathedral of Night', 'Tape Echo', 'Tape Echo R']);
-    expect(project.masterInserts).toHaveLength(5);
-    expect(project.masterVolume).toBeCloseTo(0.54, 6);
+    expect(project.masterInserts).toHaveLength(1);
+    expect(project.masterInserts[0].pluginId).toBe('eq3');
+    expect(project.masterInserts[0].params?.band3Gain).toBeCloseTo(5.6, 6);
+    expect(project.masterVolume).toBeCloseTo(0.60, 6);
     expect(project.markers.map(marker => marker.name)).toEqual([
       'Intro · Dusk',
       'A · Empty Rooms',

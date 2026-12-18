@@ -43,6 +43,10 @@ describe('plugin visualizers', () => {
     const eqLow = renderToStaticMarkup(<EffectVisual pluginId="eq3" params={{ ...eqBase, low: -18 }} />);
     const eqHigh = renderToStaticMarkup(<EffectVisual pluginId="eq3" params={{ ...eqBase, low: 9 }} />);
     expect(eqLow).not.toBe(eqHigh);
+    expect(eqLow).toContain('EQ7');
+    expect(eqLow).toContain('7-point parametric');
+    const eqPresence = renderToStaticMarkup(<EffectVisual pluginId="eq3" params={{ ...eqBase, band3Gain: 8, band3Frequency: 3000, band3Q: 2 }} />);
+    expect(eqPresence).not.toBe(eqLow);
 
     const compSoft = renderToStaticMarkup(<EffectVisual pluginId="compressor" params={{ threshold: -24, ratio: 2, knee: 0, attack: 0.01, release: 0.2 }} />);
     const compHard = renderToStaticMarkup(<EffectVisual pluginId="compressor" params={{ threshold: -24, ratio: 20, knee: 12, attack: 0.01, release: 0.2 }} />);

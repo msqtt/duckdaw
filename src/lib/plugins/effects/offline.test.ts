@@ -131,25 +131,46 @@ describe('raw offline effects', () => {
     });
   });
 
-  it('splits the live 3-band EQ3 into four band filters with dB gains', () => {
+  it('builds the live 7-band parametric EQ as a cascade of biquad filters', () => {
     const ctx = fakeEffectContext();
     withContext(ctx, 120, () => {
       const effect = createRawOfflineEffect('eq3', {
-        low: 3, mid: -2, high: 4, lowFrequency: 200, highFrequency: 3000,
+        low: 3, lowFrequency: 200,
+        mid: -2, midFrequency: 1000, midQ: 2.5,
+        band3Gain: 5, band3Frequency: 5000, band3Q: 4,
+        high: 4, highFrequency: 3000,
       }, pluginContext())!;
-      expect(ctx.gains[0].gain.value).toBe(1);
-      expect(ctx.biquads).toHaveLength(4);
-      expect(ctx.biquads.map(node => node.type)).toEqual(['lowpass', 'highpass', 'lowpass', 'highpass']);
-      expect(ctx.biquads.map(node => node.frequency.value)).toEqual([200, 200, 3000, 3000]);
-      const bandGains = ctx.gains.map(node => node.gain.value).filter((value: number) =>
-        [nativeDbToGain(3), nativeDbToGain(-2), nativeDbToGain(4)].some(target => Math.abs(target - value) < 1e-9));
-      expect(bandGains).toHaveLength(3);
+      expect(ctx.biquads).toHaveLength(7);
+      expect(ctx.biquads.map(node => node.type)).toEqual(['lowshelf', 'peaking', 'peaking', 'peaking', 'peaking', 'peaking', 'highshelf']);
+      expect(ctx.biquads.map(node => node.frequency.value)).toEqual([200, 250, 1000, 5000, 6000, 10000, 3000]);
+      expect(ctx.biquads.map(node => node.gain.value)).toEqual([3, 0, -2, 5, 0, 0, 4]);
+      expect(ctx.biquads[2].Q.value).toBe(2.5);
+      expect(ctx.biquads[3].Q.value).toBe(4);
+      expect(ctx.biquads[0].Q.value).toBeCloseTo(0.7071, 4);
+
       effect.setParam('low', 6);
-      expect(ctx.gains.some(node => Math.abs(node.gain.value - nativeDbToGain(6)) < 1e-9)).toBe(true);
+      expect(ctx.biquads[0].gain.value).toBe(6);
       effect.setParam('lowFrequency', 120);
       expect(ctx.biquads[0].frequency.value).toBe(120);
-      expect(ctx.biquads[1].frequency.value).toBe(120);
+      effect.setParam('midFrequency', 650);
+      expect(ctx.biquads[2].frequency.value).toBe(650);
+      effect.setParam('band3Q', 1.5);
+      expect(ctx.biquads[3].Q.value).toBe(1.5);
+      effect.setParamAtTime!('band4Gain', 8, 0.5, 0.25);
+      const ramp = ctx.biquads[4].gain.calls.find((call: ParamCall) => call.type === 'ramp');
+      expect(ramp).toMatchObject({ value: 8 });
+      expect(ramp?.time).toBeCloseTo(0.75, 6);
       effect.dispose();
+    });
+  });
+
+  it('skips a neutral EQ7 graph in the offline fast path', () => {
+    const ctx = fakeEffectContext();
+    withContext(ctx, 120, () => {
+      expect(createRawOfflineEffect('eq3', { low: 0, mid: 0, high: 0 }, pluginContext(), { skipNeutral: true })).toBeNull();
+      expect(ctx.biquads).toHaveLength(0);
+      expect(createRawOfflineEffect('eq3', { low: 0, mid: 1.5, high: 0 }, pluginContext(), { skipNeutral: true })).not.toBeNull();
+      expect(ctx.biquads).toHaveLength(7);
     });
   });
 

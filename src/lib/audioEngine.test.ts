@@ -54,6 +54,7 @@ vi.mock('tone', () => {
     Limiter: class extends BaseNode { threshold = param(); },
     Compressor: class extends BaseNode { threshold = param(); ratio = param(); attack = param(); release = param(); knee = param(); },
     EQ3: class extends BaseNode { low = param(); mid = param(); high = param(); lowFrequency = param(); highFrequency = param(); },
+    BiquadFilter: class extends BaseNode { frequency = param(); Q = param(); gain = param(); type = 'peaking'; },
     Distortion: class extends BaseNode { distortion = 0; wet = param(); },
     BitCrusher: class extends BaseNode { bits = param(); wet = param(); },
     Volume: class extends BaseNode { volume = param(); },

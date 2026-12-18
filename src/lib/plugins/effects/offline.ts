@@ -1,6 +1,7 @@
 import * as Tone from 'tone';
 import type { EffectInstance, ParamValue, PluginContext } from '../types';
 import { getOfflineRenderContext } from '../offlineContext';
+import { EQ_BANDS, clampEqParam, eqParamField, isEqNeutral, readEqBands } from './eqBands';
 
 const num = (value: ParamValue, fallback = 0) => {
   const numeric = Number(value);
@@ -219,60 +220,47 @@ function buildRawGraph(
   };
   switch (effectId) {
     case 'eq3': {
-      const input = makeGain(1);
-      const lowBand = makeGain(dbToGain(initial('low', 0)));
-      const midBand = makeGain(dbToGain(initial('mid', 0)));
-      const highBand = makeGain(dbToGain(initial('high', 0)));
-      const sum = makeGain(1);
-      let lowFreq = Math.max(20, initial('lowFrequency', 250));
-      let highFreq = Math.max(20, initial('highFrequency', 2500));
-      const lowPass = create('createBiquadFilter');
-      lowPass.type = 'lowpass';
-      lowPass.frequency.value = lowFreq;
-      lowPass.Q.value = 1;
-      const midHighPass = create('createBiquadFilter');
-      midHighPass.type = 'highpass';
-      midHighPass.frequency.value = lowFreq;
-      midHighPass.Q.value = 1;
-      const midLowPass = create('createBiquadFilter');
-      midLowPass.type = 'lowpass';
-      midLowPass.frequency.value = highFreq;
-      midLowPass.Q.value = 1;
-      const highPass = create('createBiquadFilter');
-      highPass.type = 'highpass';
-      highPass.frequency.value = highFreq;
-      highPass.Q.value = 1;
-      connect(input, lowPass);
-      connect(input, midHighPass);
-      connect(input, highPass);
-      connect(lowPass, lowBand);
-      connect(midHighPass, midLowPass);
-      connect(midLowPass, midBand);
-      connect(highPass, highBand);
-      connect(lowBand, sum);
-      connect(midBand, sum);
-      connect(highBand, sum);
-      const filters = [lowPass, midHighPass, midLowPass, highPass];
+      const bands = readEqBands(params);
+      if (options?.skipNeutral && isEqNeutral(bands)) return null;
+      const stages = bands.map(band => {
+        const stage = create('createBiquadFilter');
+        stage.type = band.spec.kind;
+        stage.frequency.value = band.frequency;
+        stage.Q.value = band.q;
+        stage.gain.value = band.gain;
+        return stage;
+      });
+      for (let index = 1; index < stages.length; index += 1) connect(stages[index - 1], stages[index]);
+      const apply = (key: string, value: ParamValue) => {
+        const match = eqParamField(key);
+        if (!match) return;
+        const stage = stages[EQ_BANDS.indexOf(match.band)];
+        if (!stage) return;
+        const next = clampEqParam(match.band, match.field, value);
+        if (match.field === 'gain') setParamValue(stage.gain, next);
+        else if (match.field === 'frequency') setParamValue(stage.frequency, next);
+        else setParamValue(stage.Q, next);
+      };
       return {
-        inputs: [input],
-        outputs: [sum],
-        setParam: (key, value) => {
-          if (key === 'low') setParamValue(lowBand.gain, dbToGain(num(value)));
-          else if (key === 'mid') setParamValue(midBand.gain, dbToGain(num(value)));
-          else if (key === 'high') setParamValue(highBand.gain, dbToGain(num(value)));
-          else if (key === 'lowFrequency') {
-            lowFreq = Math.max(20, num(value, 250));
-            setParamValue(lowPass.frequency, lowFreq);
-            setParamValue(midHighPass.frequency, lowFreq);
-          } else if (key === 'highFrequency') {
-            highFreq = Math.max(20, num(value, 2500));
-            setParamValue(midLowPass.frequency, highFreq);
-            setParamValue(highPass.frequency, highFreq);
-          }
+        inputs: [stages[0]],
+        outputs: [stages[stages.length - 1]],
+        setParam: apply,
+        setParamAtTime: (key, value, time, rampSeconds) => {
+          const match = eqParamField(key);
+          if (!match) return;
+          const stage = stages[EQ_BANDS.indexOf(match.band)];
+          if (!stage) return;
+          const param = match.field === 'gain' ? stage.gain : match.field === 'frequency' ? stage.frequency : stage.Q;
+          const next = clampEqParam(match.band, match.field, value);
+          const end = time + Math.max(0.001, rampSeconds);
+          try {
+            param.setValueAtTime(Number(param.value), time);
+            param.linearRampToValueAtTime(next, end);
+          } catch { apply(key, value); }
         },
         dispose: () => {
-          for (const node of [input, sum, lowBand, midBand, highBand, ...filters]) {
-            try { node.disconnect(); } catch { /* noop */ }
+          for (const stage of stages) {
+            try { stage.disconnect(); } catch { /* noop */ }
           }
         },
       };

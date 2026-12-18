@@ -16,6 +16,7 @@ import {
   reverbImpulseBars,
   waveformPoints,
 } from './pluginVisualMath';
+import { readEqResponseBands } from './plugins/effects/eqBands';
 
 describe('plugin visual math', () => {
   it('maps points and ADSR envelopes into SVG space', () => {
@@ -65,9 +66,17 @@ describe('plugin visual math', () => {
   });
 
   it('computes EQ and filter frequency responses', () => {
-    expect(eqResponseDb(40, 6, 0, -6, 250, 2500)).toBeGreaterThan(4);
-    expect(eqResponseDb(10000, 6, 0, -6, 250, 2500)).toBeLessThan(-3);
-    expect(eqResponseDb(800, 0, 6, 0, 250, 2500)).toBeGreaterThan(4);
+    const tilt = readEqResponseBands({ low: 6, high: -6, lowFrequency: 250, highFrequency: 2500 });
+    expect(eqResponseDb(40, tilt)).toBeGreaterThan(4);
+    expect(eqResponseDb(10000, tilt)).toBeLessThan(-3);
+
+    const bell = readEqResponseBands({ mid: 6, midFrequency: 1000, midQ: 1 });
+    expect(eqResponseDb(1000, bell)).toBeCloseTo(6, 1);
+    expect(eqResponseDb(5000, bell)).toBeLessThan(1);
+
+    const narrow = readEqResponseBands({ band3Gain: 9, band3Frequency: 3000, band3Q: 8 });
+    expect(eqResponseDb(3000, narrow)).toBeCloseTo(9, 1);
+    expect(eqResponseDb(3400, narrow)).toBeLessThan(3);
 
     const lowpassLow = filterResponseDb('lowpass', 100, 1000, 1, -24);
     const lowpassHigh = filterResponseDb('lowpass', 10000, 1000, 1, -24);

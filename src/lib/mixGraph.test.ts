@@ -72,13 +72,14 @@ vi.mock('tone', () => {
   class Reverb extends Rec { wet = p(); decay = 2; preDelay = 0.01; ready = Promise.resolve(); constructor(o?: any) { super('Reverb', o); } }
   class FeedbackDelay extends Rec { wet = p(); delayTime = { value: '8n' }; feedback = p(); constructor(o?: any) { super('FeedbackDelay', o); } }
   class EQ3 extends Rec { low = p(); mid = p(); high = p(); lowFrequency = p(); highFrequency = p(); constructor(o?: any) { super('EQ3', o); } }
+  class BiquadFilter extends Rec { frequency = p(); Q = p(); gain = p(); type = 'peaking'; constructor(o?: any) { super('BiquadFilter', o); } }
   class Distortion extends Rec { distortion = 0; wet = p(); constructor(o?: any) { super('Distortion', o); } }
   class BitCrusher extends Rec { bits = p(); wet = p(); constructor(o?: any) { super('BitCrusher', o); } }
   class Filter extends Rec { frequency = p(); Q = p(); type = 'lowpass'; rolloff = -24; constructor(o?: any) { super('Filter', o); } }
   class Volume extends Rec { volume = p(); constructor(o?: any) { super('Volume', o); } }
   class WaveShaper extends Rec { constructor(c?: any) { super('WaveShaper', c); } }
   return {
-    Channel, Gain, Meter, Compressor, Limiter, Reverb, FeedbackDelay, EQ3, Distortion, BitCrusher, Filter, Volume, WaveShaper,
+    Channel, Gain, Meter, Compressor, Limiter, Reverb, FeedbackDelay, EQ3, BiquadFilter, Distortion, BitCrusher, Filter, Volume, WaveShaper,
     Destination: { __id: 'destination', volume: { value: 0 }, connect: vi.fn() },
     Transport: { bpm: { value: 120 } },
     getContext: () => ({ sampleRate: 44100, ...nativeCtxMock() }),
@@ -187,7 +188,7 @@ describe('MixerGraph offline mode', () => {
     });
     expect(rec.created.filter(kind => kind === 'convolver')).toHaveLength(0);
     expect(rec.created.filter(kind => kind === 'delay')).toHaveLength(0);
-    expect(rec.created.filter(kind => kind === 'biquad')).toHaveLength(8); // two neutral 4-band EQ3 graphs
+    expect(rec.created.filter(kind => kind === 'biquad')).toHaveLength(0); // neutral EQ7 graphs are skipped
     expect(rec.created.filter(kind => kind === 'waveshaper')).toHaveLength(1);
     expect(rec.created.filter(kind => kind === 'compressor')).toHaveLength(2);
     expect(rec.created.filter(kind => kind === 'panner')).toHaveLength(1);
@@ -209,7 +210,7 @@ describe('MixerGraph offline mode', () => {
         : bus),
       masterInserts: [],
     });
-    expect(rec.created.filter(kind => kind === 'biquad')).toHaveLength(4); // EQ3 uses four band filters
+    expect(rec.created.filter(kind => kind === 'biquad')).toHaveLength(7); // EQ7 uses seven band filters
 
     expect(rec.created.filter(kind => kind === 'waveshaper')).toHaveLength(2);
     expect(rec.created.filter(kind => kind === 'convolver')).toHaveLength(1);

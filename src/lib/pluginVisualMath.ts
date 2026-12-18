@@ -233,25 +233,73 @@ export function filterResponseDb(
   return clamp(db, -48, 24);
 }
 
-export function eqResponseDb(
-  frequency: number,
-  low: number,
-  mid: number,
-  high: number,
-  lowFrequency: number,
-  highFrequency: number,
-): number {
-  const freq = Math.max(1, frequency);
-  const lowXover = Math.max(20, lowFrequency);
-  const highXover = Math.max(lowXover + 10, highFrequency);
-  const lowRatio = Math.pow(freq / lowXover, 2.2);
-  const lowPart = low / (1 + lowRatio);
-  const highRatio = Math.pow(freq / highXover, 2.2);
-  const highPart = high * (highRatio / (1 + highRatio));
-  const center = Math.sqrt(lowXover * highXover);
-  const octaves = Math.log2(freq / center);
-  const midPart = mid * Math.exp(-0.5 * Math.pow(octaves / 1.1, 2));
-  return clamp(lowPart + midPart + highPart, -36, 24);
+export interface EqResponseBand {
+  kind: 'lowshelf' | 'peaking' | 'highshelf';
+  frequency: number;
+  gain: number;
+  q?: number;
+}
+
+function eqBandMagnitudeDb(frequency: number, band: EqResponseBand, sampleRate: number): number {
+  const nyquist = sampleRate / 2;
+  const freq = clamp(frequency, 1, nyquist - 1);
+  const center = clamp(band.frequency, 1, nyquist - 1);
+  const gain = clamp(band.gain, -60, 60);
+  const w0 = (2 * Math.PI * center) / sampleRate;
+  const cos = Math.cos(w0);
+  const sin = Math.sin(w0);
+  const bigA = Math.pow(10, gain / 40);
+  let b0 = 1;
+  let b1 = 0;
+  let b2 = 0;
+  let a0 = 1;
+  let a1 = 0;
+  let a2 = 0;
+  if (band.kind === 'peaking') {
+    const q = Math.max(0.05, band.q ?? 1);
+    const alpha = sin / (2 * q);
+    b0 = 1 + alpha * bigA;
+    b1 = -2 * cos;
+    b2 = 1 - alpha * bigA;
+    a0 = 1 + alpha / bigA;
+    a1 = -2 * cos;
+    a2 = 1 - alpha / bigA;
+  } else {
+    const sqrtA = Math.sqrt(bigA);
+    const alpha = (sin / 2) * Math.SQRT2;
+    if (band.kind === 'lowshelf') {
+      b0 = bigA * ((bigA + 1) - (bigA - 1) * cos + 2 * sqrtA * alpha);
+      b1 = 2 * bigA * ((bigA - 1) - (bigA + 1) * cos);
+      b2 = bigA * ((bigA + 1) - (bigA - 1) * cos - 2 * sqrtA * alpha);
+      a0 = (bigA + 1) + (bigA - 1) * cos + 2 * sqrtA * alpha;
+      a1 = -2 * ((bigA - 1) + (bigA + 1) * cos);
+      a2 = (bigA + 1) + (bigA - 1) * cos - 2 * sqrtA * alpha;
+    } else {
+      b0 = bigA * ((bigA + 1) + (bigA - 1) * cos + 2 * sqrtA * alpha);
+      b1 = -2 * bigA * ((bigA - 1) + (bigA + 1) * cos);
+      b2 = bigA * ((bigA + 1) + (bigA - 1) * cos - 2 * sqrtA * alpha);
+      a0 = (bigA + 1) - (bigA - 1) * cos + 2 * sqrtA * alpha;
+      a1 = 2 * ((bigA - 1) - (bigA + 1) * cos);
+      a2 = (bigA + 1) - (bigA - 1) * cos - 2 * sqrtA * alpha;
+    }
+  }
+  const w = (2 * Math.PI * freq) / sampleRate;
+  const cosW = Math.cos(w);
+  const sinW = Math.sin(w);
+  const cos2W = Math.cos(2 * w);
+  const sin2W = Math.sin(2 * w);
+  const numRe = b0 + b1 * cosW + b2 * cos2W;
+  const numIm = -(b1 * sinW + b2 * sin2W);
+  const denRe = a0 + a1 * cosW + a2 * cos2W;
+  const denIm = -(a1 * sinW + a2 * sin2W);
+  const num = Math.hypot(numRe, numIm);
+  const den = Math.hypot(denRe, denIm);
+  return 20 * Math.log10(Math.max(num / Math.max(den, 1e-12), 1e-6));
+}
+
+export function eqResponseDb(frequency: number, bands: EqResponseBand[], sampleRate = 48000): number {
+  const total = bands.reduce((sum, band) => sum + eqBandMagnitudeDb(frequency, band, sampleRate), 0);
+  return clamp(total, -48, 36);
 }
 
 export function compressorReductionDb(

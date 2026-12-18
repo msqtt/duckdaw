@@ -29,9 +29,10 @@ export function EffectEditor({ target, effect, onClose }: { target: EffectTarget
   const plugin = getEffectPlugin(effect.pluginId);
   const resolved = resolveParams(plugin?.params ?? [], effect.params);
 
-  const setParam = (key: string, value: ParamValue) => {
-    updateEffect(target, effect.id, { params: { ...effect.params, [key]: value } });
+  const setParams = (patch: Record<string, ParamValue>) => {
+    updateEffect(target, effect.id, { params: { ...effect.params, ...patch } });
   };
+  const setParam = (key: string, value: ParamValue) => setParams({ [key]: value });
 
   return (
     <Dialog
@@ -73,6 +74,7 @@ export function EffectEditor({ target, effect, onClose }: { target: EffectTarget
             pluginId={effect.pluginId}
             params={resolved}
             bypassed={effect.bypass}
+            onParamsChange={setParams}
           />
           <PresetControls
             pluginId={effect.pluginId}
