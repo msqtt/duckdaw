@@ -276,6 +276,17 @@ describe('cross-component compliance contracts', () => {
     expect(source('../index.css')).toContain('@keyframes mixer-edge-flow');
   });
 
+  it('renders graph signal flow on one shared canvas without blinking per-edge dash animations', () => {
+    const graph = source('../components/DAW/MixerGraph.tsx');
+    expect(graph).toContain('useSignalFlow');
+    expect(graph).toContain('drawFlowComet');
+    expect(graph).toContain('flowCanvasRef');
+    expect(graph).toContain('scaleX(');
+    expect(graph).toContain('mixer-edge-flow');
+    expect(graph).not.toContain('strokeDasharray="2.5 10"');
+    expect(graph).not.toContain("animation: 'mixer-edge-flow 0.7s linear infinite'");
+  });
+
   it('gates clip context-menu actions by clip type', () => {
     const arrange = source('../components/DAW/ArrangeView.tsx');
     expect(arrange).toContain("const allAudioTargets = targetClips.length > 0 && targetClips.every(clip => clip.type === 'audio');");

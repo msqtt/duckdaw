@@ -202,7 +202,7 @@ export function inputAnchor(nodeId: string, position: GraphPoint): GraphPoint & 
   return { nodeId, x: position.x, y: position.y + PORT_IN_Y };
 }
 
-function curveControls(start: GraphPoint, end: GraphPoint): [GraphPoint, GraphPoint] {
+export function curveControls(start: GraphPoint, end: GraphPoint): [GraphPoint, GraphPoint] {
   const dx = end.x - start.x;
   const handle = Math.max(70, Math.min(260, Math.abs(dx) * 0.5));
   const backward = dx >= 0 ? 0 : 90;

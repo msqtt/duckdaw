@@ -24,6 +24,7 @@ import {
 import {
   buildMixerGraphEdges,
   clearGraphLayout,
+  curveControls,
   curveMidpoint,
   curvePath,
   defaultGraphPositions,
@@ -85,6 +86,227 @@ function meterDb(kind: 'track' | 'bus' | 'master', id?: string): number {
   return result;
 }
 
+type FlowColor = [number, number, number];
+
+interface SignalFlowEdge {
+  id: string;
+  color: string;
+  kind: MixerGraphEdge['kind'];
+  level: number;
+  sourceKind: MixerGraphEdge['sourceKind'];
+  sourceId: string;
+  start: GraphPoint;
+  c1: GraphPoint;
+  c2: GraphPoint;
+  end: GraphPoint;
+}
+
+function parseFlowColor(color: string): FlowColor | null {
+  const value = color.trim();
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(value);
+  if (hex) {
+    const digits = hex[1].length === 3
+      ? hex[1].split('').map(part => part + part).join('')
+      : hex[1];
+    return [
+      parseInt(digits.slice(0, 2), 16),
+      parseInt(digits.slice(2, 4), 16),
+      parseInt(digits.slice(4, 6), 16),
+    ];
+  }
+  const rgb = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/i.exec(value);
+  if (rgb) return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+  return null;
+}
+
+function flowRgba(rgb: FlowColor, alpha: number, lighten = 0) {
+  if (alpha <= 0.001) return 'rgba(0, 0, 0, 0)';
+  const mix = (channel: number) => Math.round(channel + (255 - channel) * lighten);
+  return `rgba(${mix(rgb[0])}, ${mix(rgb[1])}, ${mix(rgb[2])}, ${alpha.toFixed(3)})`;
+}
+
+function flowPoint(edge: SignalFlowEdge, t: number): GraphPoint {
+  const u = 1 - t;
+  const uu = u * u;
+  const tt = t * t;
+  const a = uu * u;
+  const b = 3 * uu * t;
+  const c = 3 * u * tt;
+  const d = tt * t;
+  return {
+    x: a * edge.start.x + b * edge.c1.x + c * edge.c2.x + d * edge.end.x,
+    y: a * edge.start.y + b * edge.c1.y + c * edge.c2.y + d * edge.end.y,
+  };
+}
+
+const smoothstep = (value: number) => {
+  const t = Math.max(0, Math.min(1, value));
+  return t * t * (3 - 2 * t);
+};
+
+function flowSeed(id: string) {
+  let hash = 7;
+  for (let i = 0; i < id.length; i += 1) hash = (hash * 31 + id.charCodeAt(i)) >>> 0;
+  return (hash % 997) / 997;
+}
+
+function drawFlowComet(
+  ctx: CanvasRenderingContext2D,
+  edge: SignalFlowEdge,
+  head: number,
+  alpha: number,
+  selected: boolean,
+  primary: boolean,
+) {
+  const trailLength = 0.28;
+  const t0 = Math.max(0, head - trailLength);
+  const t1 = Math.min(1, head);
+  if (t1 - t0 < 0.004) return;
+  const steps = Math.max(4, Math.ceil((t1 - t0) * 26));
+  const points: GraphPoint[] = [];
+  for (let i = 0; i <= steps; i += 1) points.push(flowPoint(edge, t0 + ((t1 - t0) * i) / steps));
+  const tailPoint = points[0];
+  const headPoint = points[points.length - 1];
+  ctx.beginPath();
+  ctx.moveTo(tailPoint.x, tailPoint.y);
+  for (let i = 1; i < points.length; i += 1) ctx.lineTo(points[i].x, points[i].y);
+  const rgb = parseFlowColor(edge.color);
+  const glow = ctx.createLinearGradient(tailPoint.x, tailPoint.y, headPoint.x, headPoint.y);
+  const core = ctx.createLinearGradient(tailPoint.x, tailPoint.y, headPoint.x, headPoint.y);
+  if (rgb) {
+    glow.addColorStop(0, flowRgba(rgb, 0, 0));
+    glow.addColorStop(0.55, flowRgba(rgb, alpha * (primary ? 0.2 : 0.12), 0.05));
+    glow.addColorStop(1, flowRgba(rgb, alpha * (primary ? 0.42 : 0.24), 0.1));
+    core.addColorStop(0, flowRgba(rgb, 0, 0));
+    core.addColorStop(0.45, flowRgba(rgb, alpha * (primary ? 0.24 : 0.15), 0.08));
+    core.addColorStop(1, flowRgba(rgb, alpha * (primary ? 0.92 : 0.58), 0.22));
+  } else {
+    glow.addColorStop(0, 'transparent');
+    glow.addColorStop(1, edge.color);
+    core.addColorStop(0, 'transparent');
+    core.addColorStop(1, edge.color);
+  }
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = glow;
+  ctx.lineWidth = (selected ? 10 : 7.5) * (primary ? 1 : 0.8);
+  ctx.stroke();
+  ctx.strokeStyle = core;
+  ctx.lineWidth = (selected ? 3.1 : 2.1) * (primary ? 1 : 0.85);
+  ctx.stroke();
+}
+
+function useSignalFlow(
+  hostRef: React.RefObject<HTMLDivElement | null>,
+  flowCanvasRef: React.RefObject<HTMLCanvasElement | null>,
+  edgesRef: React.MutableRefObject<SignalFlowEdge[]>,
+  viewRef: React.MutableRefObject<{ x: number; y: number; zoom: number }>,
+  selectedEdgeRef: React.MutableRefObject<string | null>,
+) {
+  useEffect(() => {
+    const host = hostRef.current;
+    const canvas = flowCanvasRef.current;
+    if (!host || !canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const reducedMotion = typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const states = new Map<string, { level: number; phase: number }>();
+    const dpr = Math.min(1, typeof window.devicePixelRatio === 'number' ? window.devicePixelRatio : 1);
+    let hostWidth = 0;
+    let hostHeight = 0;
+    const measure = () => {
+      const rect = host.getBoundingClientRect();
+      hostWidth = rect.width;
+      hostHeight = rect.height;
+    };
+    measure();
+    const resizeObserver = typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(entries => {
+        const box = entries[0]?.contentRect;
+        if (!box) return;
+        hostWidth = box.width;
+        hostHeight = box.height;
+      })
+      : null;
+    resizeObserver?.observe(host);
+    let lastTime = 0;
+    let cleared = true;
+
+    const update = () => {
+      const now = performance.now();
+      const dt = lastTime === 0 ? 0 : Math.min(0.05, Math.max(0, (now - lastTime) / 1000));
+      lastTime = now;
+      if (hostWidth < 2 || hostHeight < 2) return;
+      const pixelWidth = Math.max(1, Math.round(hostWidth * dpr));
+      const pixelHeight = Math.max(1, Math.round(hostHeight * dpr));
+      if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+        canvas.width = pixelWidth;
+        canvas.height = pixelHeight;
+        cleared = false;
+      }
+      const liveEdges = edgesRef.current;
+      const activeIds = new Set<string>();
+      let anyVisible = false;
+      for (const edge of liveEdges) {
+        activeIds.add(edge.id);
+        const sourceDb = meterDb(edge.sourceKind, edge.sourceId);
+        const edgeDb = edge.kind === 'send' ? sendSignalDb(sourceDb, edge.level) : sourceDb;
+        const strength = normalizeSignalDb(edgeDb);
+        const target = edgeDb > -55 ? Math.max(0.16, strength) : 0;
+        let state = states.get(edge.id);
+        if (!state) state = { level: 0, phase: flowSeed(edge.id) };
+        const response = target > state.level ? 9 : 4;
+        state.level += (target - state.level) * (reducedMotion ? 1 : 1 - Math.exp(-dt * response));
+        if (target === 0 && state.level < 0.004) state.level = 0;
+        if (state.level > 0 && !reducedMotion) {
+          const speed = 0.16 + Math.max(strength, state.level * 0.5) * 0.34;
+          state.phase = (state.phase + dt * speed) % 1;
+        }
+        states.set(edge.id, state);
+        if (state.level > 0.003) anyVisible = true;
+      }
+      if (states.size > activeIds.size) {
+        for (const id of states.keys()) if (!activeIds.has(id)) states.delete(id);
+      }
+      if (!anyVisible) {
+        if (!cleared) {
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.clearRect(0, 0, pixelWidth, pixelHeight);
+          cleared = true;
+        }
+        return;
+      }
+      cleared = false;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, pixelWidth, pixelHeight);
+      const view = viewRef.current;
+      ctx.setTransform(dpr * view.zoom, 0, 0, dpr * view.zoom, dpr * view.x, dpr * view.y);
+      ctx.globalCompositeOperation = 'source-over';
+      const selectedId = selectedEdgeRef.current;
+      for (const edge of liveEdges) {
+        const state = states.get(edge.id);
+        if (!state || state.level <= 0.003) continue;
+        const selected = selectedId === edge.id;
+        for (let index = 0; index < 2; index += 1) {
+          const head = (state.phase + index * 0.5) % 1;
+          const edgeFade = smoothstep(head / 0.08) * smoothstep((1 - head) / 0.08);
+          const alpha = state.level * edgeFade;
+          if (alpha > 0.004) drawFlowComet(ctx, edge, head, alpha, selected, index === 0);
+        }
+      }
+    };
+
+    update();
+    const unsubscribe = subscribeFrame(update);
+    return () => {
+      unsubscribe();
+      resizeObserver?.disconnect();
+      states.clear();
+    };
+  }, [hostRef, flowCanvasRef, edgesRef, viewRef, selectedEdgeRef]);
+}
+
 function NodeMeter({ kind, id, color }: { kind: 'track' | 'bus' | 'master'; id?: string; color: string }) {
   const barRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -98,7 +320,7 @@ function NodeMeter({ kind, id, color }: { kind: 'track' | 'bus' | 'master'; id?:
       const active = db > -55;
       if (percent !== lastPercent) {
         lastPercent = percent;
-        bar.style.width = `${percent}%`;
+        bar.style.transform = `scaleX(${percent / 100})`;
       }
       if (active !== lastActive) {
         lastActive = active;
@@ -110,12 +332,16 @@ function NodeMeter({ kind, id, color }: { kind: 'track' | 'bus' | 'master'; id?:
   }, [kind, id]);
   return (
     <div className="h-1 w-full bg-neutral-300 dark:bg-neutral-800 rounded-full overflow-hidden" aria-hidden="true">
-      <div ref={barRef} className="h-full rounded-full" style={{ width: '0%', background: `linear-gradient(to right, ${color}, #ef4444)` }} />
+      <div
+        ref={barRef}
+        className="h-full w-full origin-left rounded-full will-change-transform"
+        style={{ transform: 'scaleX(0)', opacity: 0.35, background: `linear-gradient(to right, ${color}, #ef4444)` }}
+      />
     </div>
   );
 }
 
-function SignalEdge({
+const SignalEdge = React.memo(function SignalEdge({
   edge,
   anchors,
   selected,
@@ -127,52 +353,12 @@ function SignalEdge({
   onSelect: (edgeId: string) => void;
   key?: React.Key;
 }) {
-  const flowRef = useRef<SVGPathElement>(null);
-  const glowRef = useRef<SVGPathElement>(null);
   const { start, end } = anchors;
   const path = useMemo(() => curvePath(start, end), [start.x, start.y, end.x, end.y]);
   const midpoint = useMemo(() => curveMidpoint(start, end), [start.x, start.y, end.x, end.y]);
 
-  useEffect(() => {
-    const flow = flowRef.current;
-    const glow = glowRef.current;
-    if (!flow) return;
-    let lastFlowOpacity = -1;
-    let lastGlowOpacity = -1;
-    let lastDuration = -1;
-    let lastActive = false;
-    const update = () => {
-      const sourceDb = meterDb(edge.sourceKind, edge.sourceId);
-      const edgeDb = edge.kind === 'send' ? sendSignalDb(sourceDb, edge.level) : sourceDb;
-      const strength = normalizeSignalDb(edgeDb);
-      const active = edgeDb > -55;
-      const flowOpacity = active ? Math.round((0.35 + strength * 0.65) * 100) / 100 : 0;
-      const glowOpacity = active ? Math.round((0.12 + strength * 0.3) * 100) / 100 : 0;
-      const duration = Math.round(Math.max(0.28, 0.95 - strength * 0.6) * 100) / 100;
-      if (flowOpacity !== lastFlowOpacity) {
-        lastFlowOpacity = flowOpacity;
-        flow.style.opacity = String(flowOpacity);
-      }
-      if (duration !== lastDuration) {
-        lastDuration = duration;
-        flow.style.animationDuration = `${duration}s`;
-      }
-      if (glow && glowOpacity !== lastGlowOpacity) {
-        lastGlowOpacity = glowOpacity;
-        glow.style.opacity = String(glowOpacity);
-      }
-      if (active !== lastActive) {
-        lastActive = active;
-        flow.style.animationPlayState = active ? 'running' : 'paused';
-      }
-    };
-    update();
-    return subscribeFrame(update);
-  }, [edge.sourceKind, edge.sourceId, edge.kind, edge.level]);
-
   return (
     <g data-graph-edge={edge.id} data-edge-kind={edge.kind}>
-      <path ref={glowRef} d={path} fill="none" stroke={edge.color} strokeWidth={selected ? 10 : 7} strokeLinecap="round" opacity={0} />
       <path
         d={path}
         fill="none"
@@ -181,17 +367,6 @@ function SignalEdge({
         strokeLinecap="round"
         opacity={selected ? 0.95 : 0.55}
         strokeDasharray={edge.kind === 'send' && edge.preFader ? '7 4' : undefined}
-      />
-      <path
-        ref={flowRef}
-        d={path}
-        fill="none"
-        stroke={edge.color}
-        strokeWidth={selected ? 3.6 : 2.6}
-        strokeLinecap="round"
-        strokeDasharray="2.5 10"
-        className="mixer-edge-flow"
-        style={{ opacity: 0, animation: 'mixer-edge-flow 0.7s linear infinite', animationPlayState: 'paused' }}
       />
       <path
         d={path}
@@ -224,7 +399,15 @@ function SignalEdge({
       )}
     </g>
   );
-}
+}, (prev, next) => (
+  prev.edge === next.edge
+  && prev.selected === next.selected
+  && prev.onSelect === next.onSelect
+  && prev.anchors.start.x === next.anchors.start.x
+  && prev.anchors.start.y === next.anchors.start.y
+  && prev.anchors.end.x === next.anchors.end.x
+  && prev.anchors.end.y === next.anchors.end.y
+));
 
 function InputPort({ nodeId }: { nodeId: string }) {
   return (
@@ -437,13 +620,12 @@ function NodeFrame({
   );
 }
 
-function GraphTrackNode({
+const GraphTrackNode = React.memo(function GraphTrackNode({
   track,
   buses,
   position,
   selected,
   onHeaderPointerDown,
-  onSelect,
   onStartConnect,
 }: {
   track: Track;
@@ -451,16 +633,15 @@ function GraphTrackNode({
   position: GraphPoint;
   selected: boolean;
   onHeaderPointerDown: (event: React.PointerEvent, nodeId: string) => void;
-  onSelect: () => void;
   onStartConnect: (event: React.PointerEvent, nodeId: string, port: 'out' | 'send', color: string) => void;
-  key?: React.Key;
 }) {
-  const { updateTrack, setTrackOutput, addSend, updateSend, removeSend } = useDAWStore(useShallow(state => ({
+  const { updateTrack, setTrackOutput, addSend, updateSend, removeSend, selectTrack } = useDAWStore(useShallow(state => ({
     updateTrack: state.updateTrack,
     setTrackOutput: state.setTrackOutput,
     addSend: state.addSend,
     updateSend: state.updateSend,
     removeSend: state.removeSend,
+    selectTrack: state.selectTrack,
   })));
   const { openMenu, menuElement } = useAutomationMenu();
   const nodeId = graphTrackNodeId(track.id);
@@ -489,7 +670,7 @@ function GraphTrackNode({
       position={position}
       selected={selected}
       onHeaderPointerDown={onHeaderPointerDown}
-      onSelect={onSelect}
+      onSelect={() => selectTrack(track.id)}
       header={
         <>
           <GraphEditableName name={track.name || 'Track'} onCommit={(name) => updateTrack(track.id, { name })} className="text-xs font-bold text-neutral-700 dark:text-neutral-200" />
@@ -619,9 +800,9 @@ function GraphTrackNode({
       {menuElement}
     </NodeFrame>
   );
-}
+});
 
-function GraphBusNode({
+const GraphBusNode = React.memo(function GraphBusNode({
   bus,
   buses,
   position,
@@ -711,9 +892,9 @@ function GraphBusNode({
       </div>
     </NodeFrame>
   );
-}
+});
 
-function GraphMasterNode({
+const GraphMasterNode = React.memo(function GraphMasterNode({
   position,
   masterVolume,
   masterInserts,
@@ -761,16 +942,15 @@ function GraphMasterNode({
       </div>
     </NodeFrame>
   );
-}
+});
 
 export function MixerGraph() {
-  const { tracks, buses, masterVolume, masterInserts, selectedTrackId, selectTrack, updateTrack, setTrackOutput, setBusOutput, addSend, updateSend, removeSend } = useDAWStore(useShallow(state => ({
+  const { tracks, buses, masterVolume, masterInserts, selectedTrackId, updateTrack, setTrackOutput, setBusOutput, addSend, updateSend, removeSend } = useDAWStore(useShallow(state => ({
     tracks: state.tracks,
     buses: state.buses,
     masterVolume: state.masterVolume,
     masterInserts: state.masterInserts,
     selectedTrackId: state.selectedTrackId,
-    selectTrack: state.selectTrack,
     updateTrack: state.updateTrack,
     setTrackOutput: state.setTrackOutput,
     setBusOutput: state.setBusOutput,
@@ -799,13 +979,38 @@ export function MixerGraph() {
     result[masterId] = positions[masterId] ?? defaults[masterId] ?? { x: 960, y: 60 };
     return result;
   }, [tracks, buses, positions, defaults]);
+  const resolvedPositionsRef = useRef(resolvedPositions);
+  resolvedPositionsRef.current = resolvedPositions;
 
   const edges = useMemo(() => buildMixerGraphEdges(tracks, buses), [tracks, buses]);
+  const flowEdges = useMemo<SignalFlowEdge[]>(() => edges.map(edge => {
+    const anchors = edgeAnchors(edge, resolvedPositions);
+    const [c1, c2] = curveControls(anchors.start, anchors.end);
+    return {
+      id: edge.id,
+      color: edge.color,
+      kind: edge.kind,
+      level: edge.level,
+      sourceKind: edge.sourceKind,
+      sourceId: edge.sourceId,
+      start: { x: anchors.start.x, y: anchors.start.y },
+      c1,
+      c2,
+      end: { x: anchors.end.x, y: anchors.end.y },
+    };
+  }), [edges, resolvedPositions]);
+  const flowEdgesRef = useRef(flowEdges);
+  flowEdgesRef.current = flowEdges;
+
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const selectedEdgeRef = useRef<string | null>(selectedEdgeId);
+  selectedEdgeRef.current = selectedEdgeId;
   const [view, setView] = useState({ x: 24, y: 24, zoom: 0.85 });
   const viewRef = useRef(view);
   viewRef.current = view;
   const canvasRef = useRef<HTMLDivElement>(null);
+  const flowCanvasRef = useRef<HTMLCanvasElement>(null);
+  useSignalFlow(canvasRef, flowCanvasRef, flowEdgesRef, viewRef, selectedEdgeRef);
 
   const [pending, setPending] = useState<{
     sourceNodeId: string;
@@ -874,7 +1079,7 @@ export function MixerGraph() {
     event.preventDefault();
     event.stopPropagation();
     const startClient = { x: event.clientX, y: event.clientY };
-    const startPos = resolvedPositions[nodeId] ?? { x: 0, y: 0 };
+    const startPos = resolvedPositionsRef.current[nodeId] ?? { x: 0, y: 0 };
     const zoom = viewRef.current.zoom;
     let raf = 0;
     let nextPos = startPos;
@@ -905,11 +1110,11 @@ export function MixerGraph() {
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
-  }, [resolvedPositions]);
+  }, []);
 
   const startConnect = useCallback((event: React.PointerEvent, nodeId: string, port: 'out' | 'send', color: string) => {
     if (event.button !== 0) return;
-    const position = resolvedPositions[nodeId] ?? { x: 0, y: 0 };
+    const position = resolvedPositionsRef.current[nodeId] ?? { x: 0, y: 0 };
     const from = outputAnchor(nodeId, position, port === 'send' ? 'send' : 'out');
     const startClient = { x: event.clientX, y: event.clientY };
     const zoom = viewRef.current.zoom;
@@ -971,7 +1176,7 @@ export function MixerGraph() {
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onCancel);
-  }, [resolvedPositions, addSend, setBusOutput, setTrackOutput]);
+  }, [addSend, setBusOutput, setTrackOutput]);
 
   const zoomBy = (factor: number) => {
     const element = canvasRef.current;
@@ -1076,9 +1281,14 @@ export function MixerGraph() {
         backgroundPosition: `${view.x}px ${view.y}px`,
       }}
     >
+      <canvas
+        ref={flowCanvasRef}
+        aria-hidden="true"
+        className="mixer-edge-flow pointer-events-none absolute inset-0 z-[1] h-full w-full"
+      />
       <div
         className="absolute left-0 top-0 origin-top-left"
-        style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})` }}
+        style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`, zIndex: 0 }}
       >
         <svg className="absolute left-0 top-0 overflow-visible" width="1" height="1" aria-hidden="true" style={{ pointerEvents: 'none' }}>
           {edges.map(edge => (
@@ -1097,7 +1307,12 @@ export function MixerGraph() {
             </>
           )}
         </svg>
+      </div>
 
+      <div
+        className="absolute left-0 top-0 origin-top-left"
+        style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`, zIndex: 2 }}
+      >
         {tracks.map(track => (
           <GraphTrackNode
             key={track.id}
@@ -1106,7 +1321,6 @@ export function MixerGraph() {
             position={resolvedPositions[graphTrackNodeId(track.id)]}
             selected={selectedTrackId === track.id}
             onHeaderPointerDown={startNodeDrag}
-            onSelect={() => selectTrack(track.id)}
             onStartConnect={startConnect}
           />
         ))}
