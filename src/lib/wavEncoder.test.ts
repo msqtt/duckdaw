@@ -43,6 +43,14 @@ describe('encodeWav', () => {
     expect(pcm24.format).toBe(1);
     expect(pcm24.bitDepth).toBe(24);
     expect(pcm24.dataLength).toBe(2 * 3);
+    const read24 = (offset: number) => {
+      const value = pcm24.bytes.getUint8(offset)
+        | (pcm24.bytes.getUint8(offset + 1) << 8)
+        | (pcm24.bytes.getUint8(offset + 2) << 16);
+      return (value & 0x800000 ? value - 0x1000000 : value) / 0x800000;
+    };
+    expect(read24(44)).toBeCloseTo(0.25, 5);
+    expect(read24(47)).toBeCloseTo(-0.25, 5);
     const float32 = await header(encodeWav(buf, { bitDepth: 32 }));
     expect(float32.format).toBe(3);
     expect(float32.bitDepth).toBe(32);

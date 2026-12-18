@@ -80,7 +80,8 @@ export function encodeWav(buffer: AudioBufferLike, options: WavEncodeOptions = {
       }
       if (dither) sample += (random() - random()) * lsb;
       sample = Math.max(-1, Math.min(1, sample));
-      const intSample = Math.max(pcmMin, Math.min(pcmMax, Math.round(sample * (sample < 0 ? 32768 : pcmMax) * (bitDepth === 16 ? 1 : 256))));
+      const fullScale = bitDepth === 16 ? 32768 : 8388608;
+      const intSample = Math.max(pcmMin, Math.min(pcmMax, Math.round(sample * (sample < 0 ? fullScale : pcmMax))));
       if (bitDepth === 16) {
         view.setInt16(offset, intSample, true);
         offset += 2;
