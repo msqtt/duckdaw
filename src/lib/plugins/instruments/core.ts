@@ -113,6 +113,9 @@ export function makeTrigger(fn: (duration: number | string, time: number | undef
 
 // GM-ish drum map: the note selects the voice; each voice sounds at its own
 // canonical pitch (or no pitch for noise-based voices).
+const METAL_HAT_PARTIALS = [205.3, 304.4, 369.6, 522.7, 540, 800];
+const METAL_CYMBAL_PARTIALS = [263.6, 400.3, 421.3, 474.1, 587.3, 845.6];
+
 export class DrumKit implements InstrumentInstance {
   private voices = new Map<string, DrumVoice>();
   private fallback: DrumVoice;
@@ -128,15 +131,72 @@ export class DrumKit implements InstrumentInstance {
         trigger: makeTrigger((duration, time, velocity) => synth.triggerAttackRelease(note, duration, time, velocity)),
       };
     };
-    const noise = (opts: ConstructorParameters<typeof Tone.NoiseSynth>[0], filterType: BiquadFilterType, frequency: number, Q: number, level: number): DrumVoice => {
+    const noise = (
+      opts: ConstructorParameters<typeof Tone.NoiseSynth>[0],
+      filterType: BiquadFilterType,
+      frequency: number,
+      Q: number,
+      level: number,
+      lowpass?: { frequency: number; Q: number },
+    ): DrumVoice => {
       const synth = new Tone.NoiseSynth(opts);
       const filter = new Tone.Filter(frequency, filterType, -12);
       filter.Q.value = Q;
+      const nodes: Tone.ToneAudioNode[] = [synth, filter];
+      const chain: Tone.InputNode[] = [filter];
+      if (lowpass) {
+        for (let stage = 0; stage < 2; stage += 1) {
+          const lp = new Tone.Filter(lowpass.frequency, 'lowpass', -12);
+          lp.Q.value = lowpass.Q;
+          nodes.push(lp);
+          chain.push(lp);
+        }
+      }
       const gain = new Tone.Volume(20 * Math.log10(level));
-      synth.chain(filter, gain, this.output);
+      nodes.push(gain);
+      synth.chain(...chain, gain, this.output);
       return {
-        nodes: [synth, filter, gain],
+        nodes,
         trigger: makeTrigger((duration, time, velocity) => synth.triggerAttackRelease(duration, time, velocity)),
+      };
+    };
+    const metal = (
+      partials: number[],
+      envelope: { attack: number; decay: number; sustain: number; release: number },
+      filterType: BiquadFilterType,
+      frequency: number,
+      Q: number,
+      level: number,
+      lowpass?: { frequency: number; Q: number },
+    ): DrumVoice => {
+      const env = new Tone.AmplitudeEnvelope(envelope);
+      const nodes: Tone.ToneAudioNode[] = [env];
+      for (const partial of partials) {
+        const osc = new Tone.Oscillator(partial, 'square');
+        const partialGain = new Tone.Gain(0.8);
+        osc.connect(partialGain);
+        partialGain.connect(env);
+        osc.start();
+        nodes.push(osc, partialGain);
+      }
+      const filter = new Tone.Filter(frequency, filterType, -12);
+      filter.Q.value = Q;
+      nodes.push(filter);
+      const chain: Tone.InputNode[] = [filter];
+      if (lowpass) {
+        for (let stage = 0; stage < 2; stage += 1) {
+          const lp = new Tone.Filter(lowpass.frequency, 'lowpass', -12);
+          lp.Q.value = lowpass.Q;
+          nodes.push(lp);
+          chain.push(lp);
+        }
+      }
+      const gain = new Tone.Volume(20 * Math.log10(level));
+      nodes.push(gain);
+      env.chain(...chain, gain, this.output);
+      return {
+        nodes,
+        trigger: makeTrigger((duration, time, velocity) => env.triggerAttackRelease(duration, time, velocity)),
       };
     };
 
@@ -155,14 +215,14 @@ export class DrumKit implements InstrumentInstance {
       },
     };
     const clap = noise({ noise: { type: 'pink' }, envelope: { attack: 0.002, decay: 0.22, sustain: 0, release: 0.08 } }, 'bandpass', 1300, 1.6, 0.8);
-    const hatClosed = noise({ noise: { type: 'white' }, envelope: { attack: 0.001, decay: 0.045, sustain: 0, release: 0.02 } }, 'highpass', 7500, 0.7, 0.45);
-    const hatOpen = noise({ noise: { type: 'white' }, envelope: { attack: 0.001, decay: 0.32, sustain: 0, release: 0.1 } }, 'highpass', 6800, 0.7, 0.4);
+    const hatClosed = metal(METAL_HAT_PARTIALS, { attack: 0.001, decay: 0.045, sustain: 0, release: 0.02 }, 'highpass', 7500, 0.7, 0.45, { frequency: 11000, Q: 0.7 });
+    const hatOpen = metal(METAL_HAT_PARTIALS, { attack: 0.001, decay: 0.32, sustain: 0, release: 0.1 }, 'highpass', 6800, 0.7, 0.4, { frequency: 10000, Q: 0.7 });
     const rim = membrane('C3', { pitchDecay: 0.004, octaves: 0.6, envelope: { attack: 0.001, decay: 0.035, sustain: 0, release: 0.02 } }, 0.6);
     const tomLow = membrane('F2', { pitchDecay: 0.02, octaves: 1.6, envelope: { attack: 0.001, decay: 0.22, sustain: 0, release: 0.06 } }, 0.8);
     const tomMid = membrane('A2', { pitchDecay: 0.02, octaves: 1.6, envelope: { attack: 0.001, decay: 0.2, sustain: 0, release: 0.06 } }, 0.8);
     const tomHigh = membrane('C3', { pitchDecay: 0.02, octaves: 1.6, envelope: { attack: 0.001, decay: 0.18, sustain: 0, release: 0.06 } }, 0.8);
-    const crash = noise({ noise: { type: 'white' }, envelope: { attack: 0.002, decay: 1.1, sustain: 0, release: 0.4 } }, 'highpass', 5200, 0.6, 0.35);
-    const ride = noise({ noise: { type: 'white' }, envelope: { attack: 0.001, decay: 0.45, sustain: 0, release: 0.15 } }, 'bandpass', 6200, 1.2, 0.35);
+    const crash = metal(METAL_CYMBAL_PARTIALS, { attack: 0.002, decay: 1.1, sustain: 0, release: 0.4 }, 'highpass', 5200, 0.6, 0.35, { frequency: 9500, Q: 0.7 });
+    const ride = metal(METAL_CYMBAL_PARTIALS, { attack: 0.001, decay: 0.45, sustain: 0, release: 0.15 }, 'bandpass', 6200, 1.2, 0.35, { frequency: 11000, Q: 0.7 });
 
     this.voices.set('B1', kick);
     this.voices.set('C2', kick);

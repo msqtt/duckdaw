@@ -1767,14 +1767,18 @@ export function buildOfflineGrowl(
 // ---------------------------------------------------------------------------
 
 interface DrumComponentSpec {
-  kind: 'membrane' | 'noise';
+  kind: 'membrane' | 'noise' | 'metal';
   midi?: number;
   level: number;
   env: EnvConfig;
   noiseType?: 'white' | 'pink';
+  partials?: number[];
+  partialGain?: number;
   filterType?: BiquadFilterType;
   filterFrequency?: number;
   filterQ?: number;
+  lowpassFrequency?: number;
+  lowpassQ?: number;
   pitchDecay?: number;
   octaves?: number;
 }
@@ -1804,34 +1808,57 @@ class DrumComponentPool {
 }
 
 class DrumComponentVoice {
-  private source: AnyNode;
+  private sources: AnyNode[] = [];
   private gain: AnyNode;
   private filter?: AnyNode;
   private nodes: AnyNode[] = [];
   constructor(private spec: DrumComponentSpec, destination: AnyNode) {
     this.gain = makeGain(0);
     if (spec.kind === 'membrane') {
-      this.source = create('createOscillator');
-      this.source.type = 'sine';
-      this.source.frequency.value = 0;
+      const source = create('createOscillator');
+      source.type = 'sine';
+      source.frequency.value = 0;
+      this.sources.push(source);
+      connect(source, this.gain);
+    } else if (spec.kind === 'metal') {
+      // Inharmonic square-wave cluster: metallic cymbals without broadband hiss.
+      for (const frequency of spec.partials ?? METAL_HAT_PARTIALS) {
+        const osc = create('createOscillator');
+        osc.type = 'square';
+        osc.frequency.value = frequency;
+        const partialGain = makeGain(spec.partialGain ?? 0.8);
+        connect(osc, partialGain);
+        connect(partialGain, this.gain);
+        this.sources.push(osc);
+        this.nodes.push(osc, partialGain);
+      }
     } else {
-      this.source = create('createBufferSource');
-      this.source.buffer = noiseBuffer(spec.noiseType ?? 'white');
-      this.source.loop = true;
+      const source = create('createBufferSource');
+      source.buffer = noiseBuffer(spec.noiseType ?? 'white');
+      source.loop = true;
+      this.sources.push(source);
+      connect(source, this.gain);
     }
-    if (spec.kind === 'noise' && spec.filterType && spec.filterFrequency) {
+    if (spec.kind !== 'membrane' && spec.filterType && spec.filterFrequency) {
       this.filter = makeBiquad(spec.filterType, spec.filterFrequency, spec.filterQ ?? 1);
-      // Live NoiseSynth envelopes first, then the external tone filter.
-      connect(this.source, this.gain);
+      // Live synth envelopes first, then the external tone filter.
       connect(this.gain, this.filter);
-      connect(this.filter, destination);
+      let last = this.filter;
+      if (spec.lowpassFrequency) {
+        for (let stage = 0; stage < 2; stage += 1) {
+          const lowpass = makeBiquad('lowpass', spec.lowpassFrequency, spec.lowpassQ ?? 0.707);
+          connect(last, lowpass);
+          this.nodes.push(lowpass);
+          last = lowpass;
+        }
+      }
+      connect(last, destination);
       this.nodes.push(this.filter);
     } else {
-      connect(this.source, this.gain);
       connect(this.gain, destination);
     }
-    this.source.start(0);
-    this.nodes.push(this.source, this.gain);
+    for (const source of this.sources) source.start(0);
+    this.nodes.push(...this.sources, this.gain);
   }
   trigger(midi: number, duration: number, start: number, velocity: number, retrigger = false): number {
     const spec = this.spec;
@@ -1840,14 +1867,15 @@ class DrumComponentVoice {
       ? { attack: 'exponential', decay: 'exponential', release: 'exponential' }
       : { attack: 'linear', decay: 'exponential', release: 'exponential' };
     if (spec.kind === 'membrane') {
+      const source = this.sources[0];
       const base = midiToFreq(spec.midi ?? midi);
       const octaves = spec.octaves ?? 1;
       const startFreq = Math.min(19000, Math.max(1, base * octaves));
       const pitchTime = Math.max(0.0001, spec.pitchDecay ?? 0.02);
-      try { this.source.frequency.cancelScheduledValues?.(start); } catch { /* noop */ }
-      this.source.frequency.setValueAtTime(startFreq, start);
-      try { this.source.frequency.exponentialRampToValueAtTime(Math.max(1, base), start + pitchTime); }
-      catch { this.source.frequency.linearRampToValueAtTime(Math.max(1, base), start + pitchTime); }
+      try { source.frequency.cancelScheduledValues?.(start); } catch { /* noop */ }
+      source.frequency.setValueAtTime(startFreq, start);
+      try { source.frequency.exponentialRampToValueAtTime(Math.max(1, base), start + pitchTime); }
+      catch { source.frequency.linearRampToValueAtTime(Math.max(1, base), start + pitchTime); }
     }
     return scheduleOneShotEnvelope(
       this.gain.gain,
@@ -1867,19 +1895,22 @@ class DrumComponentVoice {
   }
 }
 
+const METAL_HAT_PARTIALS = [205.3, 304.4, 369.6, 522.7, 540, 800];
+const METAL_CYMBAL_PARTIALS = [263.6, 400.3, 421.3, 474.1, 587.3, 845.6];
+
 const DRUM_COMPONENTS: Record<string, DrumComponentSpec> = {
   kick: { kind: 'membrane', midi: 24, level: 1.1, env: { attack: 0.001, decay: 0.32, sustain: 0, release: 0.08 }, pitchDecay: 0.03, octaves: 5 },
   snareNoise: { kind: 'noise', level: 0.7, env: { attack: 0.001, decay: 0.14, sustain: 0, release: 0.05 }, filterType: 'bandpass', filterFrequency: 1800, filterQ: 0.9 },
   snareBody: { kind: 'membrane', midi: 43, level: 0.5, env: { attack: 0.001, decay: 0.09, sustain: 0, release: 0.03 }, pitchDecay: 0.01, octaves: 1.2 },
   clap: { kind: 'noise', noiseType: 'pink', level: 0.8, env: { attack: 0.002, decay: 0.22, sustain: 0, release: 0.08 }, filterType: 'bandpass', filterFrequency: 1300, filterQ: 1.6 },
-  hatClosed: { kind: 'noise', level: 0.45, env: { attack: 0.001, decay: 0.045, sustain: 0, release: 0.02 }, filterType: 'highpass', filterFrequency: 7500, filterQ: 0.7 },
-  hatOpen: { kind: 'noise', level: 0.4, env: { attack: 0.001, decay: 0.32, sustain: 0, release: 0.1 }, filterType: 'highpass', filterFrequency: 6800, filterQ: 0.7 },
+  hatClosed: { kind: 'metal', partials: METAL_HAT_PARTIALS, level: 0.45, env: { attack: 0.001, decay: 0.045, sustain: 0, release: 0.02 }, filterType: 'highpass', filterFrequency: 7500, filterQ: 0.7, lowpassFrequency: 11000, lowpassQ: 0.7 },
+  hatOpen: { kind: 'metal', partials: METAL_HAT_PARTIALS, level: 0.4, env: { attack: 0.001, decay: 0.32, sustain: 0, release: 0.1 }, filterType: 'highpass', filterFrequency: 6800, filterQ: 0.7, lowpassFrequency: 10000, lowpassQ: 0.7 },
   rim: { kind: 'membrane', midi: 48, level: 0.6, env: { attack: 0.001, decay: 0.035, sustain: 0, release: 0.02 }, pitchDecay: 0.004, octaves: 0.6 },
   tomLow: { kind: 'membrane', midi: 41, level: 0.8, env: { attack: 0.001, decay: 0.22, sustain: 0, release: 0.06 }, pitchDecay: 0.02, octaves: 1.6 },
   tomMid: { kind: 'membrane', midi: 45, level: 0.8, env: { attack: 0.001, decay: 0.2, sustain: 0, release: 0.06 }, pitchDecay: 0.02, octaves: 1.6 },
   tomHigh: { kind: 'membrane', midi: 48, level: 0.8, env: { attack: 0.001, decay: 0.18, sustain: 0, release: 0.06 }, pitchDecay: 0.02, octaves: 1.6 },
-  crash: { kind: 'noise', level: 0.35, env: { attack: 0.002, decay: 1.1, sustain: 0, release: 0.4 }, filterType: 'highpass', filterFrequency: 5200, filterQ: 0.6 },
-  ride: { kind: 'noise', level: 0.35, env: { attack: 0.001, decay: 0.45, sustain: 0, release: 0.15 }, filterType: 'bandpass', filterFrequency: 6200, filterQ: 1.2 },
+  crash: { kind: 'metal', partials: METAL_CYMBAL_PARTIALS, level: 0.35, env: { attack: 0.002, decay: 1.1, sustain: 0, release: 0.4 }, filterType: 'highpass', filterFrequency: 5200, filterQ: 0.6, lowpassFrequency: 9500, lowpassQ: 0.7 },
+  ride: { kind: 'metal', partials: METAL_CYMBAL_PARTIALS, level: 0.35, env: { attack: 0.001, decay: 0.45, sustain: 0, release: 0.15 }, filterType: 'bandpass', filterFrequency: 6200, filterQ: 1.2, lowpassFrequency: 11000, lowpassQ: 0.7 },
 };
 
 const DRUM_MAP: Record<string, string[]> = {

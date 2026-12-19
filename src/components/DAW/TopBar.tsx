@@ -389,8 +389,8 @@ export function TopBar() {
             }}
             trigger={
               <div className="flex items-center gap-1 hover:opacity-80 py-1 transition-opacity shrink-0">
-                <h1 className="text-lg font-bold text-neutral-900 dark:text-white tracking-widest flex items-center gap-2 m-0 p-0 whitespace-nowrap">
-                  🦆 Duck<span className="text-emerald-600 dark:text-emerald-500">DAW</span>
+                <h1 className="text-lg font-bold text-neutral-900 dark:text-white tracking-widest m-0 p-0 whitespace-nowrap">
+                  <span className="mr-2" aria-hidden="true">🦆</span>Duck<span className="text-emerald-600 dark:text-emerald-500">DAW</span>
                 </h1>
                 <ChevronDown size={14} className="ml-1 opacity-50" />
               </div>

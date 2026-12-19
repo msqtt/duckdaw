@@ -208,20 +208,55 @@ describe('offline drum kit', () => {
     }
   });
 
-  it('routes drum noise through the amplitude envelope before the tone filter', () => {
+  it('routes snare noise through the amplitude envelope and bandpass tone filter', () => {
+    const ctx = fakeOfflineContext();
+    setOfflineRenderContext(ctx as any, 120);
+    try {
+      const kit = createOfflineDrumKit({ sampleRate: 48000, bpm: 120, isOffline: true } as any);
+      kit.triggerAttackRelease('D2', 0.25, 1, 0.8);
+      const noise = ctx.bufferSources.find(source => source.loop === true);
+      expect(noise).toBeDefined();
+      const scheduled = ctx.gains.filter(gain => gain.gain.calls.length > 0);
+      expect(scheduled).toHaveLength(2);
+      const envelope = noise.connections.map((edge: any) => edge.target).find((target: any) =>
+        scheduled.includes(target));
+      expect(envelope).toBeDefined();
+      const bandpass = ctx.filters.find(node => node.type === 'bandpass' && node.frequency.value === 1800);
+      expect(bandpass).toBeDefined();
+      expect(bandpass!.Q.value).toBeCloseTo(0.9, 6);
+      expect(envelope.connections.some((edge: any) => edge.target === bandpass)).toBe(true);
+      kit.dispose();
+    } finally {
+      setOfflineRenderContext(null);
+    }
+  });
+
+  it('renders hi-hats as an inharmonic square-wave bank instead of white noise', () => {
     const ctx = fakeOfflineContext();
     setOfflineRenderContext(ctx as any, 120);
     try {
       const kit = createOfflineDrumKit({ sampleRate: 48000, bpm: 120, isOffline: true } as any);
       kit.triggerAttackRelease('F#2', 0.25, 1, 0.8);
-      const filter = ctx.filters.find(node => node.type === 'highpass' && node.frequency.value === 7500);
-      expect(filter).toBeDefined();
+      expect(ctx.bufferSources).toHaveLength(0);
+      const partials = [205.3, 304.4, 369.6, 522.7, 540, 800];
+      expect(ctx.oscillators.map(osc => osc.type)).toEqual(partials.map(() => 'square'));
+      expect(ctx.oscillators.map(osc => osc.frequency.value)).toEqual(partials);
+      const highpass = ctx.filters.find(node => node.type === 'highpass' && node.frequency.value === 7500);
+      const lowpasses = ctx.filters.filter(node => node.type === 'lowpass' && node.frequency.value === 11000);
+      expect(highpass).toBeDefined();
+      expect(lowpasses).toHaveLength(2);
+      for (const lowpass of lowpasses) expect(lowpass.Q.value).toBeCloseTo(0.7, 6);
       const scheduled = ctx.gains.filter(gain => gain.gain.calls.length > 0);
       expect(scheduled).toHaveLength(1);
-      const noise = ctx.bufferSources.find(source => source.loop === true);
-      expect(noise).toBeDefined();
-      expect(noise.connections.some((edge: any) => edge.target === scheduled[0])).toBe(true);
-      expect(scheduled[0].connections.some((edge: any) => edge.target === filter)).toBe(true);
+      for (const osc of ctx.oscillators) {
+        const partialGain = osc.connections.map((edge: any) => edge.target).find((target: any) =>
+          Math.abs(target.gain.value - 0.8) < 1e-9);
+        expect(partialGain).toBeDefined();
+        expect(partialGain.connections.some((edge: any) => edge.target === scheduled[0])).toBe(true);
+      }
+      expect(scheduled[0].connections.some((edge: any) => edge.target === highpass)).toBe(true);
+      expect(highpass.connections.some((edge: any) => edge.target === lowpasses[0])).toBe(true);
+      expect(lowpasses[0].connections.some((edge: any) => edge.target === lowpasses[1])).toBe(true);
       kit.dispose();
     } finally {
       setOfflineRenderContext(null);

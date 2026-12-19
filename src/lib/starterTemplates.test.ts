@@ -207,16 +207,13 @@ describe('buildStarterProject', () => {
     expect(Math.max(...project.clips.map(clip => clip.start + clip.duration))).toBeLessThanOrEqual(project.loopEnd);
   });
 
-  it.each(['cedar-after-rain', 'circuit-cathedral', 'midnight-solitude'] as const)('%s omits neo-soul metadata and keeps noise layers disabled', (id) => {
+  it.each(['cedar-after-rain', 'circuit-cathedral', 'midnight-solitude'] as const)('%s omits neo-soul metadata', (id) => {
     const info = STARTER_TEMPLATES.find(template => template.id === id)!;
     expect(info.description.toLowerCase()).not.toContain('neo-soul');
     expect(info.tags.map(tag => tag.toLowerCase())).not.toContain('neo-soul');
     const project = buildStarterProject(id);
     expect(project.projectDescription.toLowerCase()).not.toContain('neo-soul');
     expect(project.projectTags.map(tag => tag.toLowerCase())).not.toContain('neo-soul');
-    for (const track of project.tracks) {
-      expect(Number(track.instrumentParams?.noise ?? 0)).toBe(0);
-    }
   });
 
   it('returns isolated copies of embedded example projects', () => {

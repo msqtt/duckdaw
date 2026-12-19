@@ -15,9 +15,19 @@ vi.mock('tone', () => {
   class MembraneSynth extends Base {
     triggerAttackRelease() {}
   }
+  class Oscillator extends Base {
+    start() { return this; }
+    stop() { return this; }
+  }
+  class AmplitudeEnvelope extends Base {
+    triggerAttackRelease() {}
+  }
   return {
     NoiseSynth,
     MembraneSynth,
+    Oscillator,
+    AmplitudeEnvelope,
+    Gain: class extends Base {},
     Filter: class extends Base { Q = { value: 0 }; },
     Volume: class extends Base { volume = { value: 0 }; },
     getContext: () => ({ sampleRate: 44100 }),
