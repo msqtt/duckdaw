@@ -8,7 +8,7 @@ import { openProject, saveProject } from '../lib/projectStorage';
 import { midiToNoteName, noteNameToMidi } from '../lib/noteUtils';
 import {
   comboFromEvent, detectPlatform, effectiveBindings, formatKeyCombo, formatKeyList,
-  isEditableTarget, readOverrides, writeOverrides, type Platform,
+  isEditableTarget, isNonTextFormControl, readOverrides, writeOverrides, type Platform,
 } from '../lib/keybindings';
 import { getArrangeHandlers, getPianoRollHandlers, getUiHandlers } from './viewBridge';
 
@@ -30,6 +30,7 @@ export interface CommandDef {
   defaultKeys: string[];
   scope: CommandScope;
   allowInInput?: boolean;
+  allowOnControls?: boolean;
   allowInModal?: boolean;
   allowRepeat?: boolean;
   when?: (ctx: CommandContext) => boolean;
@@ -198,7 +199,7 @@ const toggleSelectedTrack = (state: CommandContext['state'], field: 'isMuted' | 
 
 export const COMMANDS: CommandDef[] = [
   {
-    id: 'play-pause', title: 'Play / Pause', category: 'Transport', defaultKeys: ['Space'], scope: 'global', allowRepeat: true,
+    id: 'play-pause', title: 'Play / Pause', category: 'Transport', defaultKeys: ['Space'], scope: 'global', allowRepeat: true, allowOnControls: true,
     async run({ state }) {
       if (Tone.context.state !== 'running') await engine.initialize();
       if (state.isPlaying) engine.pause(); else engine.play();
@@ -355,9 +356,9 @@ export function isScopeActive(scope: CommandScope, state: CommandContext['state'
   return state.bottomPanel !== 'piano-roll';
 }
 
-export function canExecuteCommand(command: CommandDef, ctx: CommandContext, guards: { editable: boolean; modalOpen: boolean }): boolean {
+export function canExecuteCommand(command: CommandDef, ctx: CommandContext, guards: { editable: boolean; modalOpen: boolean; nonTextControl?: boolean }): boolean {
   if (guards.modalOpen && !command.allowInModal) return false;
-  if (guards.editable && !command.allowInInput) return false;
+  if (guards.editable && !command.allowInInput && !(command.allowOnControls && guards.nonTextControl)) return false;
   if (!isScopeActive(command.scope, ctx.state)) return false;
   if (command.when && !command.when(ctx)) return false;
   if (command.enabled && !command.enabled(ctx)) return false;
@@ -380,6 +381,7 @@ export function findCommandForEvent(
   const ctx = createCommandContext(Boolean(event.shiftKey));
   const guards = {
     editable: isEditableTarget(event.target as any),
+    nonTextControl: isNonTextFormControl(event.target as any),
     modalOpen: options.modalOpen ?? (typeof document !== 'undefined' && Boolean(document.querySelector('[role="dialog"]'))),
   };
   for (const command of COMMANDS) {

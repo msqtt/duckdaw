@@ -66,6 +66,12 @@ describe('command registry guards', () => {
     expect(findCommandForEvent({ code: 'KeyZ', metaKey: true, shiftKey: true }, { platform: 'mac', modalOpen: false })?.id).toBe('redo');
     expect(findCommandForEvent({ code: 'KeyL', target: { tagName: 'INPUT' } }, { platform: 'other', modalOpen: false })).toBeNull();
     expect(findCommandForEvent({ code: 'KeyS', ctrlKey: true, target: { tagName: 'INPUT' } }, { platform: 'other', modalOpen: false })?.id).toBe('save-project');
+    expect(findCommandForEvent({ code: 'Space', target: { tagName: 'SELECT' } }, { platform: 'other', modalOpen: false })?.id).toBe('play-pause');
+    expect(findCommandForEvent({ code: 'Space', target: { tagName: 'INPUT', type: 'checkbox' } }, { platform: 'other', modalOpen: false })?.id).toBe('play-pause');
+    expect(findCommandForEvent({ code: 'Space', target: { tagName: 'BUTTON' } }, { platform: 'other', modalOpen: false })?.id).toBe('play-pause');
+    expect(findCommandForEvent({ code: 'Space', target: { tagName: 'BUTTON', role: 'combobox' } }, { platform: 'other', modalOpen: false })?.id).toBe('play-pause');
+    expect(findCommandForEvent({ code: 'Space', target: { tagName: 'INPUT', type: 'text' } }, { platform: 'other', modalOpen: false })).toBeNull();
+    expect(findCommandForEvent({ code: 'KeyL', target: { tagName: 'INPUT', type: 'checkbox' } }, { platform: 'other', modalOpen: false })).toBeNull();
     expect(findCommandForEvent({ code: 'Space' }, { platform: 'other', modalOpen: true })).toBeNull();
     expect(findCommandForEvent({ code: 'KeyL', repeat: true }, { platform: 'other', modalOpen: false })).toBeNull();
     expect(findCommandForEvent({ code: 'KeyL', repeat: true }, { platform: 'other', modalOpen: false })).toBeNull();

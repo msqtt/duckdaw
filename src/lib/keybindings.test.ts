@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   comboFromEvent, effectiveBindings, findBindingConflict, formatKeyCombo, formatKeyList, isEditableTarget,
-  normalizeKeyCombo, readOverrides, writeOverrides, KEYBINDINGS_STORAGE_KEY,
+  isNonTextFormControl, normalizeKeyCombo, readOverrides, writeOverrides, KEYBINDINGS_STORAGE_KEY,
 } from './keybindings';
 
 function fakeStorage() {
@@ -87,5 +87,17 @@ describe('typing guards', () => {
     expect(isEditableTarget({ tagName: 'BUTTON' })).toBe(false);
     expect(isEditableTarget({ tagName: 'BUTTON', role: 'combobox' })).toBe(false);
     expect(isEditableTarget(null)).toBe(false);
+  });
+
+  it('distinguishes non-text form controls from text entry', () => {
+    expect(isNonTextFormControl({ tagName: 'SELECT' })).toBe(true);
+    expect(isNonTextFormControl({ tagName: 'INPUT', type: 'checkbox' })).toBe(true);
+    expect(isNonTextFormControl({ tagName: 'INPUT', type: 'range' })).toBe(true);
+    expect(isNonTextFormControl({ tagName: 'INPUT', type: 'color' })).toBe(true);
+    expect(isNonTextFormControl({ tagName: 'INPUT', type: 'text' })).toBe(false);
+    expect(isNonTextFormControl({ tagName: 'INPUT' })).toBe(false);
+    expect(isNonTextFormControl({ tagName: 'TEXTAREA' })).toBe(false);
+    expect(isNonTextFormControl({ tagName: 'BUTTON' })).toBe(false);
+    expect(isNonTextFormControl(null)).toBe(false);
   });
 });

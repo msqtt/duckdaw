@@ -191,6 +191,16 @@ export interface EditableTargetLike {
   closest?: (selector: string) => unknown;
 }
 
+const NON_TEXT_INPUT_TYPES = new Set(['button', 'submit', 'reset', 'checkbox', 'radio', 'range', 'color', 'file', 'image', 'hidden']);
+
+export function isNonTextFormControl(target: EditableTargetLike | null | undefined): boolean {
+  if (!target) return false;
+  const tag = (target.tagName ?? '').toUpperCase();
+  if (tag === 'SELECT') return true;
+  if (tag !== 'INPUT') return false;
+  return NON_TEXT_INPUT_TYPES.has((target.type ?? 'text').toLowerCase());
+}
+
 export function isEditableTarget(target: EditableTargetLike | null | undefined): boolean {
   if (!target) return false;
   const tag = (target.tagName ?? '').toUpperCase();
