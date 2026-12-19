@@ -282,6 +282,45 @@ describe('offline drum kit', () => {
       setOfflineRenderContext(null);
     }
   });
+
+  it('anchors a retriggered drum envelope at its start when the prior hit has finished', () => {
+    const ctx = fakeOfflineContext({ approach: true });
+    setOfflineRenderContext(ctx as any, 120);
+    try {
+      const kit = createOfflineDrumKit({ sampleRate: 48000, bpm: 120, isOffline: true } as any);
+      kit.triggerAttackRelease('F#2', 0.25, 1, 0.8);
+      kit.triggerAttackRelease('F#2', 0.25, 1.5, 0.8);
+      const scheduled = ctx.gains.filter(gain => gain.gain.calls.length > 0);
+      expect(scheduled).toHaveLength(1);
+      const calls: ParamCall[] = scheduled[0].gain.calls;
+      const anchorIndex = calls.findIndex(call =>
+        call.type === 'set' && call.value === 0 && Math.abs(call.time - 1.5) < 1e-9);
+      const attackIndex = calls.findIndex((call, index) =>
+        index > anchorIndex && call.type === 'ramp' && call.value > 0 && Math.abs(call.time - 1.501) < 1e-6);
+      expect(anchorIndex).toBeGreaterThanOrEqual(0);
+      expect(attackIndex).toBeGreaterThan(anchorIndex);
+      kit.dispose();
+    } finally {
+      setOfflineRenderContext(null);
+    }
+  });
+
+  it('holds a still-ringing drum voice when retriggered without snapping it to zero', () => {
+    const ctx = fakeOfflineContext({ approach: true });
+    setOfflineRenderContext(ctx as any, 120);
+    try {
+      const kit = createOfflineDrumKit({ sampleRate: 48000, bpm: 120, isOffline: true } as any);
+      kit.triggerAttackRelease('F#2', 0.25, 1, 0.8);
+      kit.triggerAttackRelease('F#2', 0.25, 1.02, 0.8);
+      const scheduled = ctx.gains.filter(gain => gain.gain.calls.length > 0);
+      const calls: ParamCall[] = scheduled[0].gain.calls;
+      expect(calls.some(call => call.type === 'hold' && Math.abs(call.time - 1.02) < 1e-9)).toBe(true);
+      expect(calls.some(call => call.type === 'set' && call.value === 0 && Math.abs(call.time - 1.02) < 1e-9)).toBe(false);
+      kit.dispose();
+    } finally {
+      setOfflineRenderContext(null);
+    }
+  });
 });
 
 describe('offline poly synth voice stealing', () => {

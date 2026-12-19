@@ -225,6 +225,13 @@ const envelopeTimeConstant = (duration: number) => Math.log(Math.max(0.0001, dur
 const supportsApproach = (param: AnyNode) =>
   typeof param?.setTargetAtTime === 'function' && typeof param?.cancelAndHoldAtTime === 'function';
 
+interface ParamTimeline {
+  endTime: number;
+  endValue: number;
+}
+
+const paramTimelines = new WeakMap<object, ParamTimeline>();
+
 // Tone's exponential ramps use exponentialApproachValueAtTime: setTargetAtTime,
 // hold at 90%, then a short linear ramp to the target.
 function approachValue(param: AnyNode, target: number, time: number, duration: number) {
@@ -253,7 +260,15 @@ function scheduleToneAttackDecay(
   const s = env.sustain;
   const level = Math.max(0, peak);
   if (retrigger && supportsApproach(param)) {
+    const previous = paramTimelines.get(param as object);
     try { param.cancelAndHoldAtTime(start); } catch { /* noop */ }
+    // cancelAndHoldAtTime() only inserts an anchor when events remain after
+    // start; for an already-finished envelope it is a no-op, so the following
+    // linear ramp would interpolate from the previous hit's last event and
+    // swell backwards before the attack. Anchor at the held value explicitly.
+    if (!previous || previous.endTime <= start + 1e-9) {
+      try { param.setValueAtTime(previous ? previous.endValue : 0, start); } catch { /* noop */ }
+    }
   } else {
     try { param.cancelScheduledValues?.(start); } catch { /* noop */ }
     param.setValueAtTime(0, start);
@@ -272,6 +287,10 @@ function scheduleToneAttackDecay(
       param.linearRampToValueAtTime(target, decayStart + d);
     }
   }
+  paramTimelines.set(param as object, {
+    endTime: start + a + (s < 1 ? d : 0),
+    endValue: level * Math.min(1, Math.max(0, s)),
+  });
 }
 
 function scheduleToneRelease(
@@ -289,6 +308,7 @@ function scheduleToneRelease(
     } else {
       approachValue(param, 0, time, r);
     }
+    paramTimelines.set(param as object, { endTime: time + r, endValue: 0 });
     return;
   }
   try { param.cancelScheduledValues?.(time); } catch { /* noop */ }
