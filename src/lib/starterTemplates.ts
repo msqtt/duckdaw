@@ -67,8 +67,8 @@ export const STARTER_TEMPLATES: StarterTemplateInfo[] = [
   {
     id: 'cedar-after-rain',
     title: 'Cedar After Rain',
-    description: 'Full mixed ambient neo-soul example praising the natural world, with layered synths, reverb and delay buses plus a complete master chain.',
-    tags: ['Example', 'Ambient', 'Neo-soul', '76 BPM'],
+    description: 'Full mixed ambient example praising the natural world, with layered synths, reverb and delay buses plus a complete master chain.',
+    tags: ['Example', 'Ambient', '76 BPM'],
     bpm: 76,
     meter: [4, 4],
     lengthBeats: 80,
@@ -77,8 +77,8 @@ export const STARTER_TEMPLATES: StarterTemplateInfo[] = [
   {
     id: 'circuit-cathedral',
     title: 'Circuit Cathedral',
-    description: 'Full mixed ambient neo-soul example in awe of technology, with dense arpeggios, choir swells, ping-pong delays and a complete master chain.',
-    tags: ['Example', 'Ambient', 'Neo-soul', '90 BPM'],
+    description: 'Full mixed ambient example in awe of technology, with dense arpeggios, choir swells, ping-pong delays and a complete master chain.',
+    tags: ['Example', 'Ambient', '90 BPM'],
     bpm: 90,
     meter: [4, 4],
     lengthBeats: 96,
@@ -87,8 +87,8 @@ export const STARTER_TEMPLATES: StarterTemplateInfo[] = [
   {
     id: 'midnight-solitude',
     title: 'Midnight Solitude',
-    description: 'Full mixed ambient neo-soul example with a dark, melancholic mood, distant piano, nocturne lead, tape echoes and a complete master chain.',
-    tags: ['Example', 'Ambient', 'Neo-soul', '66 BPM'],
+    description: 'Full mixed ambient example with a dark, melancholic mood, distant piano, nocturne lead, tape echoes and a complete master chain.',
+    tags: ['Example', 'Ambient', '66 BPM'],
     bpm: 66,
     meter: [4, 4],
     lengthBeats: 80,
