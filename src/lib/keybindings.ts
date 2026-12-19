@@ -196,7 +196,7 @@ export function isEditableTarget(target: EditableTargetLike | null | undefined):
   const tag = (target.tagName ?? '').toUpperCase();
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
   if (target.isContentEditable) return true;
-  if (target.role === 'textbox' || target.role === 'searchbox' || target.role === 'combobox') return true;
+  if (tag !== 'BUTTON' && (target.role === 'textbox' || target.role === 'searchbox' || target.role === 'combobox')) return true;
   if (typeof target.closest === 'function' && target.closest('[contenteditable=""],[contenteditable="true"]')) return true;
   return false;
 }

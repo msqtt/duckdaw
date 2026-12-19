@@ -82,8 +82,10 @@ describe('typing guards', () => {
     expect(isEditableTarget({ tagName: 'SELECT' })).toBe(true);
     expect(isEditableTarget({ tagName: 'DIV', isContentEditable: true })).toBe(true);
     expect(isEditableTarget({ tagName: 'DIV', role: 'textbox' })).toBe(true);
+    expect(isEditableTarget({ tagName: 'DIV', role: 'combobox' })).toBe(true);
     expect(isEditableTarget({ tagName: 'DIV', closest: selector => selector.includes('contenteditable') ? {} : null })).toBe(true);
     expect(isEditableTarget({ tagName: 'BUTTON' })).toBe(false);
+    expect(isEditableTarget({ tagName: 'BUTTON', role: 'combobox' })).toBe(false);
     expect(isEditableTarget(null)).toBe(false);
   });
 });

@@ -1441,8 +1441,8 @@ export const dawStore = createStore<DAWState>()(
       })),
       quantizeSelectedNotes: (clipId) => set((state) => {
         const snap = state.snapGridSize;
-        if (snap <= 0 || state.selectedNoteIds.length === 0) return state;
-        
+        if (!Number.isFinite(snap) || snap <= 0 || state.selectedNoteIds.length === 0) return state;
+
         return {
           clips: state.clips.map(c => {
             if (c.id === clipId && c.notes) {
@@ -1450,9 +1450,9 @@ export const dawStore = createStore<DAWState>()(
                 ...c,
                 notes: c.notes.map(n => {
                   if (state.selectedNoteIds.includes(n.id)) {
-                    const diff = n.start % snap;
-                    const closestStart = diff >= snap / 2 ? n.start + (snap - diff) : n.start - diff;
-                    return { ...n, start: Math.max(0, closestStart) };
+                    const maxStart = Math.max(0, c.duration - n.duration);
+                    const closestStart = Math.max(0, Math.min(maxStart, Math.round(n.start / snap) * snap));
+                    return { ...n, start: closestStart };
                   }
                   return n;
                 })

@@ -171,6 +171,31 @@ describe('editing regressions', () => {
     expect(note?.start).toBe(1.25);
   });
 
+  it('quantize rounds selected notes to absolute grid positions and clamps to clip bounds', () => {
+    const { clipId } = seedClipWithNotes();
+    dawStore.getState().addNote(clipId, { id: 'n3', note: 'G4', start: 7.9, duration: 0.5, velocity: 0.8 });
+    dawStore.getState().setSnapGridSize(1);
+    dawStore.getState().selectNote('n2');
+    dawStore.getState().selectNote('n3', true);
+
+    dawStore.getState().quantizeSelectedNotes(clipId);
+    const notes = dawStore.getState().clips.find(clip => clip.id === clipId)!.notes!;
+    expect(notes.find(note => note.id === 'n2')?.start).toBe(1);
+    expect(notes.find(note => note.id === 'n3')?.start).toBe(7.5);
+    expect(notes.find(note => note.id === 'n1')?.start).toBe(0);
+  });
+
+  it('quantize handles triplet grids without floating-point drift', () => {
+    const { clipId } = seedClipWithNotes();
+    dawStore.getState().updateNote(clipId, 'n2', { start: 0.4 });
+    dawStore.getState().setSnapGridSize(1 / 3);
+    dawStore.getState().selectNote('n2');
+
+    dawStore.getState().quantizeSelectedNotes(clipId);
+    const start = dawStore.getState().clips[0].notes.find(n => n.id === 'n2')!.start;
+    expect(start).toBeCloseTo(1 / 3, 9);
+  });
+
   it('addNote and updateNote clamp start, duration and velocity', () => {
     const { clipId } = seedClipWithNotes();
     dawStore.getState().addNote(clipId, { id: 'n3', note: 'G4', start: -2, duration: 0, velocity: 3 });

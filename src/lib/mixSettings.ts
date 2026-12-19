@@ -55,7 +55,7 @@ export function resolveAudibility(tracks: Track[], buses: Bus[]): Map<string, bo
   }
 
   const busIds = new Set(buses.map(bus => bus.id));
-  const explicitSoloBuses = new Set(buses.filter(bus => bus.isSolo).map(bus => bus.id));
+  const upstreamBuses = new Set(buses.filter(bus => bus.isSolo).map(bus => bus.id));
   const active = new Set<string>();
   for (const track of tracks) if (track.isSolo) active.add(track.id);
   for (const bus of buses) if (bus.isSolo) active.add(bus.id);
@@ -80,9 +80,13 @@ export function resolveAudibility(tracks: Track[], buses: Bus[]): Map<string, bo
       for (const target of feeds.get(id) ?? []) {
         if (!active.has(target)) { active.add(target); changed = true; }
       }
-      if (explicitSoloBuses.has(id)) {
+      if (upstreamBuses.has(id)) {
         for (const source of fedBy.get(id) ?? []) {
           if (!active.has(source)) { active.add(source); changed = true; }
+          if (busIds.has(source) && !upstreamBuses.has(source)) {
+            upstreamBuses.add(source);
+            changed = true;
+          }
         }
       }
     }

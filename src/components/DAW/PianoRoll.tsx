@@ -93,7 +93,7 @@ export function PianoRoll() {
   const selectedNoteSet = useMemo(() => new Set(selectedNoteIds), [selectedNoteIds]);
   const SNAP = snapToGrid ? snapGridSize : MIN_DURATION;
   const BEATS_PER_BAR = beatsPerBar(timeSignature as [number, number]);
-  const gridSubdivision = Math.min(SNAP, Math.max(BEATS_PER_BAR / 64, 0.0625));
+  const gridSubdivision = Math.max(SNAP, BEATS_PER_BAR / 64, 0.0625);
   const BAR_WIDTH = BEATS_PER_BAR * pxPerBeat;
   const gridSVG = useMemo(() => encodeURIComponent(`
     <svg width="${BAR_WIDTH}" height="${rowHeight}" xmlns="http://www.w3.org/2000/svg">
@@ -518,6 +518,7 @@ export function PianoRoll() {
     if (draggingNotes.length === 0) return;
     let copied = false;
     let lastPreviewMidi = draggingNotes[0]?.midi ?? 60;
+    let anchorId = note.id;
 
     startPointerDrag({
       startX: e.clientX,
@@ -550,17 +551,22 @@ export function PianoRoll() {
               keyIndex: noteKeyIndex(candidate),
             })).filter(item => item.keyIndex >= 0 && item.keyIndex < KEY_COUNT);
             lastPreviewMidi = draggingNotes[0]?.midi ?? lastPreviewMidi;
+            anchorId = draggingNotes[0]?.id ?? anchorId;
           }
           copied = true;
         }
         if (draggingNotes.length === 0) return;
         const snap = snapToGrid ? snapGridSize : MIN_DURATION;
         const rawBeatDelta = dx / pxPerBeat;
-        let diffBeats = snap > 0 ? Math.round(rawBeatDelta / snap) * snap : rawBeatDelta;
+        const anchor = draggingNotes.find(item => item.id === anchorId) ?? draggingNotes[0];
+        const diffBeats = snap > 0
+          ? Math.round((anchor.start + rawBeatDelta) / snap) * snap - anchor.start
+          : rawBeatDelta;
+        const minDelta = Math.max(...draggingNotes.map(item => -item.start));
+        const maxDelta = Math.min(...draggingNotes.map(item => clip.duration - item.duration - item.start));
+        const clampedDelta = maxDelta >= minDelta ? clamp(diffBeats, minDelta, maxDelta) : 0;
         let diffKeys = Math.round(dy / rowHeight);
         for (const item of draggingNotes) {
-          diffBeats = Math.max(diffBeats, -item.start);
-          diffBeats = Math.min(diffBeats, clip.duration - item.duration - item.start);
           diffKeys = Math.max(diffKeys, -item.keyIndex);
           diffKeys = Math.min(diffKeys, KEY_COUNT - 1 - item.keyIndex);
         }
@@ -568,7 +574,7 @@ export function PianoRoll() {
           const nextMidi = clamp(item.midi - diffKeys, 0, 127);
           lastPreviewMidi = nextMidi;
           updateNote(clip.id, item.id, {
-            start: item.start + diffBeats,
+            start: item.start + clampedDelta,
             note: midiToNoteName(nextMidi),
           });
         }
@@ -609,9 +615,12 @@ export function PianoRoll() {
       onStart: () => beginGesture('Resize notes'),
       onMove: ({ dx }) => {
         const snap = snapToGrid ? snapGridSize : MIN_DURATION;
-        const diffBeats = snap > 0 ? Math.round((dx / pxPerBeat) / snap) * snap : dx / pxPerBeat;
+        const minDuration = Math.max(MIN_DURATION, snap || MIN_DURATION);
         for (const target of targets) {
-          const nextDuration = clamp(target.duration + diffBeats, Math.max(MIN_DURATION, snap || MIN_DURATION), clip.duration - target.start);
+          const maxDuration = Math.max(MIN_DURATION, clip.duration - target.start);
+          const rawEnd = target.start + target.duration + dx / pxPerBeat;
+          const snappedEnd = snap > 0 ? Math.round(rawEnd / snap) * snap : rawEnd;
+          const nextDuration = clamp(snappedEnd - target.start, Math.min(minDuration, maxDuration), maxDuration);
           updateNote(clip.id, target.id, { duration: nextDuration });
         }
       },

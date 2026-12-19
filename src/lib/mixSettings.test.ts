@@ -54,6 +54,24 @@ describe('resolveAudibility', () => {
     expect(aud.get('b1')).toBe(true);
   });
 
+  it('soloing a bus follows nested upstream buses to their sources', () => {
+    const tracks = [
+      track({ id: 'a', outputBus: 'b2' }),
+      track({ id: 'b', sends: [{ id: 's', busId: 'b1', level: 0.5, preFader: false }] }),
+      track({ id: 'c' }),
+    ];
+    const buses = [
+      bus({ id: 'b1', isSolo: true }),
+      bus({ id: 'b2', outputBus: 'b1' }),
+    ];
+    const aud = resolveAudibility(tracks, buses);
+    expect(aud.get('a')).toBe(true);
+    expect(aud.get('b')).toBe(true);
+    expect(aud.get('c')).toBe(false);
+    expect(aud.get('b1')).toBe(true);
+    expect(aud.get('b2')).toBe(true);
+  });
+
   it('mute always wins over solo', () => {
     const aud = resolveAudibility([track({ id: 'a', isSolo: true, isMuted: true })], []);
     expect(aud.get('a')).toBe(false);
