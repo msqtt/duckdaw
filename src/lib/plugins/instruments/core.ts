@@ -216,7 +216,7 @@ export class DrumKit implements InstrumentInstance {
     };
     const clap = noise({ noise: { type: 'pink' }, envelope: { attack: 0.002, decay: 0.22, sustain: 0, release: 0.08 } }, 'bandpass', 1300, 1.6, 0.8);
     const hatClosed = metal(METAL_HAT_PARTIALS, { attack: 0.001, decay: 0.045, sustain: 0, release: 0.02 }, 'highpass', 7500, 0.7, 0.45, { frequency: 11000, Q: 0.7 });
-    const hatOpen = metal(METAL_HAT_PARTIALS, { attack: 0.001, decay: 0.32, sustain: 0, release: 0.1 }, 'highpass', 6800, 0.7, 0.4, { frequency: 10000, Q: 0.7 });
+    const hatOpen = noise({ noise: { type: 'white' }, envelope: { attack: 0.001, decay: 0.32, sustain: 0, release: 0.1 } }, 'highpass', 6800, 0.7, 0.4);
     const rim = membrane('C3', { pitchDecay: 0.004, octaves: 0.6, envelope: { attack: 0.001, decay: 0.035, sustain: 0, release: 0.02 } }, 0.6);
     const tomLow = membrane('F2', { pitchDecay: 0.02, octaves: 1.6, envelope: { attack: 0.001, decay: 0.22, sustain: 0, release: 0.06 } }, 0.8);
     const tomMid = membrane('A2', { pitchDecay: 0.02, octaves: 1.6, envelope: { attack: 0.001, decay: 0.2, sustain: 0, release: 0.06 } }, 0.8);

@@ -263,6 +263,31 @@ describe('offline drum kit', () => {
     }
   });
 
+  it('renders the open hat as filtered white noise while the envelope decays', () => {
+    const ctx = fakeOfflineContext();
+    setOfflineRenderContext(ctx as any, 120);
+    try {
+      const kit = createOfflineDrumKit({ sampleRate: 48000, bpm: 120, isOffline: true } as any);
+      kit.triggerAttackRelease('A#2', 0.5, 1, 0.8);
+      expect(ctx.oscillators).toHaveLength(0);
+      const noise = ctx.bufferSources.find(source => source.loop === true);
+      expect(noise).toBeDefined();
+      const highpass = ctx.filters.find(node => node.type === 'highpass' && node.frequency.value === 6800);
+      expect(highpass).toBeDefined();
+      expect(highpass!.Q.value).toBeCloseTo(0.7, 6);
+      expect(noise.connections.some((edge: any) => edge.target === highpass)).toBe(false);
+      const scheduled = ctx.gains.filter(gain => gain.gain.calls.length > 0);
+      expect(scheduled).toHaveLength(1);
+      expect(scheduled[0].gain.calls[0]).toMatchObject({ type: 'set', value: 0, time: 1 });
+      const attack = scheduled[0].gain.calls.find((call: ParamCall) => call.value > 0);
+      expect(attack?.value).toBeCloseTo(0.8 * 0.4, 6);
+      expect(scheduled[0].connections.some((edge: any) => edge.target === highpass)).toBe(true);
+      kit.dispose();
+    } finally {
+      setOfflineRenderContext(null);
+    }
+  });
+
   it('retriggers one drum voice with a 0.5ms micro-offset for overlapping hits', () => {
     const ctx = fakeOfflineContext();
     setOfflineRenderContext(ctx as any, 120);

@@ -1924,7 +1924,7 @@ const DRUM_COMPONENTS: Record<string, DrumComponentSpec> = {
   snareBody: { kind: 'membrane', midi: 43, level: 0.5, env: { attack: 0.001, decay: 0.09, sustain: 0, release: 0.03 }, pitchDecay: 0.01, octaves: 1.2 },
   clap: { kind: 'noise', noiseType: 'pink', level: 0.8, env: { attack: 0.002, decay: 0.22, sustain: 0, release: 0.08 }, filterType: 'bandpass', filterFrequency: 1300, filterQ: 1.6 },
   hatClosed: { kind: 'metal', partials: METAL_HAT_PARTIALS, level: 0.45, env: { attack: 0.001, decay: 0.045, sustain: 0, release: 0.02 }, filterType: 'highpass', filterFrequency: 7500, filterQ: 0.7, lowpassFrequency: 11000, lowpassQ: 0.7 },
-  hatOpen: { kind: 'metal', partials: METAL_HAT_PARTIALS, level: 0.4, env: { attack: 0.001, decay: 0.32, sustain: 0, release: 0.1 }, filterType: 'highpass', filterFrequency: 6800, filterQ: 0.7, lowpassFrequency: 10000, lowpassQ: 0.7 },
+  hatOpen: { kind: 'noise', level: 0.4, env: { attack: 0.001, decay: 0.32, sustain: 0, release: 0.1 }, filterType: 'highpass', filterFrequency: 6800, filterQ: 0.7 },
   rim: { kind: 'membrane', midi: 48, level: 0.6, env: { attack: 0.001, decay: 0.035, sustain: 0, release: 0.02 }, pitchDecay: 0.004, octaves: 0.6 },
   tomLow: { kind: 'membrane', midi: 41, level: 0.8, env: { attack: 0.001, decay: 0.22, sustain: 0, release: 0.06 }, pitchDecay: 0.02, octaves: 1.6 },
   tomMid: { kind: 'membrane', midi: 45, level: 0.8, env: { attack: 0.001, decay: 0.2, sustain: 0, release: 0.06 }, pitchDecay: 0.02, octaves: 1.6 },
