@@ -44,6 +44,7 @@ vi.mock('../store/dawStore', () => ({
       tracks: [
         { id: 'track-1', name: 'Bass', type: 'midi', volume: 0.8, pan: 0,
           insertEffects: [{ id: 't1-fx', pluginId: 'eq3', params: { low: 3 }, bypass: false }],
+          visualPlugins: [{ id: 'visual-spectrum', pluginId: 'spectrum' }],
           sends: [{ id: 't1-send', busId: 'bus-reverb', level: 0.4, preFader: true }],
           outputBus: 'bus-delay' },
         { id: 'track-2', name: 'Audio', type: 'audio', volume: 0.8, pan: 0 }
@@ -324,7 +325,19 @@ it('round-trips buses, master inserts, track inserts and sends', async () => {
   const bass = pkg.project.tracks.find(t => t.id === 'track-1')!;
   expect(bass.insertEffects).toEqual([{ id: 't1-fx', pluginId: 'eq3', params: { low: 3 }, bypass: false }]);
   expect(bass.sends).toEqual([{ id: 't1-send', busId: 'bus-reverb', level: 0.4, preFader: true }]);
+  expect(bass.visualPlugins).toEqual([{ id: 'visual-spectrum', pluginId: 'spectrum' }]);
   expect(bass.outputBus).toBe('bus-delay');
+});
+
+it('rejects invalid track visual plugin instances', async () => {
+  const blob = await createDuckDawPackage('Bad Visual');
+  const zip = await JSZip.loadAsync(await blob.arrayBuffer());
+  const project = JSON.parse(await zip.file('project.json')!.async('text'));
+  project.tracks[0].visualPlugins = [{ id: 'dup', pluginId: 'spectrum' }, { id: 'dup', pluginId: 'pitch' }];
+  zip.file('project.json', JSON.stringify(project));
+
+  await expect(loadDuckDawPackage(await zip.generateAsync({ type: 'blob' })))
+    .rejects.toThrow(/visual plugin/i);
 });
 
 it('migrates a pre-1.2 project lacking buses and insert chains', () => {

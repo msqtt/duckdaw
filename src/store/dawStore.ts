@@ -75,6 +75,11 @@ export interface EffectInstanceData {
   bypass: boolean;
 }
 
+export interface VisualPluginInstanceData {
+  id: string;
+  pluginId: string;
+}
+
 export interface Send {
   id: string;
   busId: string;
@@ -144,6 +149,7 @@ export interface Track {
   delay: number; // 0-1 send
   env?: EnvConfig;
   insertEffects?: EffectInstanceData[];
+  visualPlugins?: VisualPluginInstanceData[];
   sends?: Send[];
   outputBus?: string; // defaults to 'master'
   armed?: boolean;
@@ -307,6 +313,8 @@ export interface DAWState extends PersistedProjectState {
   updateEffect: (target: EffectTarget, effectId: string, updates: Partial<EffectInstanceData>) => void;
   removeEffect: (target: EffectTarget, effectId: string) => void;
   reorderEffect: (target: EffectTarget, effectId: string, toIndex: number) => void;
+  addVisualPlugin: (trackId: string, pluginId: string) => void;
+  removeVisualPlugin: (trackId: string, instanceId: string) => void;
   addSend: (trackId: string, busId: string) => void;
   updateSend: (trackId: string, sendId: string, updates: Partial<Send>) => void;
   removeSend: (trackId: string, sendId: string) => void;
@@ -1123,6 +1131,25 @@ export const dawStore = createStore<DAWState>()(
           next.splice(insertAt, 0, list[from]);
           return next;
         }),
+        isDirty: true,
+      })),
+      addVisualPlugin: (trackId, pluginId) => set((state) => {
+        const track = state.tracks.find(candidate => candidate.id === trackId);
+        if (!track) return state;
+        const plugins = track.visualPlugins ?? [];
+        const base = pluginId.split('@')[0];
+        if (plugins.some(plugin => plugin.pluginId.split('@')[0] === base)) return state;
+        return {
+          tracks: state.tracks.map(candidate => candidate.id === trackId
+            ? { ...candidate, visualPlugins: [...plugins, { id: generateId(), pluginId }] }
+            : candidate),
+          isDirty: true,
+        };
+      }),
+      removeVisualPlugin: (trackId, instanceId) => set((state) => ({
+        tracks: state.tracks.map(track => track.id === trackId
+          ? { ...track, visualPlugins: (track.visualPlugins ?? []).filter(plugin => plugin.id !== instanceId) }
+          : track),
         isDirty: true,
       })),
       addSend: (trackId, busId) => set((state) => ({

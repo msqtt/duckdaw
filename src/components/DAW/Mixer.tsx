@@ -5,6 +5,7 @@ import { engine } from '../../lib/audioEngine';
 import { useShallow } from 'zustand/react/shallow';
 import { Dropdown } from '../ui/Dropdown';
 import { EffectRack } from './EffectRack';
+import { VisualizerRack } from './VisualizerRack';
 import { MixerGraph } from './MixerGraph';
 import { useAutomationMenu } from './AutomationMenu';
 import {
@@ -344,6 +345,7 @@ function MixerChannel({ track, buses }: { track: Track; buses: Bus[]; key?: Reac
       <div className="w-full px-2 flex flex-col gap-2" onClick={(e) => e.stopPropagation()}>
         <OutputSelect value={track.outputBus ?? MASTER_BUS_ID} buses={buses} onChange={value => setTrackOutput(track.id, value)} />
         <EffectRack target={{ kind: 'track', id: track.id }} effects={track.insertEffects ?? []} />
+        <VisualizerRack track={track} />
         <TrackSends track={track} buses={buses} />
       </div>
 

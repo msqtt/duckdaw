@@ -168,6 +168,17 @@ function validateProjectData(project: any): void {
         throw new Error('Invalid DuckDAW instrument envelope');
       }
     }
+    if (track.visualPlugins != null) {
+      if (!Array.isArray(track.visualPlugins)) throw new Error('Invalid DuckDAW track visual plugins');
+      const visualIds = new Set<string>();
+      for (const plugin of track.visualPlugins) {
+        if (typeof plugin?.id !== 'string' || plugin.id.length === 0 || visualIds.has(plugin.id)
+          || typeof plugin.pluginId !== 'string' || plugin.pluginId.length === 0) {
+          throw new Error('Invalid DuckDAW visual plugin instance');
+        }
+        visualIds.add(plugin.id);
+      }
+    }
     trackIds.add(track.id);
   }
 

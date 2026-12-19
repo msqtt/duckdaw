@@ -62,6 +62,10 @@ class AudioEngine {
       return this.mixer.getMeter(trackId);
   }
 
+  getTrackAnalyser(trackId: string, kind: 'fft' | 'waveform'): Tone.Analyser | undefined {
+      return this.mixer.getTrackAnalyser(trackId, kind);
+  }
+
   get masterMeter(): Tone.Meter | null {
       return this.mixer.masterMeter;
   }

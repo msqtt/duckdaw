@@ -112,10 +112,18 @@ interface SendTap {
   busId: string;
 }
 
+export type StripAnalyserKind = 'fft' | 'waveform';
+
+interface StripAnalysers {
+  fft?: Tone.Analyser;
+  waveform?: Tone.Analyser;
+}
+
 interface TrackStrip {
   input: Tone.Gain;
   channel: Tone.Channel;
   meter?: Tone.Meter;
+  analysers: StripAnalysers;
   inserts: InsertChain;
   sends: Map<string, SendTap>;
   outputId: string;
@@ -127,6 +135,7 @@ interface BusStrip {
   input: Tone.Gain;
   channel: Tone.Channel;
   meter?: Tone.Meter;
+  analysers: StripAnalysers;
   inserts: InsertChain;
   outputId: string;
   outputNode: Tone.ToneAudioNode | null;
@@ -142,6 +151,7 @@ interface MasterStrip {
   headroom: Tone.Gain;
   softClip: Tone.WaveShaper;
   meter?: Tone.Meter;
+  analysers: StripAnalysers;
 }
 
 // One mixing graph shared by the live engine and the offline renderer so topology
@@ -174,6 +184,32 @@ export class MixerGraph {
     return strip.meter ?? strip.channel;
   }
 
+  private attachAnalyser(
+    strip: { analysers: StripAnalysers },
+    kind: StripAnalyserKind,
+    source: Tone.ToneAudioNode,
+  ): Tone.Analyser | undefined {
+    if (this.ctx.isOffline) return undefined;
+    const existing = strip.analysers[kind];
+    if (existing && !existing.disposed) return existing;
+    const analyser = new Tone.Analyser({
+      type: kind,
+      size: 2048,
+      channels: 2,
+      smoothing: kind === 'fft' ? 0.72 : 0.4,
+    });
+    source.connect(analyser);
+    strip.analysers[kind] = analyser;
+    return analyser;
+  }
+
+  private disposeAnalysers(analysers: StripAnalysers) {
+    analysers.fft?.dispose();
+    analysers.waveform?.dispose();
+    analysers.fft = undefined;
+    analysers.waveform = undefined;
+  }
+
   private inputOf(id: string): Tone.ToneAudioNode {
     if (id === MASTER_BUS_ID) return this.master!.input;
     return this.buses.get(id)?.input ?? this.master!.input;
@@ -204,7 +240,7 @@ export class MixerGraph {
       headroom.connect(softClip);
       softClip.connect(this.dest);
       if (meter) softClip.connect(meter);
-      this.master = { input, inserts, fader, metronome, compressor, limiter, headroom, softClip, meter };
+      this.master = { input, inserts, fader, metronome, compressor, limiter, headroom, softClip, meter, analysers: {} };
     } else if (this.master.inserts.structureSig !== structureSignature(masterInserts)) {
       this.master.inserts.dispose();
       this.master.input.disconnect();
@@ -228,7 +264,7 @@ export class MixerGraph {
       input.connect(inserts.input);
       inserts.output.connect(channel);
       if (meter) channel.connect(meter);
-      strip = { input, channel, meter, inserts, outputId: '', outputNode: null };
+      strip = { input, channel, meter, analysers: {}, inserts, outputId: '', outputNode: null };
       this.buses.set(bus.id, strip);
     } else if (strip.inserts.structureSig !== structureSignature(bus.insertEffects)) {
       strip.inserts.dispose();
@@ -254,7 +290,7 @@ export class MixerGraph {
       input.connect(inserts.input);
       inserts.output.connect(channel);
       if (meter) channel.connect(meter);
-      strip = { input, channel, meter, inserts, sends: new Map(), outputId: '', outputNode: null, sendSig: '' };
+      strip = { input, channel, meter, analysers: {}, inserts, sends: new Map(), outputId: '', outputNode: null, sendSig: '' };
       this.tracks.set(track.id, strip);
     } else if (strip.inserts.structureSig !== structureSignature(fx)) {
       strip.inserts.dispose();
@@ -351,6 +387,7 @@ export class MixerGraph {
       strip.input.dispose();
       strip.channel.dispose();
       strip.meter?.dispose();
+      this.disposeAnalysers(strip.analysers);
       this.tracks.delete(id);
     }
     for (const [id, strip] of this.buses) {
@@ -359,6 +396,7 @@ export class MixerGraph {
       strip.input.dispose();
       strip.channel.dispose();
       strip.meter?.dispose();
+      this.disposeAnalysers(strip.analysers);
       this.buses.delete(id);
     }
 
@@ -395,6 +433,25 @@ export class MixerGraph {
   getMeter(trackId: string): Tone.Meter | undefined {
     if (this.native) return undefined;
     return this.tracks.get(trackId)?.meter;
+  }
+
+  getTrackAnalyser(trackId: string, kind: StripAnalyserKind): Tone.Analyser | undefined {
+    if (this.native || this.ctx.isOffline) return undefined;
+    const strip = this.tracks.get(trackId);
+    if (!strip) return undefined;
+    return this.attachAnalyser(strip, kind, this.outputTap(strip));
+  }
+
+  getBusAnalyser(busId: string, kind: StripAnalyserKind): Tone.Analyser | undefined {
+    if (this.native || this.ctx.isOffline) return undefined;
+    const strip = this.buses.get(busId);
+    if (!strip) return undefined;
+    return this.attachAnalyser(strip, kind, this.outputTap(strip));
+  }
+
+  getMasterAnalyser(kind: StripAnalyserKind): Tone.Analyser | undefined {
+    if (this.native || this.ctx.isOffline || !this.master) return undefined;
+    return this.attachAnalyser(this.master, kind, this.master.softClip);
   }
 
   getBusMeter(busId: string): Tone.Meter | undefined {
@@ -535,12 +592,14 @@ export class MixerGraph {
       strip.input.dispose();
       strip.channel.dispose();
       strip.meter?.dispose();
+      this.disposeAnalysers(strip.analysers);
     }
     for (const strip of this.buses.values()) {
       strip.inserts.dispose();
       strip.input.dispose();
       strip.channel.dispose();
       strip.meter?.dispose();
+      this.disposeAnalysers(strip.analysers);
     }
     if (this.master) {
       this.master.inserts.dispose();
@@ -552,6 +611,7 @@ export class MixerGraph {
       this.master.headroom.dispose();
       this.master.softClip.dispose();
       this.master.meter?.dispose();
+      this.disposeAnalysers(this.master.analysers);
     }
     this.tracks.clear();
     this.buses.clear();

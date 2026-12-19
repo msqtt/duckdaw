@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
 import { useDAWStore, Track, InstrumentType, beginGesture, commitGesture, cancelGesture } from '../../store/dawStore';
-import { Volume2, VolumeX, Headphones, Music, Mic, Trash2, SlidersHorizontal } from 'lucide-react';
+import { Volume2, VolumeX, Headphones, Music, Mic, Trash2, SlidersHorizontal, Activity } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { Dropdown } from '../ui/Dropdown';
 import { getInstrumentPlugin, listInstrumentPlugins } from '../../lib/plugins/registry';
 import '../../lib/plugins/builtins';
 import { startPointerDrag } from '../../lib/pointerDrag';
 import { SynthEditor } from './SynthEditor';
+import { TrackVisualizerDialog } from './VisualizerRack';
 import { AutomationPicker } from './AutomationLanes';
 import { useAutomationMenu } from './AutomationMenu';
 import { trackAutomationTarget } from '../../lib/automation';
@@ -26,6 +27,7 @@ function TrackHeaderComponent({ track, index, onDeletePrompt, dragTargetIndex, s
   const [nameInput, setNameInput] = useState(track.name);
   const [canDrag, setCanDrag] = useState(true);
   const [synthOpen, setSynthOpen] = useState(false);
+  const [visualOpen, setVisualOpen] = useState(false);
   const missingInstrument = Boolean(track.type === 'midi' && track.instrument && !getInstrumentPlugin(track.instrument));
   const { openMenu, menuElement } = useAutomationMenu();
   const volumeTarget = trackAutomationTarget(track.id, 'volume');
@@ -186,6 +188,14 @@ function TrackHeaderComponent({ track, index, onDeletePrompt, dragTargetIndex, s
                 onTouchStart={() => setCanDrag(false)}
                 onTouchEnd={() => setCanDrag(true)}
             >
+                <button
+                  className="p-1 text-neutral-500 hover:text-sky-500 dark:text-neutral-400 dark:hover:text-sky-400 transition-colors"
+                  onClick={(e) => { e.stopPropagation(); setVisualOpen(true); }}
+                  title="Visual plugins"
+                  aria-label={`Open visual plugins for ${track.name}`}
+                >
+                  <Activity size={12} />
+                </button>
                 {track.type === 'midi' && (
                   <button
                     className="p-1 text-neutral-500 hover:text-emerald-500 dark:text-neutral-400 dark:hover:text-emerald-400 transition-colors"
@@ -243,6 +253,7 @@ function TrackHeaderComponent({ track, index, onDeletePrompt, dragTargetIndex, s
             {menuElement}
         </div>
         {synthOpen && <SynthEditor track={track} onClose={() => setSynthOpen(false)} />}
+        {visualOpen && <TrackVisualizerDialog track={track} onClose={() => setVisualOpen(false)} />}
     </div>
   );
 }
