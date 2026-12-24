@@ -9,6 +9,8 @@ import {
 } from '../lib/timing';
 import { useStore } from 'zustand';
 import { temporal } from 'zundo';
+import { getVisualPlugin } from '../lib/visualPlugins';
+import { cascadeVisualWindowPosition } from '../lib/visualWindowLayout';
 
 export type TrackType = 'midi' | 'audio';
 export type InstrumentType = 'piano' | 'synth' | 'bass' | 'drum' | 'supersaw' | 'growl' | 'pluck' | 'pad' | 'reese' | 'wobble' | 'sub' | 'screech' | 'fm' | 'omni' | 'sampler';
@@ -75,9 +77,14 @@ export interface EffectInstanceData {
   bypass: boolean;
 }
 
-export interface VisualPluginInstanceData {
-  id: string;
-  pluginId: string;
+export interface VisualWindowState {
+  effectId: string;
+  trackId: string;
+  open: boolean;
+  pinned: boolean;
+  x: number;
+  y: number;
+  order: number;
 }
 
 export interface Send {
@@ -149,7 +156,6 @@ export interface Track {
   delay: number; // 0-1 send
   env?: EnvConfig;
   insertEffects?: EffectInstanceData[];
-  visualPlugins?: VisualPluginInstanceData[];
   sends?: Send[];
   outputBus?: string; // defaults to 'master'
   armed?: boolean;
@@ -248,6 +254,8 @@ export interface DAWState extends PersistedProjectState {
   followPlayhead: boolean;
   lastNoteDuration: number;
   isDirty: boolean; // Unsaved changes
+  visualWindows: Record<string, VisualWindowState>;
+  visualWindowOrder: number;
   
   // Actions
   setProjectName: (name: string) => void;
@@ -313,8 +321,11 @@ export interface DAWState extends PersistedProjectState {
   updateEffect: (target: EffectTarget, effectId: string, updates: Partial<EffectInstanceData>) => void;
   removeEffect: (target: EffectTarget, effectId: string) => void;
   reorderEffect: (target: EffectTarget, effectId: string, toIndex: number) => void;
-  addVisualPlugin: (trackId: string, pluginId: string) => void;
-  removeVisualPlugin: (trackId: string, instanceId: string) => void;
+  toggleVisualWindow: (trackId: string, effectId: string) => void;
+  closeVisualWindow: (effectId: string) => void;
+  setVisualWindowPinned: (effectId: string, pinned: boolean) => void;
+  setVisualWindowPosition: (effectId: string, x: number, y: number) => void;
+  focusVisualWindow: (effectId: string) => void;
   addSend: (trackId: string, busId: string) => void;
   updateSend: (trackId: string, sendId: string, updates: Partial<Send>) => void;
   removeSend: (trackId: string, sendId: string) => void;
@@ -562,6 +573,8 @@ export const dawStore = createStore<DAWState>()(
       exportModalOpen: false,
       isDirty: false,
       lastNoteDuration: 0.5,
+      visualWindows: {},
+      visualWindowOrder: 0,
       theme: getInitialTheme(),
       isPlaying: false,
       projectLoadVersion: 0,
@@ -880,6 +893,8 @@ export const dawStore = createStore<DAWState>()(
           clipboardClips: [],
           clipboardNotes: [],
           exportModalOpen: false,
+          visualWindows: {},
+          visualWindowOrder: 0,
           isDirty: false,
         };
       }),
@@ -943,9 +958,13 @@ export const dawStore = createStore<DAWState>()(
           // Blob URLs are NOT revoked here: undo can restore the deleted clips.
           // They are reclaimed on project load/new, which clears undo history.
           const clips = state.clips.filter(clip => clip.trackId !== id);
+          const visualWindows = Object.fromEntries(
+            Object.entries(state.visualWindows).filter(([, window]) => window.trackId !== id),
+          );
           return {
             tracks: state.tracks.filter(track => track.id !== id),
             clips,
+            visualWindows,
             automationLanes: state.automationLanes.filter(lane => lane.target.trackId !== id),
             selectedTrackId: state.selectedTrackId === id ? null : state.selectedTrackId,
             selectedClipIds: state.selectedClipIds.filter(clipId => state.clips.find(clip => clip.id === clipId)?.trackId !== id),
@@ -1110,18 +1129,54 @@ export const dawStore = createStore<DAWState>()(
         })),
         isDirty: true,
       })),
-      addEffect: (target, pluginId) => set((state) => ({
-        ...withEffects(state, target, list => [...list, { id: generateId(), pluginId, params: {}, bypass: false }]),
-        isDirty: true,
-      })),
+      addEffect: (target, pluginId) => set((state) => {
+        const visualPlugin = getVisualPlugin(pluginId);
+        let trackId: string | null = null;
+        if (visualPlugin) {
+          if (target.kind !== 'track') return state;
+          const track = state.tracks.find(candidate => candidate.id === target.id);
+          if (!track || !visualPlugin.trackTypes.includes(track.type)) return state;
+          trackId = track.id;
+        }
+        const effectId = generateId();
+        const next: Partial<DAWState> = {
+          ...withEffects(state, target, list => [...list, { id: effectId, pluginId, params: {}, bypass: false }]),
+          isDirty: true,
+        };
+        if (!visualPlugin || !trackId) return next;
+        const order = state.visualWindowOrder + 1;
+        const openCount = Object.values(state.visualWindows).filter(window => window.open).length;
+        const position = cascadeVisualWindowPosition(openCount);
+        return {
+          ...next,
+          visualWindows: {
+            ...state.visualWindows,
+            [effectId]: {
+              effectId,
+              trackId,
+              open: true,
+              pinned: false,
+              x: position.x,
+              y: position.y,
+              order,
+            },
+          },
+          visualWindowOrder: order,
+        };
+      }),
       updateEffect: (target, effectId, updates) => set((state) => ({
         ...withEffects(state, target, list => list.map(effect => effect.id === effectId ? { ...effect, ...updates } : effect)),
         isDirty: true,
       })),
-      removeEffect: (target, effectId) => set((state) => ({
-        ...withEffects(state, target, list => list.filter(effect => effect.id !== effectId)),
-        isDirty: true,
-      })),
+      removeEffect: (target, effectId) => set((state) => {
+        const next: Partial<DAWState> = {
+          ...withEffects(state, target, list => list.filter(effect => effect.id !== effectId)),
+          isDirty: true,
+        };
+        if (!state.visualWindows[effectId]) return next;
+        const { [effectId]: _removed, ...visualWindows } = state.visualWindows;
+        return { ...next, visualWindows };
+      }),
       reorderEffect: (target, effectId, toIndex) => set((state) => ({
         ...withEffects(state, target, list => {
           const from = list.findIndex(effect => effect.id === effectId);
@@ -1133,25 +1188,78 @@ export const dawStore = createStore<DAWState>()(
         }),
         isDirty: true,
       })),
-      addVisualPlugin: (trackId, pluginId) => set((state) => {
+      toggleVisualWindow: (trackId, effectId) => set((state) => {
+        const existing = state.visualWindows[effectId];
+        if (existing?.open) {
+          return {
+            visualWindows: {
+              ...state.visualWindows,
+              [effectId]: { ...existing, open: false },
+            },
+          };
+        }
         const track = state.tracks.find(candidate => candidate.id === trackId);
-        if (!track) return state;
-        const plugins = track.visualPlugins ?? [];
-        const base = pluginId.split('@')[0];
-        if (plugins.some(plugin => plugin.pluginId.split('@')[0] === base)) return state;
+        const effect = track?.insertEffects?.find(candidate => candidate.id === effectId);
+        if (!track || !effect || !getVisualPlugin(effect.pluginId)) return state;
+        const order = state.visualWindowOrder + 1;
+        const openCount = Object.values(state.visualWindows).filter(window => window.open).length;
+        const position = existing
+          ? { x: existing.x, y: existing.y }
+          : cascadeVisualWindowPosition(openCount);
         return {
-          tracks: state.tracks.map(candidate => candidate.id === trackId
-            ? { ...candidate, visualPlugins: [...plugins, { id: generateId(), pluginId }] }
-            : candidate),
-          isDirty: true,
+          visualWindows: {
+            ...state.visualWindows,
+            [effectId]: existing
+              ? { ...existing, open: true, order }
+              : { effectId, trackId, open: true, pinned: false, x: position.x, y: position.y, order },
+          },
+          visualWindowOrder: order,
         };
       }),
-      removeVisualPlugin: (trackId, instanceId) => set((state) => ({
-        tracks: state.tracks.map(track => track.id === trackId
-          ? { ...track, visualPlugins: (track.visualPlugins ?? []).filter(plugin => plugin.id !== instanceId) }
-          : track),
-        isDirty: true,
-      })),
+      closeVisualWindow: (effectId) => set((state) => {
+        const existing = state.visualWindows[effectId];
+        if (!existing?.open) return state;
+        return {
+          visualWindows: {
+            ...state.visualWindows,
+            [effectId]: { ...existing, open: false },
+          },
+        };
+      }),
+      setVisualWindowPinned: (effectId, pinned) => set((state) => {
+        const existing = state.visualWindows[effectId];
+        if (!existing || existing.pinned === pinned) return state;
+        const order = state.visualWindowOrder + 1;
+        return {
+          visualWindows: {
+            ...state.visualWindows,
+            [effectId]: { ...existing, pinned, order },
+          },
+          visualWindowOrder: order,
+        };
+      }),
+      setVisualWindowPosition: (effectId, x, y) => set((state) => {
+        const existing = state.visualWindows[effectId];
+        if (!existing || (existing.x === x && existing.y === y)) return state;
+        return {
+          visualWindows: {
+            ...state.visualWindows,
+            [effectId]: { ...existing, x, y },
+          },
+        };
+      }),
+      focusVisualWindow: (effectId) => set((state) => {
+        const existing = state.visualWindows[effectId];
+        if (!existing?.open || existing.order >= state.visualWindowOrder) return state;
+        const order = state.visualWindowOrder + 1;
+        return {
+          visualWindows: {
+            ...state.visualWindows,
+            [effectId]: { ...existing, order },
+          },
+          visualWindowOrder: order,
+        };
+      }),
       addSend: (trackId, busId) => set((state) => ({
         tracks: state.tracks.map(track => track.id === trackId ? { ...track, sends: [...(track.sends ?? []), { id: generateId(), busId, level: 0.5, preFader: false }] } : track),
         isDirty: true,

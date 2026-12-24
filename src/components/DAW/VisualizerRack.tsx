@@ -1,9 +1,16 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import * as Tone from 'tone';
-import { Activity, Music, Plus, Radio, X } from 'lucide-react';
-import { useDAWStore, type Track, type VisualPluginInstanceData } from '../../store/dawStore';
+import { Activity, GripHorizontal, Music, Pin, PinOff, Radio, X } from 'lucide-react';
+import { useDAWStore, type Track, type VisualWindowState } from '../../store/dawStore';
 import { engine } from '../../lib/audioEngine';
 import { subscribeFrame } from '../../lib/ticker';
+import { startPointerDrag } from '../../lib/pointerDrag';
+import {
+  VISUAL_WINDOW_WIDTH,
+  clampVisualWindowPosition,
+  visualWindowZIndex,
+} from '../../lib/visualWindowLayout';
 import {
   detectPitch,
   dominantSpectrumBar,
@@ -20,12 +27,8 @@ import {
 import { midiToNoteName } from '../../lib/noteUtils';
 import {
   getVisualPlugin,
-  listVisualPlugins,
-  visualPluginBaseId,
   type VisualPluginDefinition,
 } from '../../lib/visualPlugins';
-import { Dropdown } from '../ui/Dropdown';
-import { Dialog } from '../ui/Dialog';
 
 interface VisualViewProps {
   trackId: string;
@@ -432,133 +435,174 @@ function VisualBody({ plugin, track, compact }: { plugin: VisualPluginDefinition
   return <div className="h-20 flex items-center justify-center text-[10px] text-neutral-400 italic">Unsupported visual plugin</div>;
 }
 
-function VisualCard({
-  instance,
+function VisualWindow({
+  windowState,
   track,
-  compact,
-  onRemove,
+  effect,
+  plugin,
 }: {
-  instance: VisualPluginInstanceData;
+  windowState: VisualWindowState;
   track: Track;
-  compact: boolean;
-  onRemove: (instanceId: string) => void;
+  effect: { id: string; bypass: boolean };
+  plugin: VisualPluginDefinition;
   key?: React.Key;
 }) {
-  const plugin = getVisualPlugin(instance.pluginId);
-  return (
-    <div
-      data-visual-plugin={instance.id}
-      data-visual-kind={plugin?.id ?? visualPluginBaseId(instance.pluginId)}
-      className="rounded-lg border border-neutral-300 dark:border-neutral-800 bg-neutral-100/70 dark:bg-neutral-900/70 overflow-hidden min-w-0"
-    >
-      <div className="flex items-center gap-1 px-1.5 py-1 border-b border-neutral-200 dark:border-neutral-800 min-w-0">
-        <span className="shrink-0" style={{ color: plugin?.accent ?? '#94a3b8' }}>
-          {plugin ? <VisualIcon plugin={plugin} /> : <Activity size={11} />}
-        </span>
-        <span className="flex-1 min-w-0 truncate text-[10px] font-semibold text-neutral-700 dark:text-neutral-200">
-          {plugin?.name ?? `Missing plugin: ${instance.pluginId}`}
-        </span>
-        <button
-          type="button"
-          aria-label={`Remove ${plugin?.name ?? instance.pluginId} from ${track.name || 'track'}`}
-          title="Remove visual plugin"
-          onClick={(event) => {
-            event.stopPropagation();
-            onRemove(instance.id);
-          }}
-          className="shrink-0 text-neutral-400 hover:text-red-500 transition-colors"
-        >
-          <X size={10} />
-        </button>
-      </div>
-      <div className="p-1.5">
-        {plugin
-          ? <VisualBody plugin={plugin} track={track} compact={compact} />
-          : <div className="h-16 flex items-center justify-center text-[10px] text-amber-500 italic">Visual plugin unavailable</div>}
-      </div>
-    </div>
-  );
-}
-
-export function VisualizerRack({ track, compact = true }: { track: Track; compact?: boolean }) {
-  const addVisualPlugin = useDAWStore(state => state.addVisualPlugin);
-  const removeVisualPlugin = useDAWStore(state => state.removeVisualPlugin);
-  const instances = track.visualPlugins ?? [];
-  const available = listVisualPlugins(track.type).filter(plugin => !instances.some(
-    instance => visualPluginBaseId(instance.pluginId) === plugin.id,
-  ));
-
-  return (
-    <div
-      className="flex flex-col gap-1.5 w-full min-w-0"
-      data-visualizer-rack={track.id}
-      onClick={(event) => event.stopPropagation()}
-    >
-      <div className="flex items-center justify-between">
-        <span className="text-[9px] font-bold uppercase tracking-wider text-neutral-400">Visuals</span>
-        <Dropdown
-          options={available.map(plugin => ({ value: plugin.id, label: plugin.name }))}
-          value=""
-          disabled={available.length === 0}
-          onChange={value => {
-            if (typeof value === 'string' && value) addVisualPlugin(track.id, value);
-          }}
-          align="right"
-          ariaLabel={`Add visual plugin to ${track.name || 'track'}`}
-          triggerClassName={`flex items-center justify-center w-4 h-4 rounded text-neutral-400 hover:text-emerald-500 hover:bg-neutral-300 dark:hover:bg-neutral-700 transition-colors cursor-pointer ${available.length === 0 ? 'opacity-30 pointer-events-none' : ''}`}
-          trigger={<Plus size={11} />}
-        />
-      </div>
-      {instances.length === 0 && (
-        <span className="text-[9px] text-neutral-400 italic">No visuals</span>
-      )}
-      {instances.length > 0 && (
-        <div className={compact ? 'flex flex-col gap-1.5' : 'grid grid-cols-1 md:grid-cols-2 gap-3'}>
-          {instances.map(instance => (
-            <VisualCard
-              key={instance.id}
-              instance={instance}
-              track={track}
-              compact={compact}
-              onRemove={instanceId => removeVisualPlugin(track.id, instanceId)}
-            />
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-export function TrackVisualizerDialog({ track, onClose }: { track: Track; onClose: () => void }) {
   const titleId = useId();
+  const containerRef = useRef<HTMLDivElement>(null);
+  const closeVisualWindow = useDAWStore(state => state.closeVisualWindow);
+  const setVisualWindowPinned = useDAWStore(state => state.setVisualWindowPinned);
+  const setVisualWindowPosition = useDAWStore(state => state.setVisualWindowPosition);
+  const focusVisualWindow = useDAWStore(state => state.focusVisualWindow);
+  const effectId = effect.id;
+  const viewport = typeof window === 'undefined'
+    ? { width: 1280, height: 800 }
+    : { width: window.innerWidth, height: window.innerHeight };
+  const position = clampVisualWindowPosition(
+    windowState.x,
+    windowState.y,
+    viewport.width,
+    viewport.height,
+  );
+  const zIndex = visualWindowZIndex(windowState.pinned, windowState.order);
+  const trackLabel = track.name || 'Track';
+
+  const startDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    if ((event.target as HTMLElement).closest('button,input,select,textarea,a')) return;
+    event.preventDefault();
+    focusVisualWindow(effectId);
+    const rect = containerRef.current?.getBoundingClientRect();
+    const startLeft = rect?.left ?? position.x;
+    const startTop = rect?.top ?? position.y;
+    const width = rect?.width ?? VISUAL_WINDOW_WIDTH;
+    startPointerDrag({
+      startX: event.clientX,
+      startY: event.clientY,
+      pointerId: event.pointerId,
+      threshold: 2,
+      onMove: ({ dx, dy }) => {
+        const next = clampVisualWindowPosition(
+          startLeft + dx,
+          startTop + dy,
+          window.innerWidth,
+          window.innerHeight,
+          width,
+        );
+        setVisualWindowPosition(effectId, next.x, next.y);
+      },
+      onCancel: () => {
+        setVisualWindowPosition(effectId, startLeft, startTop);
+      },
+    });
+  };
+
   return (
-    <Dialog
-      isOpen
-      onClose={onClose}
-      labelledBy={titleId}
-      overlayClassName="z-[100] bg-black/60 backdrop-blur-sm"
-      className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl shadow-2xl w-full max-w-2xl max-h-[85vh] overflow-hidden flex flex-col"
+    <div
+      ref={containerRef}
+      role="dialog"
+      aria-modal="false"
+      aria-labelledby={titleId}
+      data-visual-window={effect.id}
+      data-visual-plugin={effect.id}
+      data-visual-kind={plugin.id}
+      data-visual-track={track.id}
+      data-pinned={String(windowState.pinned)}
+      onPointerDown={() => focusVisualWindow(effectId)}
+      onClick={event => event.stopPropagation()}
+      onDoubleClick={event => event.stopPropagation()}
+      style={{ left: position.x, top: position.y, width: VISUAL_WINDOW_WIDTH, zIndex }}
+      className={`fixed pointer-events-auto max-w-[calc(100vw-16px)] rounded-xl border bg-white dark:bg-neutral-900 shadow-2xl overflow-hidden flex flex-col ${
+        windowState.pinned
+          ? 'border-emerald-500/70 ring-1 ring-emerald-500/30'
+          : 'border-neutral-300 dark:border-neutral-700'
+      }`}
     >
-      <div className="flex items-center justify-between px-5 py-3 border-b border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-800/50">
-        <h2 id={titleId} className="text-sm font-bold text-neutral-800 dark:text-neutral-100 flex items-center gap-2">
-          <Activity size={16} className="text-emerald-500" />
-          Visual plugins — {track.name || 'Track'}
-        </h2>
+      <div
+        data-visual-window-drag-handle
+        onPointerDown={startDrag}
+        className="flex items-center gap-1.5 px-2.5 py-2 border-b border-neutral-200 dark:border-neutral-800 bg-neutral-100 dark:bg-neutral-800/70 cursor-move select-none touch-none"
+      >
+        <GripHorizontal size={12} className="text-neutral-400 shrink-0" />
+        <span className="shrink-0" style={{ color: plugin.accent }}>
+          <VisualIcon plugin={plugin} size={12} />
+        </span>
+        <div className="flex-1 min-w-0 flex flex-col">
+          <span id={titleId} className="text-[11px] font-semibold leading-tight truncate text-neutral-800 dark:text-neutral-100">
+            {plugin.name}
+          </span>
+          <span className="text-[9px] leading-tight truncate text-neutral-500 dark:text-neutral-400">
+            {trackLabel}{effect.bypass ? ' · Bypassed' : ''}
+          </span>
+        </div>
+        {windowState.pinned && (
+          <span className="shrink-0 rounded px-1 py-0.5 text-[8px] font-bold uppercase tracking-wider bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+            Top
+          </span>
+        )}
         <button
           type="button"
-          aria-label="Close visual plugins"
-          onClick={onClose}
-          className="text-neutral-500 hover:text-neutral-700 dark:text-neutral-400 dark:hover:text-neutral-200 transition-colors"
+          aria-label={windowState.pinned ? `Unpin ${plugin.name} window` : `Pin ${plugin.name} window`}
+          aria-pressed={windowState.pinned}
+          title={windowState.pinned ? 'Unpin window' : 'Pin window on top'}
+          onClick={event => {
+            event.stopPropagation();
+            setVisualWindowPinned(effectId, !windowState.pinned);
+          }}
+          className={`shrink-0 p-1 rounded transition-colors ${
+            windowState.pinned
+              ? 'text-emerald-500 hover:bg-emerald-500/10'
+              : 'text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 hover:bg-neutral-200 dark:hover:bg-neutral-700'
+          }`}
         >
-          <X size={16} />
+          {windowState.pinned ? <Pin size={12} /> : <PinOff size={12} />}
+        </button>
+        <button
+          type="button"
+          aria-label={`Close ${plugin.name} window`}
+          title="Close window (insert stays in rack)"
+          onClick={event => {
+            event.stopPropagation();
+            closeVisualWindow(effectId);
+          }}
+          className="shrink-0 p-1 rounded text-neutral-400 hover:text-red-500 hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors"
+        >
+          <X size={13} />
         </button>
       </div>
-      <div className="p-5 overflow-y-auto custom-scrollbar flex flex-col gap-4">
-        <p className="text-xs text-neutral-500 dark:text-neutral-400">
-          Attach live analysis plugins to this track: spectrum analysis for mixing, pitch detection for audio, and chord detection for MIDI tracks.
-        </p>
-        <VisualizerRack track={track} compact={false} />
+      <div className={`p-2.5 ${effect.bypass ? 'opacity-50' : ''}`} data-visual-window-body>
+        <VisualBody plugin={plugin} track={track} compact={false} />
       </div>
-    </Dialog>
+    </div>
+  );
+}
+
+export function VisualPluginWindowHost() {
+  const visualWindows = useDAWStore(state => state.visualWindows);
+  const tracks = useDAWStore(state => state.tracks);
+  if (typeof document === 'undefined') return null;
+  const openWindows = Object.values(visualWindows).filter(window => window.open);
+  if (openWindows.length === 0) return null;
+
+  return createPortal(
+    <>
+      {openWindows.map(windowState => {
+        const track = tracks.find(candidate => candidate.id === windowState.trackId);
+        if (!track) return null;
+        const effect = track.insertEffects?.find(candidate => candidate.id === windowState.effectId);
+        if (!effect) return null;
+        const plugin = getVisualPlugin(effect.pluginId);
+        if (!plugin) return null;
+        return (
+          <VisualWindow
+            key={windowState.effectId}
+            windowState={windowState}
+            track={track}
+            effect={effect}
+            plugin={plugin}
+          />
+        );
+      })}
+    </>,
+    document.body,
   );
 }

@@ -97,6 +97,39 @@ export const PROJECT_MIGRATIONS: ProjectMigration[] = [
   { from: '1.1.0', to: '1.2.0', migrate: upgrade11to12 },
 ];
 
+// Visual plugins used to live in a separate track.visualPlugins list. They are
+// normal insert effects now, so fold any legacy entries into insertEffects.
+function migrateLegacyVisualPlugins(project: any): any {
+  if (!Array.isArray(project.tracks)) return project;
+  let changed = false;
+  const tracks = project.tracks.map((track: any) => {
+    if (track?.visualPlugins == null) return track;
+    if (!Array.isArray(track.visualPlugins)) throw new Error('Invalid DuckDAW track visual plugins');
+    const insertEffects = Array.isArray(track.insertEffects) ? [...track.insertEffects] : [];
+    const effectIds = new Set<string>(
+      insertEffects
+        .map((effect: any) => effect?.id)
+        .filter((id: unknown): id is string => typeof id === 'string'),
+    );
+    const visualIds = new Set<string>();
+    for (const plugin of track.visualPlugins) {
+      if (typeof plugin?.id !== 'string' || plugin.id.length === 0 || visualIds.has(plugin.id)
+        || typeof plugin.pluginId !== 'string' || plugin.pluginId.length === 0) {
+        throw new Error('Invalid DuckDAW visual plugin instance');
+      }
+      visualIds.add(plugin.id);
+      let effectId = plugin.id;
+      while (effectIds.has(effectId)) effectId = `${effectId}-visual`;
+      effectIds.add(effectId);
+      insertEffects.push({ id: effectId, pluginId: plugin.pluginId, params: {}, bypass: false });
+    }
+    const { visualPlugins: _legacyVisualPlugins, ...rest } = track;
+    changed = true;
+    return { ...rest, insertEffects };
+  });
+  return changed ? { ...project, tracks } : project;
+}
+
 // Apply each migration whose target is newer than the stored version. Missing
 // shape fields are also filled idempotently for legacy files without meta.
 export function migrateProjectToLatest(project: any, version?: string): any {
@@ -124,7 +157,7 @@ export function migrateProjectToLatest(project: any, version?: string): any {
       current = upgrade11to12(current);
     }
   }
-  return current;
+  return migrateLegacyVisualPlugins(current);
 }
 
 export function projectDataToPersisted(project: any): Partial<PersistedProjectState> {

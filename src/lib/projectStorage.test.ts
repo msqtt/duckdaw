@@ -43,8 +43,10 @@ vi.mock('../store/dawStore', () => ({
       activeArrangementId: 'alternate',
       tracks: [
         { id: 'track-1', name: 'Bass', type: 'midi', volume: 0.8, pan: 0,
-          insertEffects: [{ id: 't1-fx', pluginId: 'eq3', params: { low: 3 }, bypass: false }],
-          visualPlugins: [{ id: 'visual-spectrum', pluginId: 'spectrum' }],
+          insertEffects: [
+            { id: 't1-fx', pluginId: 'eq3', params: { low: 3 }, bypass: false },
+            { id: 'visual-spectrum', pluginId: 'spectrum', params: {}, bypass: false },
+          ],
           sends: [{ id: 't1-send', busId: 'bus-reverb', level: 0.4, preFader: true }],
           outputBus: 'bus-delay' },
         { id: 'track-2', name: 'Audio', type: 'audio', volume: 0.8, pan: 0 }
@@ -323,9 +325,11 @@ it('round-trips buses, master inserts, track inserts and sends', async () => {
   expect(pkg.project.masterInserts).toEqual([{ id: 'master-fx', pluginId: 'limiter', params: { threshold: -1 }, bypass: false }]);
 
   const bass = pkg.project.tracks.find(t => t.id === 'track-1')!;
-  expect(bass.insertEffects).toEqual([{ id: 't1-fx', pluginId: 'eq3', params: { low: 3 }, bypass: false }]);
+  expect(bass.insertEffects).toEqual([
+    { id: 't1-fx', pluginId: 'eq3', params: { low: 3 }, bypass: false },
+    { id: 'visual-spectrum', pluginId: 'spectrum', params: {}, bypass: false },
+  ]);
   expect(bass.sends).toEqual([{ id: 't1-send', busId: 'bus-reverb', level: 0.4, preFader: true }]);
-  expect(bass.visualPlugins).toEqual([{ id: 'visual-spectrum', pluginId: 'spectrum' }]);
   expect(bass.outputBus).toBe('bus-delay');
 });
 
@@ -338,6 +342,29 @@ it('rejects invalid track visual plugin instances', async () => {
 
   await expect(loadDuckDawPackage(await zip.generateAsync({ type: 'blob' })))
     .rejects.toThrow(/visual plugin/i);
+});
+
+it('migrates legacy track visual plugins into the insert chain', () => {
+  const migrated = migrateProject({
+    meta: { version: '1.2.0', projectId: 'legacy-visual' },
+    transport: { bpm: 120, timeSignature: [4, 4] },
+    tracks: [
+      {
+        id: 't', name: 'T', type: 'midi', volume: 0.8, pan: 0,
+        insertEffects: [{ id: 'existing', pluginId: 'eq3', params: { low: 1 }, bypass: false }],
+        visualPlugins: [{ id: 'existing', pluginId: 'spectrum' }, { id: 'pitch-1', pluginId: 'pitch' }],
+      },
+      { id: 'audio', name: 'A', type: 'audio', volume: 0.8, pan: 0 },
+    ],
+    clips: [],
+  });
+  expect(migrated.tracks[0].visualPlugins).toBeUndefined();
+  expect(migrated.tracks[0].insertEffects).toEqual([
+    { id: 'existing', pluginId: 'eq3', params: { low: 1 }, bypass: false },
+    { id: 'existing-visual', pluginId: 'spectrum', params: {}, bypass: false },
+    { id: 'pitch-1', pluginId: 'pitch', params: {}, bypass: false },
+  ]);
+  expect(migrated.tracks[1].insertEffects).toEqual([]);
 });
 
 it('migrates a pre-1.2 project lacking buses and insert chains', () => {

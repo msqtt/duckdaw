@@ -77,6 +77,7 @@ describe('parallel offline render eligibility', () => {
       tracks: [track({
         insertEffects: [
           { id: 'fx', pluginId: 'eq3', params: { low: 2 }, bypass: false },
+          { id: 'vis', pluginId: 'spectrum', params: {}, bypass: false },
           { id: 'byp', pluginId: 'third-party', params: {}, bypass: true },
         ],
       })],

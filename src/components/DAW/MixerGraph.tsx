@@ -733,7 +733,7 @@ const GraphTrackNode = React.memo(function GraphTrackNode({
             automationTarget={trackAutomationTarget(track.id, 'pan')}
           />
         </div>
-        <EffectRack target={{ kind: 'track', id: track.id }} effects={track.insertEffects ?? []} />
+        <EffectRack target={{ kind: 'track', id: track.id }} effects={track.insertEffects ?? []} trackType={track.type} />
         <div className="flex flex-col gap-1 w-full">
           <div className="flex items-center justify-between">
             <span className="text-[9px] font-bold uppercase tracking-wider text-neutral-400">Sends</span>

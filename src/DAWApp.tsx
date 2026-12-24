@@ -7,6 +7,7 @@ import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import * as Tone from 'tone';
 import { TopBar } from './components/DAW/TopBar';
 import { ArrangeView } from './components/DAW/ArrangeView';
+import { VisualPluginWindowHost } from './components/DAW/VisualizerRack';
 import { ConfirmModal } from './components/ui/ConfirmModal';
 import { ConfirmHost } from './components/ui/ConfirmHost';
 import { WELCOME_SEEN_KEY } from './lib/welcomeFlag';
@@ -569,6 +570,7 @@ export default function DAWApp() {
         }}
       />
       <ConfirmHost />
+      <VisualPluginWindowHost />
       {showShortcuts && (
         <Suspense fallback={null}>
           <ShortcutOverlay isOpen onClose={() => setShowShortcuts(false)} />

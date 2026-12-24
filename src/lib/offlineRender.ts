@@ -25,6 +25,7 @@ import type { RawOfflineEffect } from './plugins/effects/offline';
 import { setOfflineRenderContext, setOfflineSampleBuffers } from './plugins/offlineContext';
 import { NativeOfflineMixer } from './offlineMixer';
 import { resolveAudibility } from './mixSettings';
+import { getVisualPlugin } from './visualPlugins';
 
 export interface ParallelRenderArgs {
   tracks: Track[];
@@ -73,6 +74,7 @@ function isAbortError(error: unknown): boolean {
 
 function effectsSupported(fx: EffectInstanceData[] | undefined): boolean {
   return (fx ?? []).every(effect => effect.bypass
+    || !!getVisualPlugin(effect.pluginId)
     || (RAW_OFFLINE_EFFECT_IDS.has(effect.pluginId) && !!getEffectPlugin(effect.pluginId)));
 }
 

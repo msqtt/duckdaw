@@ -7,6 +7,7 @@ import type { EffectInstance, PluginContext } from './plugins/types';
 import { createBusMixSettings, createTrackMixSettings, levelToDb, resolveAudibility, resolveRouting } from './mixSettings';
 import { NativeOfflineMixer } from './offlineMixer';
 import { RAW_OFFLINE_EFFECT_IDS } from './plugins/effects/offline';
+import { getVisualPlugin } from './visualPlugins';
 
 export interface MixerState {
   tracks: Track[];
@@ -37,7 +38,11 @@ interface InsertChain {
 }
 
 const structureSignature = (fx: EffectInstanceData[]) =>
-  JSON.stringify(fx.map(effect => [effect.id, effect.pluginId]));
+  JSON.stringify(
+    fx
+      .filter(effect => !getVisualPlugin(effect.pluginId))
+      .map(effect => [effect.id, effect.pluginId]),
+  );
 
 const supportsNativeOfflineMixer = (state: MixerState) => {
   const allEffects = [
@@ -45,7 +50,9 @@ const supportsNativeOfflineMixer = (state: MixerState) => {
     ...state.buses.flatMap(bus => bus.insertEffects ?? []),
     ...state.masterInserts,
   ];
-  return allEffects.every(effect => effect.bypass || (RAW_OFFLINE_EFFECT_IDS.has(effect.pluginId) && !!getEffectPlugin(effect.pluginId)));
+  return allEffects.every(effect => effect.bypass
+    || !!getVisualPlugin(effect.pluginId)
+    || (RAW_OFFLINE_EFFECT_IDS.has(effect.pluginId) && !!getEffectPlugin(effect.pluginId)));
 };
 
 // Sync insert rack: input Gain -> effect chain -> output Gain. Unknown plugins are

@@ -173,6 +173,24 @@ describe('MixerGraph offline mode', () => {
     expect(() => offline.dispose()).not.toThrow();
   });
 
+  it('skips visual plugin inserts when choosing the native offline mixer', () => {
+    const offline = new MixerGraph(Tone.Destination as any, { sampleRate: 44100, bpm: 120, isOffline: true });
+    offline.sync({
+      tracks: [track({
+        id: 'a',
+        insertEffects: [
+          { id: 'eq', pluginId: 'eq3', params: { low: 2 }, bypass: false },
+          { id: 'vis', pluginId: 'spectrum', params: {}, bypass: false },
+        ],
+      })],
+      buses: [],
+      masterInserts: [],
+    });
+    expect(rec.nodes.size).toBe(0);
+    expect((offline as any).native).toBeTruthy();
+    expect(() => offline.dispose()).not.toThrow();
+  });
+
   it('skips bypassed, neutral and unused-bus nodes in offline mode', () => {
     const offline = new MixerGraph(Tone.Destination as any, { sampleRate: 44100, bpm: 120, isOffline: true });
     offline.sync({
