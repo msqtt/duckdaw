@@ -79,7 +79,8 @@ export interface EffectInstanceData {
 
 export interface VisualWindowState {
   effectId: string;
-  trackId: string;
+  trackId?: string;
+  target: EffectTarget;
   open: boolean;
   pinned: boolean;
   x: number;
@@ -321,7 +322,7 @@ export interface DAWState extends PersistedProjectState {
   updateEffect: (target: EffectTarget, effectId: string, updates: Partial<EffectInstanceData>) => void;
   removeEffect: (target: EffectTarget, effectId: string) => void;
   reorderEffect: (target: EffectTarget, effectId: string, toIndex: number) => void;
-  toggleVisualWindow: (trackId: string, effectId: string) => void;
+  toggleVisualWindow: (target: EffectTarget, effectId: string) => void;
   closeVisualWindow: (effectId: string) => void;
   setVisualWindowPinned: (effectId: string, pinned: boolean) => void;
   setVisualWindowPosition: (effectId: string, x: number, y: number) => void;
@@ -418,6 +419,13 @@ function withEffects(state: DAWState, target: EffectTarget, fn: (list: EffectIns
   if (target.kind === 'master') return { masterInserts: fn(state.masterInserts) };
   if (target.kind === 'bus') return { buses: state.buses.map(bus => bus.id === target.id ? { ...bus, insertEffects: fn(bus.insertEffects) } : bus) };
   return { tracks: state.tracks.map(track => track.id === target.id ? { ...track, insertEffects: fn(track.insertEffects ?? []) } : track) };
+}
+
+function effectsForTarget(state: DAWState, target: EffectTarget): EffectInstanceData[] | undefined {
+  if (target.kind === 'master') return state.masterInserts;
+  if (target.kind === 'bus') return state.buses.find(bus => bus.id === target.id)?.insertEffects;
+  const track = state.tracks.find(candidate => candidate.id === target.id);
+  return track ? (track.insertEffects ?? []) : undefined;
 }
 
 export const HISTORY_LIMIT = 100;
@@ -959,7 +967,9 @@ export const dawStore = createStore<DAWState>()(
           // They are reclaimed on project load/new, which clears undo history.
           const clips = state.clips.filter(clip => clip.trackId !== id);
           const visualWindows = Object.fromEntries(
-            Object.entries(state.visualWindows).filter(([, window]) => window.trackId !== id),
+            Object.entries(state.visualWindows).filter(([, window]) =>
+              !(window.target.kind === 'track' && window.target.id === id),
+            ),
           );
           return {
             tracks: state.tracks.filter(track => track.id !== id),
@@ -1127,33 +1137,46 @@ export const dawStore = createStore<DAWState>()(
           outputBus: track.outputBus === id ? MASTER_BUS_ID : track.outputBus,
           sends: (track.sends ?? []).filter(send => send.busId !== id),
         })),
+        visualWindows: Object.fromEntries(
+          Object.entries(state.visualWindows).filter(([, window]) =>
+            !(window.target.kind === 'bus' && window.target.id === id),
+          ),
+        ),
         isDirty: true,
       })),
       addEffect: (target, pluginId) => set((state) => {
         const visualPlugin = getVisualPlugin(pluginId);
-        let trackId: string | null = null;
         if (visualPlugin) {
-          if (target.kind !== 'track') return state;
-          const track = state.tracks.find(candidate => candidate.id === target.id);
-          if (!track || !visualPlugin.trackTypes.includes(track.type)) return state;
-          trackId = track.id;
+          if (target.kind === 'track') {
+            const track = state.tracks.find(candidate => candidate.id === target.id);
+            if (!track || !visualPlugin.trackTypes.includes(track.type)) return state;
+          } else if (target.kind === 'bus') {
+            const bus = state.buses.find(candidate => candidate.id === target.id);
+            if (!bus || !visualPlugin.trackTypes.includes('audio')) return state;
+          } else if (!visualPlugin.trackTypes.includes('audio')) {
+            return state;
+          }
         }
         const effectId = generateId();
         const next: Partial<DAWState> = {
           ...withEffects(state, target, list => [...list, { id: effectId, pluginId, params: {}, bypass: false }]),
           isDirty: true,
         };
-        if (!visualPlugin || !trackId) return next;
+        if (!visualPlugin) return next;
         const order = state.visualWindowOrder + 1;
         const openCount = Object.values(state.visualWindows).filter(window => window.open).length;
         const position = cascadeVisualWindowPosition(openCount);
+        const windowTarget: EffectTarget = target.kind === 'master'
+          ? { kind: 'master' }
+          : { kind: target.kind, id: target.id };
         return {
           ...next,
           visualWindows: {
             ...state.visualWindows,
             [effectId]: {
               effectId,
-              trackId,
+              ...(target.kind === 'track' ? { trackId: target.id } : {}),
+              target: windowTarget,
               open: true,
               pinned: false,
               x: position.x,
@@ -1188,7 +1211,7 @@ export const dawStore = createStore<DAWState>()(
         }),
         isDirty: true,
       })),
-      toggleVisualWindow: (trackId, effectId) => set((state) => {
+      toggleVisualWindow: (target, effectId) => set((state) => {
         const existing = state.visualWindows[effectId];
         if (existing?.open) {
           return {
@@ -1198,20 +1221,31 @@ export const dawStore = createStore<DAWState>()(
             },
           };
         }
-        const track = state.tracks.find(candidate => candidate.id === trackId);
-        const effect = track?.insertEffects?.find(candidate => candidate.id === effectId);
-        if (!track || !effect || !getVisualPlugin(effect.pluginId)) return state;
+        const effect = effectsForTarget(state, target)?.find(candidate => candidate.id === effectId);
+        if (!effect || !getVisualPlugin(effect.pluginId)) return state;
         const order = state.visualWindowOrder + 1;
         const openCount = Object.values(state.visualWindows).filter(window => window.open).length;
         const position = existing
           ? { x: existing.x, y: existing.y }
           : cascadeVisualWindowPosition(openCount);
+        const windowTarget: EffectTarget = target.kind === 'master'
+          ? { kind: 'master' }
+          : { kind: target.kind, id: target.id };
         return {
           visualWindows: {
             ...state.visualWindows,
             [effectId]: existing
-              ? { ...existing, open: true, order }
-              : { effectId, trackId, open: true, pinned: false, x: position.x, y: position.y, order },
+              ? { ...existing, target: windowTarget, open: true, order }
+              : {
+                  effectId,
+                  ...(target.kind === 'track' ? { trackId: target.id } : {}),
+                  target: windowTarget,
+                  open: true,
+                  pinned: false,
+                  x: position.x,
+                  y: position.y,
+                  order,
+                },
           },
           visualWindowOrder: order,
         };

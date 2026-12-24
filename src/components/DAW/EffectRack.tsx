@@ -24,7 +24,7 @@ function VisualPluginIcon({ plugin, size = 12 }: { plugin: VisualPluginDefinitio
 
 // Compact insert-effect rack for a track, bus or the master chain. Add from the
 // registry, bypass, reorder, delete, or click a name to edit its parameters.
-// Track racks also list visual analysis plugins, which open as floating windows.
+// Every rack also lists visual analysis plugins, which open as floating windows.
 export function EffectRack({
   target,
   effects,
@@ -60,8 +60,9 @@ export function EffectRack({
       accent: '#34d399',
       icon: <SlidersHorizontal size={15} />,
     })),
-    ...(target.kind === 'track' && trackType
-      ? listVisualPlugins(trackType).map(plugin => ({
+    ...(target.kind === 'track' && !trackType
+      ? []
+      : listVisualPlugins(target.kind === 'track' ? trackType : 'audio').map(plugin => ({
           id: plugin.id,
           name: plugin.name,
           description: plugin.description,
@@ -69,8 +70,7 @@ export function EffectRack({
           kindLabel: 'Visual',
           accent: plugin.accent,
           icon: <VisualPluginIcon plugin={plugin} size={15} />,
-        }))
-      : []),
+        }))),
   ], [target.kind, trackType]);
   const pickerTitle = target.kind === 'track'
     ? 'Add track insert'
@@ -106,9 +106,7 @@ export function EffectRack({
         isOpen={pickerOpen}
         onClose={() => setPickerOpen(false)}
         title={pickerTitle}
-        description={target.kind === 'track' && trackType
-          ? 'Search and select one or more effects or visual plugins.'
-          : 'Search and select one or more effects.'}
+        description="Search and select one or more effects or visual plugins."
         items={pickerItems}
         multiple
         searchPlaceholder="Search plugins…"
@@ -148,7 +146,7 @@ export function EffectRack({
                 ? `${windowOpen ? 'Hide' : 'Show'} floating window`
                 : plugin ? 'Open effect editor' : `Missing plugin: ${effect.pluginId}`}
               onClick={() => {
-                if (visual && target.kind === 'track') toggleVisualWindow(target.id, effect.id);
+                if (visual) toggleVisualWindow(target, effect.id);
                 else setEditingId(effect.id);
               }}
               className={`flex-1 min-w-0 flex items-center gap-1 text-left text-[10px] cursor-pointer ${effect.bypass ? 'text-neutral-400 line-through' : 'text-neutral-700 dark:text-neutral-200'}`}

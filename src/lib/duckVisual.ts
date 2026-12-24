@@ -49,6 +49,7 @@ export interface DuckPose {
   headTilt: number;
   pulse: number;
   blink: boolean;
+  walkPhase: number;
 }
 
 const clamp01 = (value: number) => Math.min(1, Math.max(0, value));
@@ -120,6 +121,7 @@ export function computeDuckPose(
   const phase = playing ? safeBeat - beatIndex : 0;
   const pulse = playing ? Math.pow(1 - phase, 2.5) : 0;
   const blinkCycle = ((safeElapsed % 4.2) + 4.2) % 4.2;
+  const walkPhase = playing ? safeBeat * Math.PI : safeElapsed * 2.1;
 
   let bounce = Math.sin(safeElapsed * 2.1) * 2.5;
   let sway = Math.sin(safeElapsed * 1.3) * 1.4;
@@ -190,5 +192,6 @@ export function computeDuckPose(
     headTilt,
     pulse,
     blink: blinkCycle > 4.06,
+    walkPhase,
   };
 }

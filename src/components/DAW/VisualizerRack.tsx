@@ -2,7 +2,7 @@ import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import * as Tone from 'tone';
 import { Activity, Bird, GripHorizontal, Music, Pin, PinOff, Radio, X } from 'lucide-react';
-import { useDAWStore, type EffectInstanceData, type Track, type VisualWindowState } from '../../store/dawStore';
+import { useDAWStore, type EffectInstanceData, type EffectTarget, type TrackType, type VisualWindowState } from '../../store/dawStore';
 import { engine } from '../../lib/audioEngine';
 import { subscribeFrame } from '../../lib/ticker';
 import { startPointerDrag } from '../../lib/pointerDrag';
@@ -32,8 +32,8 @@ import {
 import { DuckView } from './DuckView';
 
 interface VisualViewProps {
-  trackId: string;
-  trackName: string;
+  target: EffectTarget;
+  targetName: string;
   accent: string;
   compact: boolean;
 }
@@ -74,7 +74,7 @@ function VisualIcon({ plugin, size = 11 }: { plugin: VisualPluginDefinition; siz
   return <Radio size={size} />;
 }
 
-function SpectrumView({ trackId, trackName, accent, compact }: VisualViewProps) {
+function SpectrumView({ target, targetName, accent, compact }: VisualViewProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const peakDbRef = useRef<HTMLSpanElement>(null);
   const peakFreqRef = useRef<HTMLSpanElement>(null);
@@ -87,7 +87,7 @@ function SpectrumView({ trackId, trackName, accent, compact }: VisualViewProps) 
     const barCount = compact ? 28 : 48;
 
     const draw = () => {
-      const raw = engine.getTrackAnalyser(trackId, 'fft')?.getValue();
+      const raw = engine.getAnalyser(target, 'fft')?.getValue();
       const merged = raw ? mergeAnalyserChannels(raw, 'db') : null;
       const bars = merged && merged.length > 0
         ? spectrumBars(merged, sampleRate, { barCount, minFrequency: 20, maxFrequency: 20000 })
@@ -157,7 +157,7 @@ function SpectrumView({ trackId, trackName, accent, compact }: VisualViewProps) 
 
     draw();
     return subscribeFrame(draw);
-  }, [accent, compact, trackId, trackName]);
+  }, [accent, compact, target, targetName]);
 
   return (
     <div className="flex flex-col gap-1 min-w-0">
@@ -166,7 +166,7 @@ function SpectrumView({ trackId, trackName, accent, compact }: VisualViewProps) 
           ref={canvasRef}
           className="w-full h-full block"
           role="img"
-          aria-label={`Live spectrum analyzer for ${trackName}`}
+          aria-label={`Live spectrum analyzer for ${targetName}`}
         />
       </div>
       <div className="flex items-center justify-between gap-1 px-0.5 text-[9px] font-mono tabular-nums text-neutral-400">
@@ -192,7 +192,7 @@ const PITCH_HISTORY_MS = 3200;
 const PITCH_HOLD_MS = 650;
 const PITCH_DETECT_INTERVAL_MS = 55;
 
-function PitchView({ trackId, trackName, accent, compact }: VisualViewProps) {
+function PitchView({ target, targetName, accent, compact }: VisualViewProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const noteRef = useRef<HTMLSpanElement>(null);
   const frequencyRef = useRef<HTMLSpanElement>(null);
@@ -217,7 +217,7 @@ function PitchView({ trackId, trackName, accent, compact }: VisualViewProps) {
 
     const draw = () => {
       const now = performance.now();
-      const raw = engine.getTrackAnalyser(trackId, 'waveform')?.getValue();
+      const raw = engine.getAnalyser(target, 'waveform')?.getValue();
       if (raw && now - lastDetectRef.current >= PITCH_DETECT_INTERVAL_MS) {
         lastDetectRef.current = now;
         const merged = mergeAnalyserChannels(raw, 'linear');
@@ -312,7 +312,7 @@ function PitchView({ trackId, trackName, accent, compact }: VisualViewProps) {
 
     draw();
     return subscribeFrame(draw);
-  }, [accent, compact, trackId]);
+  }, [accent, compact, target, targetName]);
 
   return (
     <div className="flex flex-col gap-1 min-w-0">
@@ -321,7 +321,7 @@ function PitchView({ trackId, trackName, accent, compact }: VisualViewProps) {
           ref={canvasRef}
           className="w-full h-full block"
           role="img"
-          aria-label={`Pitch detector for ${trackName}`}
+          aria-label={`Pitch detector for ${targetName}`}
         />
       </div>
       <div className="flex items-end justify-between gap-1 px-0.5 min-w-0">
@@ -346,19 +346,23 @@ function PitchView({ trackId, trackName, accent, compact }: VisualViewProps) {
   );
 }
 
-function ChordView({ trackId, trackType, accent, compact }: VisualViewProps & { trackType: Track['type'] }) {
+function ChordView({ target, trackType, accent, compact }: VisualViewProps & { trackType: TrackType }) {
+  const trackId = target.kind === 'track' ? target.id : null;
   const clips = useDAWStore(state => state.clips);
   const activeArrangementId = useDAWStore(state => state.activeArrangementId);
   const swing = useDAWStore(state => state.swing);
+  const midiEnabled = trackId !== null && trackType === 'midi';
   const spans = useMemo(
-    () => trackType === 'midi' ? collectTrackNoteSpans(clips, trackId, activeArrangementId, swing) : [],
-    [clips, trackId, activeArrangementId, swing, trackType],
+    () => trackId !== null && trackType === 'midi'
+      ? collectTrackNoteSpans(clips, trackId, activeArrangementId, swing)
+      : [],
+    [clips, trackId, trackType, activeArrangementId, swing],
   );
   const [display, setDisplay] = useState<{ chord: ChordMatch | null; notes: number[] }>({ chord: null, notes: [] });
   const lastKeyRef = useRef('');
 
   useEffect(() => {
-    if (trackType !== 'midi') {
+    if (!midiEnabled) {
       lastKeyRef.current = '';
       setDisplay({ chord: null, notes: [] });
       return;
@@ -375,9 +379,9 @@ function ChordView({ trackId, trackType, accent, compact }: VisualViewProps & { 
     };
     update();
     return subscribeFrame(update);
-  }, [spans, trackType]);
+  }, [midiEnabled, spans]);
 
-  if (trackType !== 'midi') {
+  if (!midiEnabled) {
     return (
       <div className="h-20 flex items-center justify-center text-[10px] text-neutral-400 italic">
         MIDI tracks only
@@ -426,36 +430,44 @@ function ChordView({ trackId, trackType, accent, compact }: VisualViewProps & { 
 
 function VisualBody({
   plugin,
-  track,
+  target,
+  targetName,
+  trackType,
   effect,
   compact,
 }: {
   plugin: VisualPluginDefinition;
-  track: Track;
+  target: EffectTarget;
+  targetName: string;
+  trackType?: TrackType;
   effect: EffectInstanceData;
   compact: boolean;
 }) {
   const props: VisualViewProps = {
-    trackId: track.id,
-    trackName: track.name || 'Track',
+    target,
+    targetName,
     accent: plugin.accent,
     compact,
   };
   if (plugin.id === 'spectrum') return <SpectrumView {...props} />;
   if (plugin.id === 'pitch') return <PitchView {...props} />;
-  if (plugin.id === 'chord') return <ChordView {...props} trackType={track.type} />;
+  if (plugin.id === 'chord') return <ChordView {...props} trackType={trackType ?? 'audio'} />;
   if (plugin.id === 'duck') return <DuckView {...props} effect={effect} />;
   return <div className="h-20 flex items-center justify-center text-[10px] text-neutral-400 italic">Unsupported visual plugin</div>;
 }
 
 function VisualWindow({
   windowState,
-  track,
+  target,
+  targetName,
+  trackType,
   effect,
   plugin,
 }: {
   windowState: VisualWindowState;
-  track: Track;
+  target: EffectTarget;
+  targetName: string;
+  trackType?: TrackType;
   effect: EffectInstanceData;
   plugin: VisualPluginDefinition;
   key?: React.Key;
@@ -477,7 +489,7 @@ function VisualWindow({
     viewport.height,
   );
   const zIndex = visualWindowZIndex(windowState.pinned, windowState.order);
-  const trackLabel = track.name || 'Track';
+  const targetId = target.kind === 'master' ? 'master' : target.id;
 
   const startDrag = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -518,7 +530,9 @@ function VisualWindow({
       data-visual-window={effect.id}
       data-visual-plugin={effect.id}
       data-visual-kind={plugin.id}
-      data-visual-track={track.id}
+      data-visual-target-kind={target.kind}
+      data-visual-target-id={targetId}
+      data-visual-track={target.kind === 'track' ? target.id : undefined}
       data-pinned={String(windowState.pinned)}
       onPointerDown={() => focusVisualWindow(effectId)}
       onClick={event => event.stopPropagation()}
@@ -544,7 +558,7 @@ function VisualWindow({
             {plugin.name}
           </span>
           <span className="text-[9px] leading-tight truncate text-neutral-500 dark:text-neutral-400">
-            {trackLabel}{effect.bypass ? ' · Bypassed' : ''}
+            {targetName}{effect.bypass ? ' · Bypassed' : ''}
           </span>
         </div>
         {windowState.pinned && (
@@ -583,7 +597,14 @@ function VisualWindow({
         </button>
       </div>
       <div className={`p-2.5 ${effect.bypass ? 'opacity-50' : ''}`} data-visual-window-body>
-        <VisualBody plugin={plugin} track={track} effect={effect} compact={false} />
+        <VisualBody
+          plugin={plugin}
+          target={target}
+          targetName={targetName}
+          trackType={trackType}
+          effect={effect}
+          compact={false}
+        />
       </div>
     </div>
   );
@@ -592,6 +613,8 @@ function VisualWindow({
 export function VisualPluginWindowHost() {
   const visualWindows = useDAWStore(state => state.visualWindows);
   const tracks = useDAWStore(state => state.tracks);
+  const buses = useDAWStore(state => state.buses);
+  const masterInserts = useDAWStore(state => state.masterInserts);
   if (typeof document === 'undefined') return null;
   const openWindows = Object.values(visualWindows).filter(window => window.open);
   if (openWindows.length === 0) return null;
@@ -599,9 +622,26 @@ export function VisualPluginWindowHost() {
   return createPortal(
     <>
       {openWindows.map(windowState => {
-        const track = tracks.find(candidate => candidate.id === windowState.trackId);
-        if (!track) return null;
-        const effect = track.insertEffects?.find(candidate => candidate.id === windowState.effectId);
+        const target = windowState.target;
+        let effects: EffectInstanceData[] | undefined;
+        let targetName = '';
+        let trackType: TrackType | undefined;
+        if (target.kind === 'track') {
+          const track = tracks.find(candidate => candidate.id === target.id);
+          if (!track) return null;
+          effects = track.insertEffects;
+          targetName = track.name || 'Track';
+          trackType = track.type;
+        } else if (target.kind === 'bus') {
+          const bus = buses.find(candidate => candidate.id === target.id);
+          if (!bus) return null;
+          effects = bus.insertEffects;
+          targetName = bus.name || 'Bus';
+        } else {
+          effects = masterInserts;
+          targetName = 'Master';
+        }
+        const effect = effects?.find(candidate => candidate.id === windowState.effectId);
         if (!effect) return null;
         const plugin = getVisualPlugin(effect.pluginId);
         if (!plugin) return null;
@@ -609,7 +649,9 @@ export function VisualPluginWindowHost() {
           <VisualWindow
             key={windowState.effectId}
             windowState={windowState}
-            track={track}
+            target={target}
+            targetName={targetName}
+            trackType={trackType}
             effect={effect}
             plugin={plugin}
           />

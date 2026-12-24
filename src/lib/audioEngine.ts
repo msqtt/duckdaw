@@ -1,6 +1,6 @@
 import * as Tone from 'tone';
 import { clipLoopLength, expandClipNotes } from './clipEdits';
-import { AutomationLane, Bus, Clip, EffectInstanceData, Track } from '../store/dawStore';
+import { AutomationLane, Bus, Clip, EffectInstanceData, EffectTarget, Track } from '../store/dawStore';
 import { beatsToTransportPosition, type TimeSignature } from './time';
 import {
   applySwingToNotes, beatsToSecondsBetweenMapped, bpmAtBeat, DEFAULT_SWING, normalizeSwing,
@@ -64,6 +64,12 @@ class AudioEngine {
 
   getTrackAnalyser(trackId: string, kind: 'fft' | 'waveform'): Tone.Analyser | undefined {
       return this.mixer.getTrackAnalyser(trackId, kind);
+  }
+
+  getAnalyser(target: EffectTarget, kind: 'fft' | 'waveform'): Tone.Analyser | undefined {
+      if (target.kind === 'track') return this.mixer.getTrackAnalyser(target.id, kind);
+      if (target.kind === 'bus') return this.mixer.getBusAnalyser(target.id, kind);
+      return this.mixer.getMasterAnalyser(kind);
   }
 
   get masterMeter(): Tone.Meter | null {

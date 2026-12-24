@@ -168,4 +168,11 @@ describe('duck beat-synced poses', () => {
     expect(computeDuckPose(0, 'idle', 0, 4.1, false).blink).toBe(true);
     expect(computeDuckPose(0, 'idle', 0, 8.3, false).blink).toBe(true);
   });
+
+  it('advances its walking phase with the beat while playing', () => {
+    const early = computeDuckPose(0.25, 'sway', 1, 1, true);
+    const late = computeDuckPose(0.75, 'sway', 1, 1, true);
+    expect(late.walkPhase).toBeGreaterThan(early.walkPhase);
+    expect(early.walkPhase).toBeGreaterThan(0);
+  });
 });

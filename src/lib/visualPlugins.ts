@@ -35,7 +35,7 @@ const BUILTIN_VISUAL_PLUGINS: VisualPluginDefinition[] = [
   {
     id: 'duck',
     name: 'Dancing Duck',
-    description: 'Beat-synced duck that reacts to track dynamics, with Normal, Christmas and Astronaut outfits',
+    description: 'Cute 3D-style walking duck that reacts to track dynamics, with Normal, Christmas and Astronaut outfits',
     accent: '#f59e0b',
     trackTypes: ['midi', 'audio'],
   },
