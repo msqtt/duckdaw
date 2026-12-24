@@ -29,6 +29,7 @@ function focusableElements(container: HTMLElement): HTMLElement[] {
 
 let scrollLockCount = 0;
 let previousBodyOverflow = '';
+const dialogStack: symbol[] = [];
 
 export function Dialog({
   isOpen,
@@ -56,6 +57,8 @@ export function Dialog({
       document.body.style.overflow = 'hidden';
     }
     scrollLockCount += 1;
+    const dialogToken = Symbol('dialog');
+    dialogStack.push(dialogToken);
 
     const focusTimer = window.setTimeout(() => {
       const panelEl = panel.current;
@@ -65,6 +68,7 @@ export function Dialog({
     }, 0);
 
     const onKeyDown = (event: KeyboardEvent) => {
+      if (dialogStack[dialogStack.length - 1] !== dialogToken) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
@@ -97,6 +101,8 @@ export function Dialog({
     return () => {
       window.clearTimeout(focusTimer);
       document.removeEventListener('keydown', onKeyDown, true);
+      const stackIndex = dialogStack.indexOf(dialogToken);
+      if (stackIndex !== -1) dialogStack.splice(stackIndex, 1);
       scrollLockCount = Math.max(0, scrollLockCount - 1);
       if (scrollLockCount === 0) document.body.style.overflow = previousBodyOverflow;
       if (previouslyFocused && document.contains(previouslyFocused)) {

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { X, Upload, FileMusic } from 'lucide-react';
+import { X, Upload, FileMusic, Music, ChevronDown } from 'lucide-react';
 import { useDAWStore, type InstrumentType, type MidiImportTrackPlan } from '../../store/dawStore';
 import type { ImportedMidiTrack, ParsedMidiFile } from '../../lib/midiImport';
 import { guessInstrumentForMidiTrack } from '../../lib/midiImport';
@@ -7,6 +7,7 @@ import { listInstrumentPlugins } from '../../lib/plugins/registry';
 import '../../lib/plugins/builtins';
 import toast from 'react-hot-toast';
 import { Dialog } from '../ui/Dialog';
+import { PluginPickerModal, type PluginPickerItem } from './PluginPickerModal';
 
 export interface MidiImportFileEntry {
   name: string;
@@ -30,15 +31,26 @@ export function MidiImportModal({ isOpen, files, initialStartBeat, onClose }: Mi
   const titleId = React.useId();
   const tracks = useDAWStore(state => state.tracks);
   const midiTracks = useMemo(() => tracks.filter(track => track.type === 'midi'), [tracks]);
-  const instruments = useMemo(() => listInstrumentPlugins().map(plugin => ({ value: plugin.id, label: plugin.name })), []);
+  const instrumentItems = useMemo<PluginPickerItem[]>(() => listInstrumentPlugins().map(plugin => ({
+    id: plugin.id,
+    name: plugin.name,
+    description: `${plugin.params.length} parameter${plugin.params.length === 1 ? '' : 's'}`,
+    category: plugin.category,
+    kindLabel: 'Instrument',
+    accent: '#10b981',
+    icon: <Music size={15} />,
+  })), []);
+  const instrumentName = (id: InstrumentType) => instrumentItems.find(item => item.id === id)?.name ?? id;
   const [mappings, setMappings] = useState<Record<string, TrackMapping>>({});
   const [startBeat, setStartBeat] = useState(initialStartBeat);
   const [applyTiming, setApplyTiming] = useState(true);
+  const [instrumentPicker, setInstrumentPicker] = useState<{ key: string; trackName: string; value: InstrumentType } | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
     setStartBeat(Math.max(0, initialStartBeat));
     setApplyTiming(true);
+    setInstrumentPicker(null);
     const next: Record<string, TrackMapping> = {};
     files.forEach((file, fileIndex) => {
       file.parsed.tracks.forEach((track, trackIndex) => {
@@ -106,6 +118,7 @@ export function MidiImportModal({ isOpen, files, initialStartBeat, onClose }: Mi
   };
 
   return (
+    <>
     <Dialog
       isOpen={isOpen}
       onClose={onClose}
@@ -187,16 +200,17 @@ export function MidiImportModal({ isOpen, files, initialStartBeat, onClose }: Mi
                           <option value="skip">Skip</option>
                         </select>
                         {mapping.mode === 'new' && (
-                          <select
+                          <button
+                            type="button"
                             aria-label={`Instrument for ${track.name}`}
-                            value={mapping.instrument}
-                            onChange={e => updateMapping(key, { instrument: e.target.value as InstrumentType })}
-                            className="bg-neutral-100 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 rounded px-2 py-1"
+                            aria-haspopup="dialog"
+                            onClick={() => setInstrumentPicker({ key, trackName: track.name, value: mapping.instrument })}
+                            className="flex items-center gap-1.5 bg-neutral-100 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 rounded px-2 py-1 hover:border-emerald-500 transition-colors"
                           >
-                            {instruments.map(option => (
-                              <option key={option.value} value={option.value}>{option.label}</option>
-                            ))}
-                          </select>
+                            <Music size={12} className="text-emerald-500" />
+                            <span>{instrumentName(mapping.instrument)}</span>
+                            <ChevronDown size={12} className="text-neutral-400" />
+                          </button>
                         )}
                         {mapping.mode === 'existing' && (
                           <select
@@ -235,5 +249,23 @@ export function MidiImportModal({ isOpen, files, initialStartBeat, onClose }: Mi
           </button>
         </div>
     </Dialog>
+    {instrumentPicker && (
+      <PluginPickerModal
+        isOpen
+        onClose={() => setInstrumentPicker(null)}
+        title={`Choose instrument for ${instrumentPicker.trackName}`}
+        multiple={false}
+        items={instrumentItems}
+        initialSelectedIds={[instrumentPicker.value]}
+        searchPlaceholder="Search instruments…"
+        confirmLabel="Use instrument"
+        emptyMessage="No instruments available"
+        onConfirm={(ids) => {
+          const next = ids[0];
+          if (next) updateMapping(instrumentPicker.key, { instrument: next as InstrumentType });
+        }}
+      />
+    )}
+    </>
   );
 }

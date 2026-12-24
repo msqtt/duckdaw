@@ -1,16 +1,24 @@
-import React, { useState } from 'react';
-import { Activity, ChevronUp, ChevronDown, Eye, EyeOff, Music, Plus, Power, Radio, X } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Activity, Bird, ChevronUp, ChevronDown, Eye, EyeOff, Music, Plus, Power, Radio, SlidersHorizontal, X } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
-import { useDAWStore, type EffectInstanceData, type EffectTarget, type TrackType } from '../../store/dawStore';
+import {
+  useDAWStore,
+  beginGesture,
+  commitGesture,
+  type EffectInstanceData,
+  type EffectTarget,
+  type TrackType,
+} from '../../store/dawStore';
 import { getEffectPlugin, listEffectPlugins } from '../../lib/plugins/registry';
 import '../../lib/plugins/builtins';
 import { getVisualPlugin, listVisualPlugins, type VisualPluginDefinition } from '../../lib/visualPlugins';
-import { Dropdown } from '../ui/Dropdown';
 import { EffectEditor } from './EffectEditor';
+import { PluginPickerModal, type PluginPickerItem } from './PluginPickerModal';
 
 function VisualPluginIcon({ plugin, size = 12 }: { plugin: VisualPluginDefinition; size?: number }) {
   if (plugin.id === 'spectrum') return <Activity size={size} />;
   if (plugin.id === 'pitch') return <Music size={size} />;
+  if (plugin.id === 'duck') return <Bird size={size} />;
   return <Radio size={size} />;
 }
 
@@ -40,34 +48,73 @@ export function EffectRack({
     .join('|'));
   const openSet = new Set(openVisualIds ? openVisualIds.split('|') : []);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const editing = effects.find(effect => effect.id === editingId) ?? null;
-  const visualOptions = target.kind === 'track' && trackType
-    ? listVisualPlugins(trackType).map(plugin => ({
-        value: plugin.id,
-        label: plugin.name,
-        icon: <span style={{ color: plugin.accent }}><VisualPluginIcon plugin={plugin} /></span>,
-        searchText: plugin.name,
-      }))
-    : [];
-  const options = [
-    ...listEffectPlugins().map(plugin => ({ value: plugin.id, label: plugin.name })),
-    ...visualOptions,
-  ];
+  const pickerItems = useMemo<PluginPickerItem[]>(() => [
+    ...listEffectPlugins().map(plugin => ({
+      id: plugin.id,
+      name: plugin.name,
+      description: `${plugin.params.length} parameter${plugin.params.length === 1 ? '' : 's'}`,
+      category: plugin.category,
+      kindLabel: 'Effect',
+      accent: '#34d399',
+      icon: <SlidersHorizontal size={15} />,
+    })),
+    ...(target.kind === 'track' && trackType
+      ? listVisualPlugins(trackType).map(plugin => ({
+          id: plugin.id,
+          name: plugin.name,
+          description: plugin.description,
+          category: 'visual',
+          kindLabel: 'Visual',
+          accent: plugin.accent,
+          icon: <VisualPluginIcon plugin={plugin} size={15} />,
+        }))
+      : []),
+  ], [target.kind, trackType]);
+  const pickerTitle = target.kind === 'track'
+    ? 'Add track insert'
+    : target.kind === 'bus' ? 'Add bus insert' : 'Add master insert';
+
+  const handlePickPlugins = (pluginIds: string[]) => {
+    if (pluginIds.length === 0) return;
+    if (pluginIds.length > 1) beginGesture('Add inserts');
+    for (const pluginId of pluginIds) addEffect(target, pluginId);
+    if (pluginIds.length > 1) commitGesture();
+  };
 
   return (
     <div className="flex flex-col gap-1 w-full">
       <div className="flex items-center justify-between">
         <span className="text-[9px] font-bold uppercase tracking-wider text-neutral-400">Inserts</span>
-        <Dropdown
-          options={options}
-          value=""
-          onChange={value => addEffect(target, value as string)}
-          align="right"
-          ariaLabel="Add insert"
-          triggerClassName="flex items-center justify-center w-4 h-4 rounded text-neutral-400 hover:text-emerald-500 hover:bg-neutral-300 dark:hover:bg-neutral-700 transition-colors cursor-pointer"
-          trigger={<Plus size={11} />}
-        />
+        <button
+          type="button"
+          onClick={event => {
+            event.stopPropagation();
+            setPickerOpen(true);
+          }}
+          aria-label="Add insert"
+          aria-haspopup="dialog"
+          title="Add insert"
+          data-add-insert
+          className="flex items-center justify-center w-4 h-4 rounded text-neutral-400 hover:text-emerald-500 hover:bg-neutral-300 dark:hover:bg-neutral-700 transition-colors cursor-pointer"
+        >
+          <Plus size={11} />
+        </button>
       </div>
+      <PluginPickerModal
+        isOpen={pickerOpen}
+        onClose={() => setPickerOpen(false)}
+        title={pickerTitle}
+        description={target.kind === 'track' && trackType
+          ? 'Search and select one or more effects or visual plugins.'
+          : 'Search and select one or more effects.'}
+        items={pickerItems}
+        multiple
+        searchPlaceholder="Search plugins…"
+        confirmLabel="Insert"
+        onConfirm={handlePickPlugins}
+      />
       {effects.length === 0 && (
         <span className="text-[9px] text-neutral-400 italic">No inserts</span>
       )}

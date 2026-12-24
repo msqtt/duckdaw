@@ -1,6 +1,6 @@
 import type { TrackType } from '../store/dawStore';
 
-export type VisualPluginId = 'spectrum' | 'pitch' | 'chord' | string;
+export type VisualPluginId = 'spectrum' | 'pitch' | 'chord' | 'duck' | string;
 
 export interface VisualPluginDefinition {
   id: VisualPluginId;
@@ -31,6 +31,13 @@ const BUILTIN_VISUAL_PLUGINS: VisualPluginDefinition[] = [
     description: 'Current chord detected from the track MIDI notes at the transport playhead',
     accent: '#a78bfa',
     trackTypes: ['midi'],
+  },
+  {
+    id: 'duck',
+    name: 'Dancing Duck',
+    description: 'Beat-synced duck that reacts to track dynamics, with Normal, Christmas and Astronaut outfits',
+    accent: '#f59e0b',
+    trackTypes: ['midi', 'audio'],
   },
 ];
 

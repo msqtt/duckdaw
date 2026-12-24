@@ -1,8 +1,8 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import * as Tone from 'tone';
-import { Activity, GripHorizontal, Music, Pin, PinOff, Radio, X } from 'lucide-react';
-import { useDAWStore, type Track, type VisualWindowState } from '../../store/dawStore';
+import { Activity, Bird, GripHorizontal, Music, Pin, PinOff, Radio, X } from 'lucide-react';
+import { useDAWStore, type EffectInstanceData, type Track, type VisualWindowState } from '../../store/dawStore';
 import { engine } from '../../lib/audioEngine';
 import { subscribeFrame } from '../../lib/ticker';
 import { startPointerDrag } from '../../lib/pointerDrag';
@@ -29,6 +29,7 @@ import {
   getVisualPlugin,
   type VisualPluginDefinition,
 } from '../../lib/visualPlugins';
+import { DuckView } from './DuckView';
 
 interface VisualViewProps {
   trackId: string;
@@ -69,6 +70,7 @@ function formatFrequency(frequency: number) {
 function VisualIcon({ plugin, size = 11 }: { plugin: VisualPluginDefinition; size?: number }) {
   if (plugin.id === 'spectrum') return <Activity size={size} />;
   if (plugin.id === 'pitch') return <Music size={size} />;
+  if (plugin.id === 'duck') return <Bird size={size} />;
   return <Radio size={size} />;
 }
 
@@ -422,7 +424,17 @@ function ChordView({ trackId, trackType, accent, compact }: VisualViewProps & { 
   );
 }
 
-function VisualBody({ plugin, track, compact }: { plugin: VisualPluginDefinition; track: Track; compact: boolean }) {
+function VisualBody({
+  plugin,
+  track,
+  effect,
+  compact,
+}: {
+  plugin: VisualPluginDefinition;
+  track: Track;
+  effect: EffectInstanceData;
+  compact: boolean;
+}) {
   const props: VisualViewProps = {
     trackId: track.id,
     trackName: track.name || 'Track',
@@ -432,6 +444,7 @@ function VisualBody({ plugin, track, compact }: { plugin: VisualPluginDefinition
   if (plugin.id === 'spectrum') return <SpectrumView {...props} />;
   if (plugin.id === 'pitch') return <PitchView {...props} />;
   if (plugin.id === 'chord') return <ChordView {...props} trackType={track.type} />;
+  if (plugin.id === 'duck') return <DuckView {...props} effect={effect} />;
   return <div className="h-20 flex items-center justify-center text-[10px] text-neutral-400 italic">Unsupported visual plugin</div>;
 }
 
@@ -443,7 +456,7 @@ function VisualWindow({
 }: {
   windowState: VisualWindowState;
   track: Track;
-  effect: { id: string; bypass: boolean };
+  effect: EffectInstanceData;
   plugin: VisualPluginDefinition;
   key?: React.Key;
 }) {
@@ -570,7 +583,7 @@ function VisualWindow({
         </button>
       </div>
       <div className={`p-2.5 ${effect.bypass ? 'opacity-50' : ''}`} data-visual-window-body>
-        <VisualBody plugin={plugin} track={track} compact={false} />
+        <VisualBody plugin={plugin} track={track} effect={effect} compact={false} />
       </div>
     </div>
   );

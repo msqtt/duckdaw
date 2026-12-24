@@ -1,8 +1,7 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useDAWStore, Track, InstrumentType, beginGesture, commitGesture, cancelGesture } from '../../store/dawStore';
 import { Volume2, VolumeX, Headphones, Music, Mic, Trash2, SlidersHorizontal } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
-import { Dropdown } from '../ui/Dropdown';
 import { getInstrumentPlugin, listInstrumentPlugins } from '../../lib/plugins/registry';
 import '../../lib/plugins/builtins';
 import { startPointerDrag } from '../../lib/pointerDrag';
@@ -11,6 +10,7 @@ import { AutomationPicker } from './AutomationLanes';
 import { useAutomationMenu } from './AutomationMenu';
 import { trackAutomationTarget } from '../../lib/automation';
 import { formatDb, volumeToDb } from '../../lib/mixerUtils';
+import { PluginPickerModal, type PluginPickerItem } from './PluginPickerModal';
 
 function TrackHeaderComponent({ track, index, onDeletePrompt, dragTargetIndex, setDragTargetIndex }: { track: Track, index: number, key?: React.Key, onDeletePrompt?: (type: 'track'|'clip', id: string) => void, dragTargetIndex?: number | null, setDragTargetIndex?: (i: number | null) => void }) {
   const { updateTrack, selectTrack, selectedTrackId, deleteTrack, reorderTrack } = useDAWStore(useShallow(state => ({
@@ -26,7 +26,30 @@ function TrackHeaderComponent({ track, index, onDeletePrompt, dragTargetIndex, s
   const [nameInput, setNameInput] = useState(track.name);
   const [canDrag, setCanDrag] = useState(true);
   const [synthOpen, setSynthOpen] = useState(false);
+  const [instrumentPickerOpen, setInstrumentPickerOpen] = useState(false);
   const missingInstrument = Boolean(track.type === 'midi' && track.instrument && !getInstrumentPlugin(track.instrument));
+  const instrumentItems = useMemo<PluginPickerItem[]>(() => [
+    ...(missingInstrument && track.instrument
+      ? [{
+          id: track.instrument,
+          name: `${track.instrument} (missing plugin)`,
+          description: 'Pick a replacement instrument',
+          category: 'missing',
+          kindLabel: 'Instrument',
+          badge: 'Missing',
+          accent: '#f59e0b',
+        }]
+      : []),
+    ...listInstrumentPlugins().map(plugin => ({
+      id: plugin.id,
+      name: plugin.name,
+      description: `${plugin.params.length} parameter${plugin.params.length === 1 ? '' : 's'}`,
+      category: plugin.category,
+      kindLabel: 'Instrument',
+      accent: '#10b981',
+      icon: <Music size={15} />,
+    })),
+  ], [missingInstrument, track.instrument]);
   const { openMenu, menuElement } = useAutomationMenu();
   const volumeTarget = trackAutomationTarget(track.id, 'volume');
 
@@ -118,25 +141,42 @@ function TrackHeaderComponent({ track, index, onDeletePrompt, dragTargetIndex, s
                 onMouseLeave={() => setCanDrag(true)}
                 onClick={(e) => e.stopPropagation()}
               >
-                <Dropdown
-                  options={[
-                    ...(missingInstrument ? [{ value: track.instrument!, label: `${track.instrument} (missing plugin)` }] : []),
-                    ...listInstrumentPlugins().map(plugin => ({ value: plugin.id, label: plugin.name })),
-                  ]}
-                  value={track.instrument ?? 'synth'}
-                  onChange={(val) => updateTrack(track.id, { instrument: val as InstrumentType, env: undefined })}
-                  align="right"
-                  triggerClassName="flex items-center gap-0.5 text-[10px] text-neutral-500 dark:text-neutral-400 hover:text-emerald-500 transition-colors cursor-pointer"
-                  trigger={
-                    <span
-                      className={`flex items-center gap-0.5 capitalize ${missingInstrument ? 'text-amber-500' : ''}`}
-                      title={missingInstrument ? `Plugin "${track.instrument}" is missing — pick a replacement instrument` : undefined}
-                    >
-                      <Music size={12} />
-                      {track.instrument ?? 'synth'}
-                      {missingInstrument && <span aria-label="Missing plugin">!</span>}
-                    </span>
-                  }
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setInstrumentPickerOpen(true);
+                  }}
+                  aria-label={`Change instrument for ${track.name}`}
+                  aria-haspopup="dialog"
+                  data-instrument-picker-trigger
+                  title={missingInstrument
+                    ? `Plugin "${track.instrument}" is missing — pick a replacement instrument`
+                    : 'Change instrument'}
+                  className="flex items-center gap-0.5 text-[10px] text-neutral-500 dark:text-neutral-400 hover:text-emerald-500 transition-colors cursor-pointer"
+                >
+                  <span className={`flex items-center gap-0.5 capitalize ${missingInstrument ? 'text-amber-500' : ''}`}>
+                    <Music size={12} />
+                    {track.instrument ?? 'synth'}
+                    {missingInstrument && <span aria-label="Missing plugin">!</span>}
+                  </span>
+                </button>
+                <PluginPickerModal
+                  isOpen={instrumentPickerOpen}
+                  onClose={() => setInstrumentPickerOpen(false)}
+                  title="Choose instrument"
+                  description={`Select one instrument for ${track.name || `Track ${index + 1}`}.`}
+                  items={instrumentItems}
+                  multiple={false}
+                  initialSelectedIds={[track.instrument ?? 'synth']}
+                  searchPlaceholder="Search instruments…"
+                  confirmLabel="Use instrument"
+                  emptyMessage="No instruments available"
+                  onConfirm={(ids) => {
+                    const next = ids[0];
+                    if (!next || next === track.instrument) return;
+                    updateTrack(track.id, { instrument: next as InstrumentType, env: undefined });
+                  }}
                 />
               </div>
             ) : <Mic size={14} className="text-neutral-400" />}

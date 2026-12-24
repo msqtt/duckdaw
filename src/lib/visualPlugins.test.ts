@@ -8,13 +8,13 @@ import {
 import { dawStore, type Track } from '../store/dawStore';
 
 describe('visual plugin registry', () => {
-  it('ships spectrum, pitch and chord plugins', () => {
-    expect(listVisualPlugins().map(plugin => plugin.id)).toEqual(expect.arrayContaining(['spectrum', 'pitch', 'chord']));
+  it('ships spectrum, pitch, chord and duck plugins', () => {
+    expect(listVisualPlugins().map(plugin => plugin.id)).toEqual(expect.arrayContaining(['spectrum', 'pitch', 'chord', 'duck']));
   });
 
   it('filters plugins by track type', () => {
-    expect(listVisualPlugins('audio').map(plugin => plugin.id)).toEqual(['spectrum', 'pitch']);
-    expect(listVisualPlugins('midi').map(plugin => plugin.id)).toEqual(['spectrum', 'pitch', 'chord']);
+    expect(listVisualPlugins('audio').map(plugin => plugin.id)).toEqual(['spectrum', 'pitch', 'duck']);
+    expect(listVisualPlugins('midi').map(plugin => plugin.id)).toEqual(['spectrum', 'pitch', 'chord', 'duck']);
   });
 
   it('resolves versioned plugin ids through their base id', () => {
@@ -161,6 +161,26 @@ describe('visual plugin inserts and floating windows', () => {
       'spectrum',
       'eq3',
     ]);
+  });
+
+  it('inserts the dancing duck on audio and MIDI tracks and persists its outfit', () => {
+    reset();
+    dawStore.getState().addEffect({ kind: 'track', id: 't1' }, 'duck');
+    dawStore.getState().addEffect({ kind: 'track', id: 't2' }, 'duck');
+    const midiEffect = dawStore.getState().tracks[0].insertEffects![0];
+    const audioEffect = dawStore.getState().tracks[1].insertEffects![0];
+    expect(midiEffect.pluginId).toBe('duck');
+    expect(audioEffect.pluginId).toBe('duck');
+    expect(getVisualPlugin('duck')?.name).toBe('Dancing Duck');
+    expect(dawStore.getState().visualWindows[midiEffect.id]).toMatchObject({ open: true, trackId: 't1' });
+    expect(dawStore.getState().visualWindows[audioEffect.id]).toMatchObject({ open: true, trackId: 't2' });
+
+    dawStore.getState().updateEffect(
+      { kind: 'track', id: 't1' },
+      midiEffect.id,
+      { params: { ...midiEffect.params, outfit: 'christmas' } },
+    );
+    expect(dawStore.getState().tracks[0].insertEffects![0].params.outfit).toBe('christmas');
   });
 
   it('clears floating windows when a project is loaded', () => {
