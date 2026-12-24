@@ -324,6 +324,7 @@ export interface DAWState extends PersistedProjectState {
   reorderEffect: (target: EffectTarget, effectId: string, toIndex: number) => void;
   toggleVisualWindow: (target: EffectTarget, effectId: string) => void;
   closeVisualWindow: (effectId: string) => void;
+  minimizeUnpinnedVisualWindows: () => void;
   setVisualWindowPinned: (effectId: string, pinned: boolean) => void;
   setVisualWindowPosition: (effectId: string, x: number, y: number) => void;
   focusVisualWindow: (effectId: string) => void;
@@ -1258,6 +1259,14 @@ export const dawStore = createStore<DAWState>()(
             ...state.visualWindows,
             [effectId]: { ...existing, open: false },
           },
+        };
+      }),
+      minimizeUnpinnedVisualWindows: () => set((state) => {
+        const entries = Object.entries(state.visualWindows);
+        if (!entries.some(([, window]) => window.open && !window.pinned)) return state;
+        return {
+          visualWindows: Object.fromEntries(entries.map(([id, window]) =>
+            [id, window.open && !window.pinned ? { ...window, open: false } : window])),
         };
       }),
       setVisualWindowPinned: (effectId, pinned) => set((state) => {

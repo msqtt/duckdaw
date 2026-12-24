@@ -615,6 +615,28 @@ export function VisualPluginWindowHost() {
   const tracks = useDAWStore(state => state.tracks);
   const buses = useDAWStore(state => state.buses);
   const masterInserts = useDAWStore(state => state.masterInserts);
+
+  // Clicking away from the floating windows (or leaving the app) minimizes every
+  // unpinned window; pinned ("Top") windows stay visible.
+  useEffect(() => {
+    const minimize = () => useDAWStore.getState().minimizeUnpinnedVisualWindows();
+    const onPointerDown = (event: PointerEvent) => {
+      const el = event.target as Element | null;
+      if (!el || typeof el.closest !== 'function') return;
+      if (el.closest('[data-visual-window]')) return;
+      if (el.closest('[data-visual-window-toggle]')) return;
+      if (el.closest('[data-add-insert]')) return;
+      if (el.closest('[role="dialog"]')) return;
+      minimize();
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('blur', minimize);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('blur', minimize);
+    };
+  }, []);
+
   if (typeof document === 'undefined') return null;
   const openWindows = Object.values(visualWindows).filter(window => window.open);
   if (openWindows.length === 0) return null;
