@@ -176,19 +176,20 @@ function buildDuck() {
     addOutline(tuft, 0.06);
   }
 
-  // Wings - small and cute
+  // Wings - little flipper arms pivoting at the shoulder so flaps read clearly
   const wingGeo = new THREE.SphereGeometry(0.42, 32, 24);
   wingGeo.scale(0.35, 0.65, 0.95);
+  wingGeo.translate(0, -0.2, 0);
   const wingMat = toonMat(YELLOW_SHADOW);
   const wingL = new THREE.Mesh(wingGeo, wingMat);
-  wingL.position.set(-0.85, 0.0, -0.05);
-  wingL.rotation.z = 0.2;
+  wingL.position.set(-0.82, 0.12, 0.25);
+  wingL.rotation.z = 0.25;
   wingL.castShadow = true;
   body.add(wingL);
   addOutline(wingL, 0.035);
   const wingR = new THREE.Mesh(wingGeo, wingMat);
-  wingR.position.set(0.85, 0.0, -0.05);
-  wingR.rotation.z = -0.2;
+  wingR.position.set(0.82, 0.12, 0.25);
+  wingR.rotation.z = -0.25;
   wingR.castShadow = true;
   body.add(wingR);
   addOutline(wingR, 0.035);
@@ -634,7 +635,9 @@ export function createDuckScene(options: DuckSceneOptions): DuckSceneHandle {
   keyLight.shadow.camera.right = 4;
   keyLight.shadow.camera.top = 4;
   keyLight.shadow.camera.bottom = -4;
-  keyLight.shadow.bias = -0.002;
+  keyLight.shadow.bias = -0.0015;
+  keyLight.shadow.normalBias = 0.03;
+  keyLight.shadow.radius = 3;
   scene.add(keyLight);
 
   const fillLight = new THREE.DirectionalLight('#aaddff', 0.9);
@@ -643,6 +646,11 @@ export function createDuckScene(options: DuckSceneOptions): DuckSceneHandle {
 
   const ambient = new THREE.AmbientLight('#ffffff', 0.7);
   scene.add(ambient);
+
+  // Rim from behind-right so the silhouette pops against dark backgrounds
+  const rimLight = new THREE.DirectionalLight('#ffffff', 0.9);
+  rimLight.position.set(4, 3.5, 2);
+  scene.add(rimLight);
 
   // Ground - soft green grass circle
   const groundGeo = new THREE.CircleGeometry(5, 64);
@@ -724,12 +732,33 @@ export function createDuckScene(options: DuckSceneOptions): DuckSceneHandle {
     if (outfit === 'christmas') {
       scene.background = new THREE.Color('#1a2244');
       groundMat.color.set('#334466');
+      keyLight.color.set('#dfe8ff');
+      keyLight.intensity = 1.7;
+      fillLight.color.set('#5566aa');
+      fillLight.intensity = 0.5;
+      ambient.intensity = 0.45;
+      rimLight.color.set('#ffcf99');
+      rimLight.intensity = 1.0;
     } else if (outfit === 'astronaut') {
       scene.background = new THREE.Color('#0a0a1e');
       groundMat.color.set('#222244');
+      keyLight.color.set('#ffffff');
+      keyLight.intensity = 2.8;
+      fillLight.color.set('#334477');
+      fillLight.intensity = 0.35;
+      ambient.intensity = 0.28;
+      rimLight.color.set('#99ccff');
+      rimLight.intensity = 1.3;
     } else {
       scene.background = bgTex;
       groundMat.color.set('#88cc66');
+      keyLight.color.set('#ffffff');
+      keyLight.intensity = 2.2;
+      fillLight.color.set('#aaddff');
+      fillLight.intensity = 0.9;
+      ambient.intensity = 0.7;
+      rimLight.color.set('#ffffff');
+      rimLight.intensity = 0.9;
     }
   }
 
@@ -772,43 +801,75 @@ export function createDuckScene(options: DuckSceneOptions): DuckSceneHandle {
     duck.footL.rotation.x = -liftL * 1.5;
     duck.footR.rotation.x = -liftR * 1.5;
 
-    // Body bob
+    // Beat phase drives anticipation crouch and landing squash so hops have weight.
+    const beatPhase = playing ? (((pose.walkPhase / Math.PI) % 1) + 1) % 1 : 0;
+    const landing = playing ? Math.pow(Math.max(0, 1 - beatPhase * 5), 2) : 0;
+    const anticipation = playing ? Math.pow(Math.max(0, (beatPhase - 0.86) / 0.14), 2) : 0;
+    const hopAction = action === 'bounce' || action === 'flap';
+    const squash = hopAction ? landing * 0.09 + anticipation * 0.05 : landing * 0.04;
+
+    // Idle acting: slow look-around, held curious head tilts, and an excited double-hop.
+    const idleLook = playing ? 0 : Math.sin(elapsed * 0.23) * 0.22 + Math.sin(elapsed * 0.11 + 1.7) * 0.12;
+    const idleTilt = playing ? 0 : Math.pow(Math.max(0, Math.sin(elapsed * 0.45)), 3) * 0.16 * Math.sign(Math.sin(elapsed * 0.225) || 1);
+    const hopCycle = elapsed % 7;
+    const idleHop = playing ? 0 : Math.max(
+      hopCycle < 0.35 ? Math.sin(Math.PI * hopCycle / 0.35) : 0,
+      hopCycle > 0.45 && hopCycle < 0.8 ? Math.sin(Math.PI * (hopCycle - 0.45) / 0.35) : 0,
+    );
+    const idleLand = playing ? 0 : Math.max(
+      hopCycle >= 0.35 && hopCycle < 0.6 ? Math.pow(1 - (hopCycle - 0.35) / 0.25, 2) : 0,
+      hopCycle >= 0.8 && hopCycle < 1.05 ? Math.pow(1 - (hopCycle - 0.8) / 0.25, 2) : 0,
+    );
+    const stretchU = ((elapsed % 11) - 8) / 1.6;
+    const idleStretch = playing || stretchU < 0 || stretchU > 1 ? 0 : Math.sin(Math.PI * stretchU);
+
+    // Body bob and waddle roll
     const walkBob = -Math.abs(Math.sin(pose.walkPhase)) * (playing ? 0.06 : 0.02);
-    duck.body.position.y = walkBob + pose.bounce * 0.04;
+    duck.body.position.y = walkBob + pose.bounce * 0.04 + idleHop * 0.14;
     duck.body.position.x = pose.sway * 0.03;
-    duck.body.rotation.z = pose.tilt * 0.3 + Math.sin(pose.walkPhase) * (playing ? 0.035 : 0.012);
-    duck.body.rotation.y = Math.sin(pose.walkPhase * 0.5) * 0.05;
+    duck.body.rotation.z = pose.tilt * 0.3 + walkWave * (playing ? 0.06 : 0.012) + idleTilt * 0.3;
+    duck.body.rotation.y = Math.sin(pose.walkPhase * 0.5) * (playing ? 0.08 : 0.05) + idleLook * 0.3;
 
-    // Head
+    // Head: counter-tilt against the waddle, nod on the beat, lift while quacking
     const headBob = Math.sin(pose.walkPhase * 2 + 0.8) * (playing ? 0.03 : 0.012);
-    duck.head.position.y = 0.82 + headBob;
-    duck.head.rotation.z = pose.headTilt * 0.5 + Math.sin(pose.walkPhase) * 0.025;
-    duck.head.rotation.x = Math.sin(pose.walkPhase * 2) * 0.02;
+    const quack = playing ? Math.pow(pose.pulse, 1.5) : 0;
+    duck.head.position.y = 0.82 + headBob + idleHop * 0.05;
+    duck.head.rotation.z = pose.headTilt * 0.5 - walkWave * (playing ? 0.03 : 0.025) + idleTilt;
+    duck.head.rotation.x = Math.sin(pose.walkPhase * 2) * 0.02 + pose.pulse * 0.1 - quack * 0.18;
+    duck.head.rotation.y = idleLook + Math.sin(pose.walkPhase * 0.5) * 0.04;
 
-    // Wings
-    const wingBase = 0.2;
-    const flapAngle = pose.wingAngle;
-    duck.wingL.rotation.z = wingBase + flapAngle * 0.6;
-    duck.wingR.rotation.z = -wingBase - flapAngle * 0.6;
-    duck.wingL.rotation.x = flapAngle * 0.3;
-    duck.wingR.rotation.x = flapAngle * 0.3;
+    // Wings: flutter shimmer while flapping, stretch and hop-flutter while idle
+    const wingBase = 0.25;
+    const flapAngle = pose.wingAngle - idleHop * 0.5 - idleStretch * 0.9;
+    const flutter = playing && action === 'flap' ? Math.sin(elapsed * 26) * 0.05 : 0;
+    duck.wingL.rotation.z = wingBase + flapAngle * 1.1 + flutter;
+    duck.wingR.rotation.z = -wingBase - flapAngle * 1.1 - flutter;
+    duck.wingL.rotation.x = flapAngle * 0.2;
+    duck.wingR.rotation.x = flapAngle * 0.2;
 
-    // Tail
-    duck.tail.rotation.x = -0.75 + Math.sin(pose.walkPhase * 2 + 0.5) * 0.12;
-    duck.tail.rotation.z = Math.sin(pose.walkPhase * 2) * 0.08;
+    // Tail wag
+    duck.tail.rotation.x = -0.75 + Math.sin(pose.walkPhase * 2 + 0.5) * (playing ? 0.16 : 0.1);
+    duck.tail.rotation.z = Math.sin(pose.walkPhase * (playing ? 3 : 2)) * (playing ? 0.16 : 0.06) + idleHop * 0.1;
 
-    // Beak
-    const beakOpen = playing ? pose.pulse * 0.07 : 0;
+    // Beak quack on the beat
+    const beakOpen = quack * 0.12;
     duck.beakLower.position.y = -0.26 - beakOpen;
-    duck.beakLower.rotation.x = 0.06 + beakOpen * 2;
+    duck.beakLower.rotation.x = 0.06 + beakOpen * 2.5;
 
-    // Blink
-    const blinkScale = pose.blink ? 0.08 : 1.0;
+    // Smooth blink instead of a hard snap
+    const blinkCycle = ((elapsed % 4.2) + 4.2) % 4.2;
+    const blinkT = (blinkCycle - 4.06) / 0.14;
+    const openness = blinkT > 0 && blinkT < 1 ? 1 - Math.sin(Math.PI * blinkT) : 1;
+    const blinkScale = Math.max(0.06, openness);
     duck.eyeL.scale.y = blinkScale;
     duck.eyeR.scale.y = blinkScale;
 
-    // Squash/stretch
-    duck.root.scale.set(pose.scaleX, pose.scaleY, 1);
+    // Squash/stretch with landing and idle-hop weight
+    duck.root.scale.set(
+      pose.scaleX * (1 + squash + idleLand * 0.07),
+      pose.scaleY * (1 - squash - idleLand * 0.08) * (1 + idleHop * 0.06),
+      1,
+    );
 
     // Idle breathing
     if (!playing) {
